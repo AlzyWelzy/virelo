@@ -148,3 +148,31 @@ def test_gpu_kinds_unavailable_in_cpu_mode(monkeypatch):
     assert kind_available(KINDS["knowledge.ingest"])
     monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(gpu_count=2))
     assert kind_available(KINDS["video.generate"])
+
+
+def test_media_links_are_kept_truthful():
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    from virelo.agents.media_links import ensure_media_links, tool_media_links
+
+    real = "/api/assets/0b9c2a1e-1111-4222-8333-944455556666/content"
+    msgs = [
+        ModelRequest(
+            parts=[ToolReturnPart("create_image", f"Created 1 file(s):\n![robot.png]({real})", "c1")]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    "web_search", "![x](/api/assets/00000000-0000-4000-8000-000000000000/content)", "c2"
+                )
+            ]
+        ),
+    ]
+    links = tool_media_links(msgs)
+    assert links == [f"![robot.png]({real})"]  # only media tools count
+    fake = "Here it is:\n\n![A robot](https://api.openai.com/v1/files/abc/content)\n\nEnjoy!"
+    fixed = ensure_media_links(fake, links)
+    assert "openai.com" not in fixed and fixed.endswith(f"![robot.png]({real})")
+    good = f"Here it is: ![A robot]({real})"
+    assert ensure_media_links(good, links) == good  # nothing duplicated
+    assert ensure_media_links(fake, []) == fake  # untouched when no media was made

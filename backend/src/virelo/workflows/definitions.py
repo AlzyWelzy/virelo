@@ -24,6 +24,7 @@ with workflow.unsafe.imports_passed_through():
     from virelo.agents.chat import chat_agent
     from virelo.agents.custom import CUSTOM_AGENTS, apply_spec, custom_chat_agent, model_settings_for
     from virelo.agents.deps import ChatDeps
+    from virelo.agents.media_links import ensure_media_links, tool_media_links
     from virelo.agents.spec import InvocationRecord, TurnAgentsInput
     from virelo.agents.specialists import SPECIALIST_AGENTS
     from virelo.config import get_settings
@@ -145,6 +146,9 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             raise
         new = result.new_messages()
         u = result.usage
+        output = result.output
+        if isinstance(output, str):
+            output = ensure_media_links(output, tool_media_links(new))
         title = ""
         if ctx.first_turn:
             title = " ".join(ctx.prompt.split())[:80] or "New conversation"
@@ -153,7 +157,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             TurnResult(
                 run_id=inp.run_id,
                 user_id=inp.user_id,
-                output=result.output,
+                output=output,
                 new_messages=ModelMessagesTypeAdapter.dump_python(new, mode="json"),
                 parts=_display_parts(new),
                 usage={

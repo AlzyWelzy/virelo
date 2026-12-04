@@ -31,20 +31,52 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
+// Only this server's own files (generated media the agent created) are shown inline; they are same-origin and
+// access-checked. Everything else stays a plain link, so model output can never load a remote resource.
+const LOCAL_ASSET = /^\/api\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/;
+
 const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-      {children}
-    </a>
-  ),
-  // Model output never loads remote images: show them as links instead.
-  img: ({ src, alt }) =>
-    typeof src === "string" && src ? (
+  a: ({ href, children }) => {
+    if (typeof href === "string" && LOCAL_ASSET.test(href)) {
+      const name = textOf(children).toLowerCase();
+      if (/\.(wav|mp3|ogg|flac|m4a)$/.test(name)) {
+        return (
+          <span className="my-2 block">
+            <audio controls preload="metadata" src={href} className="w-full max-w-md" aria-label={textOf(children)} />
+          </span>
+        );
+      }
+      if (/\.(mp4|webm|mov)$/.test(name)) {
+        return (
+          <span className="my-2 block">
+            <video controls preload="metadata" src={href} className="max-h-96 w-full max-w-xl rounded-lg bg-black" aria-label={textOf(children)} />
+          </span>
+        );
+      }
+      return <a href={href}>{children}</a>;
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+        {children}
+      </a>
+    );
+  },
+  img: ({ src, alt }) => {
+    if (typeof src === "string" && LOCAL_ASSET.test(src)) {
+      return (
+        <a href={src} target="_blank" rel="noopener">
+          <img src={src} alt={alt || "Generated image"} loading="lazy" className="my-2 max-h-96 max-w-full rounded-lg border border-border" />
+        </a>
+      );
+    }
+    // Model output never loads remote images: show them as links instead.
+    return typeof src === "string" && src ? (
       <a href={src} target="_blank" rel="noopener noreferrer nofollow">
         {alt || src}
       </a>
-    ) : null,
+    ) : null;
+  },
 };
 
 /** Renders model output as Markdown. Raw HTML is never rendered (skipHtml). */
