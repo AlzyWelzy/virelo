@@ -26,6 +26,7 @@ from virelo.agents.knowledge_tools import search_knowledge
 from virelo.agents.media_tools import create_image, create_speech, create_video
 from virelo.agents.tools import calculate, current_datetime, fetch_url
 from virelo.config import get_settings
+from virelo.creative.tools import create_video_edit
 from virelo.research.tools import browse, web_search
 
 Risk = Literal["low", "medium", "high"]
@@ -145,6 +146,19 @@ TOOLS += [
     )
     for f in CODE_WRITE_TOOLS
 ]
+
+# Video editing renders with FFmpeg on the CPU, so it exists on every install.
+TOOLS.append(
+    ToolInfo(
+        "create_video_edit",
+        "Video editor",
+        "Edits existing clips, images, voice-overs, music and subtitles into a finished MP4 on this server. "
+        "Uses the render quota.",
+        "low",
+        "media",
+        create_video_edit,
+    )
+)
 
 # Image, video and speech generation exist only on GPU installs (ComfyUI and speech services).
 if get_settings().gpu_count > 0:

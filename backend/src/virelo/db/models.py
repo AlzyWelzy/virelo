@@ -452,6 +452,7 @@ from virelo.db import models_agents as _models_agents  # noqa: F401  (registers 
 from virelo.db import models_automation as _models_automation  # noqa: F401  (registers automation tables)
 from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
+from virelo.db import models_creative as _models_creative  # noqa: F401  (brand kits, video projects)
 from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
 from virelo.db import models_workspaceui as _models_workspaceui  # noqa: F401  (workspace invitations)
 from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401

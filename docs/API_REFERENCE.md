@@ -131,12 +131,14 @@ for edits, upscales, image-to-video and transcripts, `parent_id` pointing at the
 
 | Kind | Queue | Input (main fields) | Output |
 |------|-------|---------------------|--------|
-| `image.generate` | gpu1-media | `prompt`, `model` (`fast` = FLUX.1-schnell, `quality` = Qwen-Image), `width`, `height` (256–2048), `seed`, `count` (1–4), `negative` | `asset_ids`, `seeds` |
+| `image.generate` | gpu1-media | `prompt`, `model` (`fast` = FLUX.1-schnell, `quality` = Qwen-Image), `width`, `height` (256–2048), `seed`, `count` (1–4), `negative`, `brand_kit_id`, `brand_logo` | `asset_ids`, `seeds` |
 | `image.edit` | gpu1-media | `image_asset_id`, `prompt` (the instruction), `megapixels`, `seed` | `asset_ids` |
 | `image.upscale` | gpu1-media | `image_asset_id`, `factor` (2 or 4) | `asset_ids` |
 | `video.generate` | gpu1-media | `prompt`, `seconds` (0.5–5), `fps`, `orientation`, `steps`, `seed`; `image_asset_id` to animate an image | `asset_ids` (MP4) |
 | `speech.tts` | gpu1-speech | `text` (≤5000 characters), `voice`, `speed`, `lang`, `name` | `asset_ids` (WAV), `duration_s` |
 | `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles` | `.txt`, `.srt` and `.vtt` assets, `text`, `language` |
+| `video.render` | cpu-media (every install) | a video project's timeline and presets; started by `POST /video-projects/{id}/render` | `asset_ids` (MP4, H.264/AAC) |
+| `image.brand` | cpu-media (every install) | `image_asset_id`, `brand_kit_id`, `position` | `asset_ids` (PNG) |
 
 Input files must belong to the job's workspace. `GET /jobs/kinds` returns the full JSON schema of each input.
 
@@ -241,6 +243,17 @@ required; viewers are refused), `/conversations/{cid}/project` to attach a proje
 for an optional personal GitHub token stored encrypted. Writes, runs and git changes need the editor role or
 above. See [CODING.md](CODING.md#api) for the full table.
 
+## Video editor and brand kits
+
+`GET /creative/presets` (platform presets); brand kits at `/workspaces/{ws}/brand-kits` and `/brand-kits/{id}`
+(fonts: `POST /brand-kits/{id}/fonts` multipart `file`, `role`; `DELETE /brand-kits/{id}/fonts/{asset_id}`);
+templates at `/workspaces/{ws}/video-templates` and `/video-templates/{id}` (built-in ids look like
+`builtin:<key>`); projects at `/workspaces/{ws}/video-projects` and `/video-projects/{id}` (PATCH takes
+`revision`; a stale one answers `409 revision_conflict`); `POST /video-projects/{id}/render` (`presets` up to
+4, `quality`, `trim_to_max`) starts `video.render` jobs; `GET /video-projects/{id}/renders`. `image.generate`
+accepts `brand_kit_id` and `brand_logo`; `image.brand` stamps a kit's logo on an existing image. See
+[CREATIVE.md](CREATIVE.md).
+
 ## Evaluation lab
 
 Datasets of test cases, runs against the chat agent, specialists, custom agents, departments or knowledge
@@ -261,7 +274,7 @@ search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals
 | GET | `/admin/outbox` · `/admin/runs` · `/admin/audit` | |
 | POST | `/admin/outbox/{id}/resend` | |
 | GET | `/admin/models?sync=` | The model registry: catalog, licence, size, VRAM, install status, benchmarks |
-| POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue) |
+| POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue). `503` when no worker serves that queue; the model then keeps its previous status |
 | GET | `/admin/capacity` · `/admin/capacity/services` | GPU memory and utilisation, disk, queue depth, installed models; health of the model services |
 | PUT / POST | `/admin/models/{id}/default` · `/admin/models/{id}/benchmark` | Default model per task; measure a model (`models.benchmark` job) |
 | GET | `/admin/jobs` · `/admin/usage` · `/admin/usage.csv` · `/admin/storage` | Every job; usage by user, workspace and model; storage |
@@ -275,4 +288,6 @@ search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals
 ## Health
 
 `GET /api/health/live` reports that the process is up. `GET /api/health/ready` reports whether the
-database, Valkey, Temporal and object storage are reachable.
+database, Valkey, Temporal and object storage are reachable, as
+`{"status": "ready", "checks": {"database", "cache", "temporal", "storage"}}`. A bucket that does not exist yet
+counts as ok, so a fresh install is not blocked.

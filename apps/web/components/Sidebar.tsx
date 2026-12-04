@@ -27,6 +27,7 @@ import {
   IconSparkle,
   IconTrash,
   IconUsers,
+  IconVideo,
   IconX,
 } from "./icons";
 import { IconFlow } from "./automation/icons";
@@ -377,6 +378,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
   const links = [
     { href: `/w/${workspaceId}`, label: "Home", Icon: IconHome, exact: true },
     { href: `/w/${workspaceId}/studio`, label: "Studio", Icon: IconImage },
+    { href: `/w/${workspaceId}/studio/video`, label: "Video editor", Icon: IconVideo },
     { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
     { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
     { href: `/w/${workspaceId}/agents`, label: "Agents", Icon: IconSparkle },
@@ -390,7 +392,9 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     <nav className="mt-3" aria-label="Workspace">
       <ul className="space-y-0.5">
         {links.map(({ href, label, Icon, exact }) => {
-          const active = pathname === href || (!exact && pathname.startsWith(`${href}/`));
+          const within = (h: string) => pathname === h || pathname.startsWith(`${h}/`);
+          // the most specific link only; Home only on the home page itself
+          const active = exact ? pathname === href : within(href) && !links.some((l) => l.href.length > href.length && within(l.href));
           return (
             <li key={href}>
               <Link

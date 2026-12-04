@@ -11,6 +11,7 @@ speech has its own queue.
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -137,6 +138,10 @@ class ImageGenerateIn(BaseModel):
     height: int = Field(default=1024, ge=256, le=2048)
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     count: int = Field(default=1, ge=1, le=4)
+    # A brand kit of this workspace: its visual style and palette are added to the prompt, and its logo is
+    # put on every image (post-processing step, Pillow) unless brand_logo is false.
+    brand_kit_id: uuid.UUID | None = None
+    brand_logo: bool = True
 
 
 @job_kind(
@@ -155,14 +160,33 @@ async def image_generate(ctx: JobContext, inp: ImageGenerateIn) -> dict:
         w, h = max(512, min(w, 1664)), max(512, min(h, 1664))
     outs: list[str] = []
     seeds: list[int | None] = []
+    branding = None
+    if inp.brand_kit_id:
+        from virelo.creative.service import image_branding
+
+        branding = await image_branding(ctx.workspace_id, inp.brand_kit_id, inp.brand_logo)
     for i in range(inp.count):
-        params: dict[str, Any] = {"prompt": inp.prompt, "width": w, "height": h}
+        prompt = branding.prompt(inp.prompt) if branding else inp.prompt
+        params: dict[str, Any] = {"prompt": prompt, "width": w, "height": h}
         if inp.model == "quality" and inp.negative:
             params["negative"] = inp.negative
         if inp.seed is not None:
             params["seed"] = inp.seed + i
         await ctx.progress(i / inp.count, f"image {i + 1} of {inp.count}")
         res = await _comfy(ctx, template, params)
+        if branding:
+            res.params["brand_kit_id"] = branding.brand.id
+            if inp.brand_logo and (branding.light or branding.dark):
+                res.outputs = [
+                    replace(
+                        o,
+                        data=branding.stamp(o.data),
+                        content_type="image/png",
+                        filename=o.filename.rsplit(".", 1)[0] + ".png",
+                    )
+                    for o in res.outputs
+                ]
+                res.params["brand_logo"] = True
         stored = await _store_comfy(
             ctx,
             res,

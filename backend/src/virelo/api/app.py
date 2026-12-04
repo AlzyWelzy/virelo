@@ -24,6 +24,7 @@ from virelo.api.routers import (
     collab_comments,
     collab_data,
     collab_notifications,
+    creative,
     evals,
     hooks,
     jobs,
@@ -81,6 +82,7 @@ def create_app() -> FastAPI:
         admin_ops.router,
         evals.router,
         coding_router.router,
+        creative.router,
         workspaceui.router,
     ):
         app.include_router(r, prefix="/api")

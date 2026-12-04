@@ -47,6 +47,9 @@ dependencies = [
   "regex==2026.12.2",
   # Terminal relay from the API to sandboxd (already present through uvicorn[standard]; used directly).
   "websockets==17.4",
+  "fonttools==4.69.1",
+  "brotli==1.2.1",
+  "pillow==13.0.0",
 ]
 
 [project.scripts]
