@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Async client for the speech service (services/speech): Kokoro text to speech, Whisper speech to text.
+"""Async client for the speech service (services/speech): Kokoro and Qwen3-TTS text to speech, Whisper
+speech to text.
 
     async with SpeechClient() as speech:
         clip = await speech.tts("Hello there.", voice="af_heart")
@@ -23,12 +24,24 @@ class SpeechError(MediaError):
     """The speech service refused the request (bad input, over a limit)."""
 
 
+class SpeechVramShort(MediaUnavailable):
+    """Qwen3-TTS could not be loaded: the GPU does not have enough free memory right now (retryable)."""
+
+    def __init__(self, message: str, *, need_mb: int = 0, free_mb: int = 0, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.need_mb, self.free_mb = need_mb, free_mb
+
+
 @dataclass
 class TTSResult:
     audio: bytes
     content_type: str
     duration: float | None
     processing_s: float | None
+    engine: str = "kokoro"
+    model: str = "hexgrad/Kokoro-82M"
+    revision: str | None = None
+    variant: str | None = None
 
 
 @dataclass
@@ -53,6 +66,19 @@ def _float_header(r: httpx.Response, name: str) -> float | None:
         return float(r.headers[name])
     except (KeyError, ValueError):
         return None
+
+
+def _tts_result(r: httpx.Response) -> TTSResult:
+    return TTSResult(
+        audio=r.content,
+        content_type=r.headers.get("content-type", "audio/wav"),
+        duration=_float_header(r, "x-audio-duration"),
+        processing_s=_float_header(r, "x-processing-time"),
+        engine=r.headers.get("x-engine", "kokoro"),
+        model=r.headers.get("x-model", "hexgrad/Kokoro-82M"),
+        revision=r.headers.get("x-model-revision") or None,
+        variant=r.headers.get("x-model-variant") or None,
+    )
 
 
 class SpeechClient:
@@ -91,6 +117,15 @@ class SpeechClient:
                 detail = r.json().get("detail", r.text)
             except ValueError:
                 detail = r.text[:500]
+            if isinstance(detail, dict):
+                if detail.get("code") == "vram_short":
+                    raise SpeechVramShort(
+                        str(detail.get("message", "not enough free GPU memory")),
+                        need_mb=int(detail.get("need_mb") or 0),
+                        free_mb=int(detail.get("free_mb") or 0),
+                        status=r.status_code,
+                    )
+                detail = detail.get("message", detail)
             msg = f"speech {method} {path} returned {r.status_code}: {detail}"
             if is_retryable_status(r.status_code):
                 raise MediaUnavailable(msg, status=r.status_code)
@@ -108,19 +143,61 @@ class SpeechClient:
     async def voices(self) -> list[dict[str, Any]]:
         return (await self._request("GET", "/v1/voices")).json()["voices"]
 
+    async def engines(self) -> dict[str, Any]:
+        """What each TTS engine offers (Qwen3-TTS speakers, languages, installed modes)."""
+        return (await self._request("GET", "/v1/engines")).json()
+
     async def tts(
-        self, text: str, *, voice: str = "af_heart", speed: float = 1.0, lang: str | None = None
+        self,
+        text: str,
+        *,
+        voice: str = "af_heart",
+        speed: float = 1.0,
+        lang: str | None = None,
+        engine: Literal["kokoro", "qwen3"] = "kokoro",
+        mode: Literal["preset", "design"] = "preset",
+        speaker: str | None = None,
+        instruct: str | None = None,
+        seed: int | None = None,
     ) -> TTSResult:
-        body: dict[str, Any] = {"text": text, "voice": voice, "speed": speed}
+        """Kokoro (voice, speed, lang) or Qwen3-TTS (mode preset: speaker + optional style instruct; mode
+        design: instruct is the voice description)."""
+        body: dict[str, Any] = {"text": text}
+        if engine == "kokoro":
+            body |= {"voice": voice, "speed": speed}  # the service's default engine
+        else:
+            body |= {"engine": engine, "mode": mode}
+            for k, v in (("speaker", speaker), ("instruct", instruct), ("seed", seed)):
+                if v is not None:
+                    body[k] = v
         if lang:
             body["lang"] = lang
         r = await self._request("POST", "/v1/tts", json=body)
-        return TTSResult(
-            audio=r.content,
-            content_type=r.headers.get("content-type", "audio/wav"),
-            duration=_float_header(r, "x-audio-duration"),
-            processing_s=_float_header(r, "x-processing-time"),
+        return _tts_result(r)
+
+    async def clone(
+        self,
+        text: str,
+        reference: bytes,
+        *,
+        reference_text: str = "",
+        filename: str = "reference.wav",
+        lang: str | None = None,
+        seed: int | None = None,
+    ) -> TTSResult:
+        """Qwen3-TTS voice cloning. Only call this for a voice profile with recorded consent."""
+        data: dict[str, str] = {"text": text, "ref_text": reference_text}
+        if lang:
+            data["lang"] = lang
+        if seed is not None:
+            data["seed"] = str(seed)
+        r = await self._request(
+            "POST",
+            "/v1/tts/clone",
+            files={"file": (filename, reference, "application/octet-stream")},
+            data=data,
         )
+        return _tts_result(r)
 
     async def asr(
         self,

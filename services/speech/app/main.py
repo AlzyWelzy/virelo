@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Virelo speech service: Kokoro text to speech and Whisper speech to text, both resident on one GPU.
+"""Virelo speech service: Kokoro text to speech and Whisper speech to text, both resident on one GPU, and
+Qwen3-TTS (preset speakers, voice design, voice cloning), loaded on demand in a separate worker process.
 
 Endpoints
-  GET  /health      model readiness (200 when both models are loaded, 503 otherwise)
-  GET  /v1/voices   available Kokoro voices
-  POST /v1/tts      {text, voice, speed, lang} -> audio/wav
-  POST /v1/asr      multipart `file` (+ optional `language`), ?format=json|srt|vtt
+  GET  /health         model readiness (200 when Kokoro and Whisper are loaded, 503 otherwise)
+  GET  /v1/voices      available Kokoro voices
+  GET  /v1/engines     the TTS engines and what Qwen3-TTS offers (speakers, languages, modes)
+  POST /v1/tts         {text, engine: kokoro|qwen3, ...} -> audio/wav
+  POST /v1/tts/clone   multipart `file` (reference recording), text, ref_text, lang -> audio/wav (Qwen3)
+  POST /v1/asr         multipart `file` (+ optional `language`), ?format=json|srt|vtt
 """
 
 from __future__ import annotations
@@ -21,15 +24,17 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from .asr import AudioInputError, AudioTooLong, WhisperASR, to_srt, to_vtt
+from .asr import AudioInputError, AudioTooLong, WhisperASR, decode_audio, to_srt, to_vtt
 from .config import config
-from .tts import KokoroTTS, TTSInputError
+from .qwen import QwenBusy, QwenEngine, QwenInputError, QwenNotInstalled, QwenResult, VramShort
+from .tts import KokoroTTS, TTSInputError, wav_bytes
 
 log = logging.getLogger("virelo.speech")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 tts = KokoroTTS(config.kokoro_dir, config.device)
 asr = WhisperASR(config.whisper_dir, config.device, config.asr_compute_type, config.asr_beam_size)
+qwen = QwenEngine(config)
 state: dict[str, dict] = {
     "tts": {"ready": False, "error": None, "load_seconds": None},
     "asr": {"ready": False, "error": None, "load_seconds": None},
@@ -56,7 +61,9 @@ def _load_all() -> None:
 async def lifespan(_: FastAPI):
     # Load in the background so /health can report "loading" instead of refusing connections.
     threading.Thread(target=_load_all, name="model-loader", daemon=True).start()
+    qwen.start_reaper()
     yield
+    qwen.shutdown()
 
 
 app = FastAPI(title="Virelo speech", version="0.1.0", lifespan=lifespan, docs_url="/docs", redoc_url=None)
@@ -130,8 +137,10 @@ def health() -> JSONResponse:
                 "compute_type": config.asr_compute_type,
             },
         },
+        "qwen3": qwen.status(),
         "limits": {
             "max_text_chars": config.max_text_chars,
+            "qwen_max_text_chars": config.qwen_max_text_chars,
             "max_audio_seconds": config.max_audio_seconds,
             "max_upload_mb": config.max_upload_bytes // 2**20,
         },
@@ -151,21 +160,97 @@ def voices() -> dict:
     return {"voices": [v.public() for v in tts.voices.values()], "default": "af_heart"}
 
 
+@app.get("/v1/engines")
+def engines() -> dict:
+    return {
+        "kokoro": {
+            "available": state["tts"]["ready"],
+            "model": "hexgrad/Kokoro-82M",
+            "voices": len(tts.voices),
+        },
+        "qwen3": qwen.public_info(),
+    }
+
+
 class TTSRequest(BaseModel):
     text: str = Field(min_length=1)
+    engine: Literal["kokoro", "qwen3"] = "kokoro"
     voice: str = "af_heart"
     speed: float = Field(1.0, ge=0.5, le=2.0)
-    lang: str | None = Field(None, description="en-us, en-gb, es, fr, hi, it, pt-br (default: from voice)")
+    lang: str | None = Field(
+        None,
+        description="Kokoro: en-us, en-gb, es, fr, hi, it, pt-br (default: from voice). "
+        "Qwen3-TTS: auto, en, zh, ja, ko, de, fr, ru, pt, es, it (default: auto)",
+    )
+    # Qwen3-TTS only
+    mode: Literal["preset", "design"] = "preset"
+    speaker: str | None = Field(None, max_length=40)
+    instruct: str | None = Field(
+        None, max_length=1000, description="voice description (design) or style (preset)"
+    )
+    seed: int | None = Field(None, ge=0, le=2**31 - 1)
+
+
+def _text(raw: str, limit: int) -> str:
+    text = raw.strip()
+    if not text:
+        raise HTTPException(422, "text is empty")
+    if len(text) > limit:
+        raise HTTPException(413, f"text is {len(text)} characters; the limit is {limit}")
+    return text
+
+
+async def _qwen(fn, *args, **kw) -> Response:
+    start = time.monotonic()
+    try:
+        r: QwenResult = await run_in_threadpool(fn, *args, **kw)
+    except QwenInputError as e:
+        raise HTTPException(422, str(e)) from e
+    except QwenNotInstalled as e:
+        raise HTTPException(409, str(e)) from e
+    except VramShort as e:
+        log.warning("qwen3: %s", e)
+        raise HTTPException(
+            503,
+            {"code": "vram_short", "message": str(e), "need_mb": e.need_mb, "free_mb": e.free_mb},
+            headers={"Retry-After": "30"},
+        ) from e
+    except QwenBusy as e:
+        log.warning("qwen3: %s", e)
+        raise HTTPException(503, {"code": "busy", "message": str(e)}, headers={"Retry-After": "10"}) from e
+    return Response(
+        r.wav,
+        media_type="audio/wav",
+        headers={
+            "X-Audio-Duration": f"{r.seconds:.3f}",
+            "X-Processing-Time": f"{time.monotonic() - start:.3f}",
+            "X-Engine": "qwen3",
+            "X-Model": r.repo,
+            "X-Model-Revision": r.revision or "",
+            "X-Model-Variant": r.variant,
+        },
+    )
 
 
 @app.post("/v1/tts", response_class=Response, responses={200: {"content": {"audio/wav": {}}}})
 async def synthesize(req: TTSRequest) -> Response:
+    if req.engine == "qwen3":
+        if req.speed != 1.0:
+            raise HTTPException(
+                422, "speed is a Kokoro option; describe the pace in the instructions instead"
+            )
+        text = _text(req.text, config.qwen_max_text_chars)
+        return await _qwen(
+            qwen.synthesize,
+            req.mode,
+            text,
+            language=req.lang,
+            speaker=req.speaker,
+            instruct=req.instruct,
+            seed=req.seed,
+        )
     _require("tts")
-    text = req.text.strip()
-    if not text:
-        raise HTTPException(422, "text is empty")
-    if len(text) > config.max_text_chars:
-        raise HTTPException(413, f"text is {len(text)} characters; the limit is {config.max_text_chars}")
+    text = _text(req.text, config.max_text_chars)
     start = time.monotonic()
     try:
         audio, seconds = await run_in_threadpool(tts.synthesize, text, req.voice, req.speed, req.lang)
@@ -175,7 +260,50 @@ async def synthesize(req: TTSRequest) -> Response:
     return Response(
         audio,
         media_type="audio/wav",
-        headers={"X-Audio-Duration": f"{seconds:.3f}", "X-Processing-Time": f"{elapsed:.3f}"},
+        headers={
+            "X-Audio-Duration": f"{seconds:.3f}",
+            "X-Processing-Time": f"{elapsed:.3f}",
+            "X-Engine": "kokoro",
+            "X-Model": "hexgrad/Kokoro-82M",
+        },
+    )
+
+
+@app.post("/v1/tts/clone", response_class=Response, responses={200: {"content": {"audio/wav": {}}}})
+async def clone(
+    file: UploadFile = File(..., description="reference recording of the voice (any format FFmpeg reads)"),
+    text: str = Form(..., min_length=1),
+    ref_text: str = Form("", max_length=2000, description="what the reference says (better cloning)"),
+    lang: str | None = Form(None, max_length=10),
+    seed: int | None = Form(None, ge=0, le=2**31 - 1),
+) -> Response:
+    """Speak `text` in the voice of the reference recording (Qwen3-TTS Base model).
+
+    The platform only calls this for a voice profile whose owner recorded consent; the service itself does
+    not store the recording.
+    """
+    body = _text(text, config.qwen_max_text_chars)
+
+    def prepare() -> bytes:
+        audio = decode_audio(file.file, config.clone_ref_max_seconds, rate=24_000)
+        seconds = len(audio) / 24_000
+        if seconds < config.clone_ref_min_seconds:
+            raise AudioInputError(
+                f"the reference recording is {seconds:.1f}s; "
+                f"it must be at least {config.clone_ref_min_seconds:.0f}s"
+            )
+        return wav_bytes(audio, 24_000)
+
+    try:
+        ref = await run_in_threadpool(prepare)
+    except AudioTooLong as e:
+        raise HTTPException(
+            413, f"the reference recording is longer than {config.clone_ref_max_seconds:.0f}s"
+        ) from e
+    except AudioInputError as e:
+        raise HTTPException(422, str(e)) from e
+    return await _qwen(
+        qwen.synthesize, "clone", body, language=lang, ref_wav=ref, ref_text=ref_text, seed=seed
     )
 
 

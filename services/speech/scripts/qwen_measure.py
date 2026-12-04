@@ -95,7 +95,9 @@ def main() -> int:
     ap.add_argument("--keep-free-mb", type=int, default=1500)
     ap.add_argument("--python", default="/opt/qwen/bin/python")
     ap.add_argument("--ref", default="", help="reference WAV for clone variants (default: a design output)")
-    ap.add_argument("--ref-text", default=SENTENCE, help="transcript of --ref (empty: speaker embedding only)")
+    ap.add_argument(
+        "--ref-text", default=SENTENCE, help="transcript of --ref (empty: speaker embedding only)"
+    )
     ap.add_argument("--out", default="", help="directory to save generated WAVs")
     args = ap.parse_args()
     results = []
@@ -128,7 +130,11 @@ def main() -> int:
             row["speakers"] = info.get("speakers")
             row["languages"] = info.get("languages")
             mode = name.split("-", 1)[1]
-            for label, text in (("sentence", SENTENCE), ("sentence_warm", SENTENCE), ("paragraph", PARAGRAPH)):
+            for label, text in (
+                ("sentence", SENTENCE),
+                ("sentence_warm", SENTENCE),
+                ("paragraph", PARAGRAPH),
+            ):
                 req = {"op": "generate", "mode": mode, "text": text, "language": "English", "seed": 1}
                 if mode == "preset":
                     req["speaker"] = "Ryan"
@@ -159,7 +165,9 @@ def main() -> int:
             w.close()
         results.append(row)
         print(json.dumps(row), flush=True)
-    json.dump(results, sys.stdout if not args.out else open(os.path.join(args.out, "results.json"), "w"), indent=1)
+    json.dump(
+        results, sys.stdout if not args.out else open(os.path.join(args.out, "results.json"), "w"), indent=1
+    )
     return 0
 
 

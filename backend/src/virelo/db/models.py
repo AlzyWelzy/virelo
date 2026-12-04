@@ -457,6 +457,7 @@ from virelo.db import models_hub as _models_hub  # noqa: F401  (Community Hub ta
 from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
 from virelo.db import models_social as _models_social  # noqa: F401  (social media tables)
 from virelo.db import models_workspaceui as _models_workspaceui  # noqa: F401  (workspace invitations)
+from virelo.db import models_voice as _models_voice  # noqa: F401  (voice profiles)
 from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401
 
 # Developer platform tables (webhooks, events). Imported last so Base knows every model.

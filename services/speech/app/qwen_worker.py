@@ -63,6 +63,7 @@ def _stub_torchaudio() -> None:
     kaldi = types.ModuleType("torchaudio.compliance.kaldi")
     for m in (root, comp, kaldi):
         m.__spec__ = ModuleSpec(m.__name__, None)  # find_spec() must not fail on the stub
+
     def _attr(name: str) -> Any:
         if name.startswith("__"):
             raise AttributeError(name)
@@ -71,7 +72,9 @@ def _stub_torchaudio() -> None:
     kaldi.__getattr__ = _attr  # type: ignore[attr-defined]
     comp.kaldi = kaldi  # type: ignore[attr-defined]
     root.compliance = comp  # type: ignore[attr-defined]
-    sys.modules.update({"torchaudio": root, "torchaudio.compliance": comp, "torchaudio.compliance.kaldi": kaldi})
+    sys.modules.update(
+        {"torchaudio": root, "torchaudio.compliance": comp, "torchaudio.compliance.kaldi": kaldi}
+    )
 
 
 _stub_torchaudio()

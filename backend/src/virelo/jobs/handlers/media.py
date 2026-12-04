@@ -14,7 +14,7 @@ import uuid
 from dataclasses import replace
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from temporalio.exceptions import ApplicationError
 
 from virelo.db import db_session
@@ -334,11 +334,60 @@ async def video_generate(ctx: JobContext, inp: VideoGenerateIn) -> dict:
 
 
 class TTSIn(BaseModel):
-    text: str = Field(min_length=1, max_length=5000)  # the speech service limit
-    voice: str = Field(default="af_heart", max_length=40)
-    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    text: str = Field(min_length=1, max_length=5000)  # the speech service limit (Qwen3-TTS: 2000)
+    # kokoro: fast preset voices. qwen3: Qwen3-TTS preset speakers (+ style), voice design, or cloning of a
+    # voice profile (never of a raw audio file).
+    engine: Literal["kokoro", "qwen3"] = "kokoro"
+    voice: str = Field(default="af_heart", max_length=40)  # Kokoro voice
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)  # Kokoro only
     lang: str | None = Field(default=None, max_length=10)
     name: str | None = Field(default=None, max_length=200)
+    # Qwen3-TTS: choose at most one of speaker (preset, the default), voice_description, voice_profile_id.
+    speaker: str | None = Field(default=None, max_length=40)
+    style: str | None = Field(default=None, max_length=500)  # preset speakers on the 1.7B model
+    voice_description: str | None = Field(default=None, max_length=1000)
+    voice_profile_id: uuid.UUID | None = None
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+
+    @model_validator(mode="after")
+    def _check_engine(self) -> TTSIn:
+        from virelo.media.voice import QWEN_LANGUAGES, QWEN_MAX_TEXT, QWEN_SPEAKERS
+
+        qwen_fields = [
+            f
+            for f in ("speaker", "style", "voice_description", "voice_profile_id", "seed")
+            if getattr(self, f) is not None
+        ]
+        if self.engine == "kokoro":
+            if qwen_fields:
+                raise ValueError(f"{', '.join(qwen_fields)} need engine 'qwen3'")
+            return self
+        if self.speed != 1.0:
+            raise ValueError("speed is a Kokoro option; describe the pace in the style or voice description")
+        if len(self.text.strip()) > QWEN_MAX_TEXT:
+            raise ValueError(f"Qwen3-TTS takes at most {QWEN_MAX_TEXT} characters per request")
+        if self.voice_description is not None and not self.voice_description.strip():
+            raise ValueError("voice_description is empty")
+        chosen = [
+            f for f in ("speaker", "voice_description", "voice_profile_id") if getattr(self, f) is not None
+        ]
+        if len(chosen) > 1:
+            raise ValueError(f"choose one of speaker, voice_description or voice_profile_id (got {chosen})")
+        if self.style is not None and (self.voice_description is not None or self.voice_profile_id):
+            raise ValueError("style applies to preset speakers only")
+        if self.speaker is not None and self.speaker.lower() not in QWEN_SPEAKERS:
+            raise ValueError(f"unknown Qwen3-TTS speaker {self.speaker!r}; use one of {list(QWEN_SPEAKERS)}")
+        if self.lang is not None and self.lang.lower().split("-")[0] not in QWEN_LANGUAGES:
+            raise ValueError(f"Qwen3-TTS languages: {list(QWEN_LANGUAGES)}")
+        return self
+
+    @property
+    def qwen_mode(self) -> str | None:
+        if self.engine != "qwen3":
+            return None
+        if self.voice_profile_id:
+            return "clone"
+        return "design" if self.voice_description else "preset"
 
 
 @job_kind(
@@ -346,11 +395,15 @@ class TTSIn(BaseModel):
     queue="gpu1-speech",
     input_model=TTSIn,
     timeout_s=900,
-    about="Turn text into speech (Kokoro)",
+    about="Turn text into speech (Kokoro, or Qwen3-TTS: preset speakers, voice design, consented cloning)",
     quota="speech_seconds_per_day",
     cost=lambda i: max(1.0, len(i.text) / 15.0),  # ~15 characters per spoken second
 )
 async def speech_tts(ctx: JobContext, inp: TTSIn) -> dict:
+    if inp.engine == "qwen3":
+        from virelo.jobs.handlers.voice import qwen_tts
+
+        return await qwen_tts(ctx, inp)
     try:
         async with SpeechClient() as c:
             r = await c.tts(inp.text, voice=inp.voice, speed=inp.speed, lang=inp.lang)
@@ -368,6 +421,7 @@ async def speech_tts(ctx: JobContext, inp: TTSIn) -> dict:
             provenance={
                 "generator": "speech",
                 "job_kind": "speech.tts",
+                "engine": "kokoro",
                 "model": "hexgrad/Kokoro-82M",
                 "voice": inp.voice,
                 "speed": inp.speed,

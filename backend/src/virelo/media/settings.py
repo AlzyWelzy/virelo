@@ -24,6 +24,16 @@ class MediaSettings(BaseSettings):
     comfyui_job_timeout: float = 1800.0
     comfyui_poll_interval: float = 1.0
     speech_timeout: float = 600.0
+    # Qwen3-TTS is loaded on demand next to ComfyUI on the media GPU. When the speech service reports too
+    # little free GPU memory, a speech job waits and retries for up to this long (heartbeating) before it
+    # fails with a retryable error.
+    speech_qwen_wait_s: float = 300.0
+    # ... and, if ComfyUI is idle, first asks it to unload its cached models (they reload on its next job).
+    speech_qwen_free_comfyui: bool = True
+    # Voice profiles: require a spoken consent recording (checked with Whisper) for every new profile, and
+    # how closely its transcript must match the consent phrase (0..1, word-level).
+    voice_require_spoken_consent: bool = False
+    voice_consent_min_similarity: float = 0.8
 
     @property
     def workflows_dir(self) -> Path:

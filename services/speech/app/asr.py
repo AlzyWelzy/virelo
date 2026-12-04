@@ -48,15 +48,15 @@ class Transcript:
         }
 
 
-def decode_audio(f: BinaryIO, max_seconds: float) -> np.ndarray:
-    """Decode any FFmpeg-readable audio to 16 kHz mono float32, stopping once it exceeds max_seconds.
+def decode_audio(f: BinaryIO, max_seconds: float, rate: int = SAMPLE_RATE) -> np.ndarray:
+    """Decode any FFmpeg-readable audio to mono float32 (16 kHz by default), stopping past max_seconds.
 
     faster-whisper's own decode_audio passes an argument PyAV 19 no longer accepts, so decode here.
     """
     import av
 
-    limit = int(max_seconds * SAMPLE_RATE) + 1
-    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    limit = int(max_seconds * rate) + 1
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=rate)
     chunks: list[np.ndarray] = []
     total = 0
     try:
