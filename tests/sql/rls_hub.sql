@@ -139,5 +139,5 @@ DO $$ BEGIN
   END IF;
 END $$;
 
-SELECT 'rls_hub: all checks passed';
+SELECT 'PASS: hub row-level security';
 ROLLBACK;
