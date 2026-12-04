@@ -446,3 +446,5 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+from virelo.db import models_automation as _models_automation  # noqa: F401  (registers automation tables)

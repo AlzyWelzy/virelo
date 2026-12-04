@@ -38,6 +38,7 @@ where that field is missing).
 | prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
 | huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+| jinja2 (automation templates, sandboxed) | ==3.1.6 | 3.1.6 | BSD-3-Clause (its dependency markupsafe is BSD-3-Clause) |
 
 Notes:
 
@@ -75,6 +76,7 @@ Both front-ends have identical dependency lists. Versions are exact pins from
 | react-markdown | 10.1.0 | MIT |
 | remark-gfm | 4.0.1 | MIT |
 | qrcode | 1.5.4 | MIT |
+| @xyflow/react (apps/web, automation editor) | 13.0.3 | MIT (pulls in @xyflow/system, zustand, classcat and react-compiler-runtime, MIT; d3-drag, d3-zoom, d3-selection and d3-interpolate, ISC) |
 
 ### npm build and development
 

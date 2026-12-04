@@ -22,6 +22,7 @@ import {
   IconUsers,
   IconX,
 } from "./icons";
+import { IconFlow } from "./automation/icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, DropdownMenu, Field, Logo, SubmitButton } from "./ui";
 
 /* ------------------------------------------------------------------ grouping */
@@ -357,6 +358,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
   const links = [
     { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
     { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
+    { href: `/w/${workspaceId}/automations`, label: "Automations", Icon: IconFlow },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">
