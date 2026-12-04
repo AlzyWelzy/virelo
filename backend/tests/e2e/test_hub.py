@@ -60,7 +60,7 @@ def upload(c, ws: str, data: bytes, name: str = "pack.vpkg"):
     )
 
 
-def test_hub_export_import_signature(owner_db):
+def test_hub_export_import_signature(owner_db):  # noqa: F811  (pytest fixture)
     a_email, a_secret = make_admin(owner_db)
     admin = client()
     admin.post("/api/auth/login", json={"email": a_email, "password": PW})
