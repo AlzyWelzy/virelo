@@ -453,6 +453,7 @@ from virelo.db import models_automation as _models_automation  # noqa: F401  (re
 from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
 from virelo.db import models_creative as _models_creative  # noqa: F401  (brand kits, video projects)
+from virelo.db import models_hub as _models_hub  # noqa: F401  (Community Hub tables)
 from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
 from virelo.db import models_social as _models_social  # noqa: F401  (social media tables)
 from virelo.db import models_workspaceui as _models_workspaceui  # noqa: F401  (workspace invitations)

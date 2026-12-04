@@ -98,5 +98,5 @@ BEGIN
   IF (SELECT count(*) FROM workspace_invitations) <> 1 THEN RAISE EXCEPTION 'FAIL: plain member sees all invitations'; END IF;
 END $$;
 
-SELECT 'rls_workspaceui: OK';
+SELECT 'PASS: workspace invitations row-level security';
 ROLLBACK;

@@ -266,6 +266,18 @@ served to platforms at `/social/media/{token}/{name}`. Administrators: `GET /adm
 `PUT /admin/social/network` (self-hosted servers on private addresses that may be contacted). Tokens are
 never returned. See [SOCIAL_INTEGRATIONS.md](SOCIAL_INTEGRATIONS.md).
 
+## Community Hub
+
+Signed `.vpkg` packages of agents, automations, Studio and video templates, brand kits, prompt libraries and
+knowledge collections. Format: `GET /hub/format`. Per workspace under `/workspaces/{ws}/hub/`: `installed`,
+`browse` (cached indexes), `exportable`, `exports` (POST starts a signed export job), `imports` (POST uploads a
+`.vpkg` and returns a preview; invalid packages answer `422 invalid_package` with `problems`),
+`imports/from-index`, `library`. Previews at `/hub/imports/{id}`; `POST /hub/imports/{id}/apply` takes per-item
+actions (create, rename, replace, skip) and per-tool confirmations for high-risk tools, and answers `409` when a
+signer change or an unverified package has not been acknowledged. Imported automations always arrive disabled
+without secret values. Administrators: `/admin/hub` (policy, publisher key, index sources, trusted and blocked
+publishers). See [COMMUNITY_HUB.md](COMMUNITY_HUB.md#api) for the full table.
+
 ## Evaluation lab
 
 Datasets of test cases, runs against the chat agent, specialists, custom agents, departments or knowledge

@@ -8,6 +8,7 @@ from virelo.jobs.handlers import (
     collab,  # noqa: F401
     creative,  # noqa: F401
     evals,  # noqa: F401  (eval.run)
+    hub,  # noqa: F401  (hub.export, hub.fetch, hub.import)
     knowledge,  # noqa: F401
     media,  # noqa: F401
     models_benchmark,  # noqa: F401  (models.benchmark)

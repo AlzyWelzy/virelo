@@ -101,6 +101,7 @@ jobs:
           sudo -E env "PATH=$PATH" bash infrastructure/tests/scripts/test_admin_scripts.sh
       - name: compose file is valid (GPU profile, CPU profile, release images)
         run: |
+          docker compose version
           printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\nVIRELO_SESSION_SECRET=x\nVIRELO_PUBLIC_URL=http://localhost:8080\n' > /tmp/ci.env
           for profile in gpu cpu; do
             echo "profile: $profile"

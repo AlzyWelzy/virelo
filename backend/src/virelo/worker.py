@@ -16,6 +16,8 @@ from virelo.automation.activities import ACTIVITIES as AUTOMATION_ACTIVITIES
 from virelo.automation.workflow import WORKFLOWS as AUTOMATION_WORKFLOWS
 from virelo.collab.activities import COLLAB_ACTIVITIES
 from virelo.config import get_settings
+from virelo.hub.workflows import HUB_ACTIVITIES, HUB_WORKFLOWS
+from virelo.hub.workflows import ensure_schedule as ensure_hub_schedule
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 from virelo.jobs.base import QUEUES
 from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
@@ -63,6 +65,7 @@ async def run() -> None:
                 *AUTOMATION_WORKFLOWS,
                 *OPS_WORKFLOWS,
                 *SOCIAL_WORKFLOWS,
+                *HUB_WORKFLOWS,
             ],
             activities=[
                 *ALL_ACTIVITIES,
@@ -73,6 +76,7 @@ async def run() -> None:
                 *AUTOMATION_ACTIVITIES,
                 *OPS_ACTIVITIES,
                 *SOCIAL_ACTIVITIES,
+                *HUB_ACTIVITIES,
             ],
             max_concurrent_activities=64,
         )
@@ -98,6 +102,7 @@ async def run() -> None:
         loop.add_signal_handler(sig, stop.set)
     await ensure_schedules(client, s.temporal_task_queue)
     await ensure_social_schedules(client, s.temporal_task_queue)
+    await ensure_hub_schedule(client)  # Community Hub index refresh (never raises)
     hb = asyncio.create_task(_heartbeat(workers))
     log.info("worker started: %s + queues %s", s.temporal_task_queue, ", ".join(wanted))
     async with contextlib.AsyncExitStack() as stack:

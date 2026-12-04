@@ -9,40 +9,51 @@
 #   VIRELO_IMAGE_REGISTRY  default ghcr.io/alzywelzy  -> ghcr.io/alzywelzy/virelo-backend:<tag>
 #   VIRELO_IMAGE_TAG       release version without the "v", e.g. 1.2.3
 
+# `build: !reset null` is repeated in every service rather than placed in this anchor: some compose versions
+# ignore a !reset that arrives through a YAML merge key. The scripts also pass --no-build in release mode.
 x-release: &release
-  build: !reset null
   pull_policy: never
 
 services:
   migrate:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   api:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   worker:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   web:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-web:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   admin:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-admin:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   browser:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-browser:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   comfyui:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-comfyui:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   speech:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-speech:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   recovery:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-recovery:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   sandboxd:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-sandboxd:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
     environment:
       # sandboxd starts only images on this list, so it must name the verified release image.
@@ -50,4 +61,5 @@ services:
   # Build-only service: in release mode it makes the installer verify and pull the sandbox image.
   sandbox-image:
     <<: *release
+    build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-sandbox-dev:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}

@@ -387,12 +387,13 @@ def media_ids(t: Timeline, brand: BrandView | None) -> list[uuid.UUID]:
 
 async def render(ctx: JobContext, inp: RenderIn) -> dict[str, Any]:
     st = get_creative_settings()
-    ffmpeg_bin, ffprobe_bin = st.ffmpeg_path(), st.ffprobe_path()
-    if not ffmpeg_bin or not ffprobe_bin:
-        raise JobFailed("FFmpeg is not installed on this worker.")
+    # Problems the user can fix come first, before anything about this worker.
     issues = problems(inp.timeline)
     if issues:
         raise JobFailed(" ".join(issues))
+    ffmpeg_bin, ffprobe_bin = st.ffmpeg_path(), st.ffprobe_path()
+    if not ffmpeg_bin or not ffprobe_bin:
+        raise JobFailed("FFmpeg is not installed on this worker.")
     preset = PRESETS[inp.preset]
     brand = await load_brand(ctx.workspace_id, inp.brand_kit_id) if inp.brand_kit_id else None
     ids = media_ids(inp.timeline, brand)
