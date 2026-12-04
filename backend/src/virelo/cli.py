@@ -56,7 +56,11 @@ def db_upgrade() -> None:
             raw.execute(
                 sql.SQL("ALTER ROLE virelo_app WITH LOGIN NOBYPASSRLS PASSWORD {}").format(sql.Literal(pw))
             )
-        c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virelo_app"))
+        # Tables the app role has no privilege on at all get the usual four (a safety net for tables created
+        # before the default privileges existed). Tables a migration restricted on purpose, such as
+        # workspace_invitations (UPDATE of two columns only), already hold some privilege and are left alone: a
+        # blanket GRANT ... ON ALL TABLES would silently undo those restrictions.
+        c.execute(text(_GRANT_UNGRANTED))
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO virelo_app"))
         c.execute(text("REVOKE ALL ON TABLE alembic_version FROM virelo_app"))
     import asyncio
@@ -65,6 +69,22 @@ def db_upgrade() -> None:
 
     asyncio.run(sync_catalog())
     typer.echo("database is up to date; model catalog synced")
+
+
+_GRANT_UNGRANTED = """
+DO $$
+DECLARE t record;
+BEGIN
+  FOR t IN
+    SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relname <> 'alembic_version'
+      AND NOT has_table_privilege('virelo_app', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+      AND NOT has_any_column_privilege('virelo_app', c.oid, 'SELECT, INSERT, UPDATE')
+  LOOP
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO virelo_app', t.relname);
+  END LOOP;
+END $$;
+"""
 
 
 @email_app.command("set")

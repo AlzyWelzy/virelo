@@ -112,7 +112,10 @@ def test_workspace_experience(owner_db):  # noqa: F811  (pytest fixture)
         "parts"
     ]
     assert "tuesday" in answer["content"].lower(), answer["content"]
-    assert "attached" not in full["title"].lower()  # the title comes from the user's words only
+    # The title comes from the user's own words, never from the note that lists the attached files for the agent.
+    assert "user attached these files" not in full["title"].lower() and "[" not in full["title"], full[
+        "title"
+    ]
 
     # --- regenerate: the old answer is replaced, history stays two messages
     r = alice.post(f"/api/conversations/{conv['id']}/retry", json={})
