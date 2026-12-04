@@ -1,0 +1,615 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Asyncio client: the same resources and methods as `virelo.Client`, awaited."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from virelo._core import (
+    DEFAULT_TIMEOUT,
+    DIRECT_UPLOAD_MAX,
+    APIConnectionError,
+    ConflictError,
+    SSEParser,
+    VireloError,
+    backoff_seconds,
+    default_headers,
+    error_from_response,
+    path_id,
+    resolve_settings,
+    should_retry,
+)
+from virelo.client import FileInput, ProgressFn, _source
+from virelo.models import (
+    Asset,
+    ChatResult,
+    Chunk,
+    Collection,
+    Conversation,
+    ConversationDetail,
+    Document,
+    Event,
+    EventType,
+    Job,
+    JobKind,
+    Me,
+    Message,
+    Run,
+    RunEvent,
+    SearchHit,
+    Upload,
+    Webhook,
+    WebhookDelivery,
+    Workspace,
+)
+
+
+class AsyncClient:
+    """Asyncio Virelo API client. Arguments as for `virelo.Client`; use `async with AsyncClient() as c:`."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        timeout: float | httpx.Timeout = DEFAULT_TIMEOUT,
+        max_retries: int = 2,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        st = resolve_settings(base_url, api_key, workspace_id)
+        self.base_url = st.base_url
+        self.max_retries = max(0, max_retries)
+        self._default_ws = st.workspace_id
+        self._http = httpx.AsyncClient(
+            base_url=st.base_url,
+            headers=default_headers(st.api_key),
+            timeout=timeout,
+            transport=transport,
+            follow_redirects=False,
+        )
+        self.workspaces = Workspaces(self)
+        self.conversations = Conversations(self)
+        self.runs = Runs(self)
+        self.chat = Chat(self)
+        self.assets = Assets(self)
+        self.jobs = Jobs(self)
+        self.knowledge = Knowledge(self)
+        self.webhooks = Webhooks(self)
+        self.events = Events(self)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def __aenter__(self) -> AsyncClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def _sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    async def request(self, method: str, path: str, **kw: Any) -> httpx.Response:
+        method = method.upper()
+        for attempt in range(self.max_retries + 1):
+            last = attempt == self.max_retries
+            try:
+                r = await self._http.request(method, path, **kw)
+            except httpx.TransportError as e:
+                if not last and should_retry(method, None, e):
+                    await self._sleep(backoff_seconds(attempt))
+                    continue
+                raise APIConnectionError(f"Could not reach {self.base_url}: {e}") from e
+            if r.status_code < 400:
+                return r
+            if not last and should_retry(method, r.status_code, None):
+                await self._sleep(backoff_seconds(attempt, r.headers.get("retry-after")))
+                continue
+            raise error_from_response(r)
+        raise AssertionError("unreachable")
+
+    async def _json(self, method: str, path: str, **kw: Any) -> Any:
+        r = await self.request(method, path, **kw)
+        return None if r.status_code == 204 or not r.content else r.json()
+
+    async def me(self) -> Me:
+        return Me.from_dict(await self._json("GET", "/api/auth/me"))
+
+    async def workspace_id(self, workspace_id: str | Workspace | None = None) -> str:
+        if workspace_id:
+            return path_id(workspace_id)
+        if not self._default_ws:
+            ws = await self.workspaces.list()
+            if not ws:
+                raise VireloError("This account has no workspace.")
+            self._default_ws = ws[0].id
+        return self._default_ws
+
+
+class _Resource:
+    def __init__(self, client: AsyncClient) -> None:
+        self._c = client
+
+
+class Workspaces(_Resource):
+    async def list(self) -> list[Workspace]:
+        return Workspace.from_list(await self._c._json("GET", "/api/workspaces"))
+
+    async def get(self, workspace_id: str) -> Workspace:
+        return Workspace.from_dict(await self._c._json("GET", f"/api/workspaces/{path_id(workspace_id)}"))
+
+    async def create(self, name: str) -> Workspace:
+        return Workspace.from_dict(await self._c._json("POST", "/api/workspaces", json={"name": name}))
+
+
+class Conversations(_Resource):
+    async def list(self, workspace_id: str | None = None, *, limit: int = 100) -> list[Conversation]:
+        ws = await self._c.workspace_id(workspace_id)
+        return Conversation.from_list(
+            await self._c._json("GET", f"/api/workspaces/{ws}/conversations", params={"limit": limit})
+        )
+
+    async def create(self, workspace_id: str | None = None, *, title: str = "New conversation") -> Conversation:
+        ws = await self._c.workspace_id(workspace_id)
+        return Conversation.from_dict(
+            await self._c._json("POST", f"/api/workspaces/{ws}/conversations", json={"title": title})
+        )
+
+    async def get(self, conversation_id: str) -> ConversationDetail:
+        return ConversationDetail.from_dict(
+            await self._c._json("GET", f"/api/conversations/{path_id(conversation_id)}")
+        )
+
+    async def rename(self, conversation_id: str, title: str) -> Conversation:
+        return Conversation.from_dict(
+            await self._c._json("PATCH", f"/api/conversations/{path_id(conversation_id)}", json={"title": title})
+        )
+
+    async def delete(self, conversation_id: str) -> None:
+        await self._c._json("DELETE", f"/api/conversations/{path_id(conversation_id)}")
+
+
+class Runs(_Resource):
+    async def get(self, run_id: str) -> Run:
+        return Run.from_dict(await self._c._json("GET", f"/api/runs/{path_id(run_id)}"))
+
+    async def cancel(self, run_id: str) -> None:
+        await self._c._json("POST", f"/api/runs/{path_id(run_id)}/cancel")
+
+    async def events(
+        self, run_id: str, *, last_event_id: str | None = None, reconnects: int = 5
+    ) -> AsyncIterator[RunEvent]:
+        """Stream a run's events until `done`, reconnecting (with Last-Event-ID) after a dropped connection."""
+        rid, last, failures = path_id(run_id), last_event_id, 0
+        while True:
+            headers = {"Accept": "text/event-stream"}
+            if last:
+                headers["Last-Event-ID"] = last
+            try:
+                async with self._c._http.stream(
+                    "GET", f"/api/runs/{rid}/events", headers=headers, timeout=httpx.Timeout(90.0, connect=10.0)
+                ) as r:
+                    if r.status_code >= 400:
+                        await r.aread()
+                        raise error_from_response(r)
+                    parser = SSEParser()
+                    async for line in r.aiter_lines():
+                        msg = parser.feed_line(line)
+                        if msg is None:
+                            continue
+                        ev = RunEvent.from_dict(json.loads(msg.data))
+                        ev.event_id = msg.id
+                        if msg.id:
+                            last = msg.id
+                        failures = 0
+                        yield ev
+                        if ev.type == "done":
+                            return
+            except httpx.TransportError as e:
+                failures += 1
+                if failures > reconnects:
+                    raise APIConnectionError(f"Lost the event stream of run {rid}: {e}") from e
+                await self._c._sleep(backoff_seconds(failures))
+                continue
+            failures += 1
+            if failures > reconnects:
+                return
+
+    async def wait(self, run_id: str, *, timeout: float = 600, poll_interval: float = 1.0) -> Run:
+        deadline = time.monotonic() + timeout
+        while True:
+            run = await self.get(run_id)
+            if run.done:
+                return run
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Run {path_id(run_id)} is still {run.status} after {timeout:g}s")
+            await self._c._sleep(poll_interval)
+
+
+class AsyncChatStream:
+    """`async for ev in stream`: the turn's events; `text` accumulates the answer."""
+
+    def __init__(self, client: AsyncClient, conversation_id: str, message: Message, run: Run) -> None:
+        self._c = client
+        self.conversation_id = conversation_id
+        self.message = message
+        self.run = run
+        self.text = ""
+        self.events: list[RunEvent] = []
+
+    async def __aiter__(self) -> AsyncIterator[RunEvent]:
+        async for ev in self._c.runs.events(self.run.id):
+            self.events.append(ev)
+            if ev.type == "text":
+                self.text += ev.delta
+            elif ev.type == "done" and ev.run is not None:
+                self.run = ev.run
+            yield ev
+
+    async def until_done(self) -> AsyncChatStream:
+        async for _ in self:
+            pass
+        return self
+
+
+class Chat(_Resource):
+    async def send(self, conversation_id: str, content: str) -> tuple[Message, Run]:
+        d = await self._c._json(
+            "POST", f"/api/conversations/{path_id(conversation_id)}/messages", json={"content": content}
+        )
+        return Message.from_dict(d["message"]), Run.from_dict(d["run"])
+
+    async def stream(
+        self,
+        content: str,
+        *,
+        conversation_id: str | None = None,
+        workspace_id: str | None = None,
+        title: str | None = None,
+    ) -> AsyncChatStream:
+        if conversation_id is None:
+            conv = await self._c.conversations.create(workspace_id, title=title or " ".join(content.split())[:80])
+            conversation_id = conv.id
+        msg, run = await self.send(conversation_id, content)
+        return AsyncChatStream(self._c, path_id(conversation_id), msg, run)
+
+    async def ask(
+        self, content: str, *, conversation_id: str | None = None, workspace_id: str | None = None
+    ) -> ChatResult:
+        s = await (await self.stream(content, conversation_id=conversation_id, workspace_id=workspace_id)).until_done()
+        run = s.run if s.run.done else await self._c.runs.wait(s.run.id)
+        answer = s.text
+        if run.status == "succeeded":
+            conv = await self._c.conversations.get(s.conversation_id)
+            saved = [m for m in conv.messages if m.run_id == run.id and m.role == "assistant"]
+            if saved:
+                answer = saved[-1].content
+        return ChatResult(s.conversation_id, run, answer, s.events)
+
+
+class Assets(_Resource):
+    async def list(
+        self,
+        workspace_id: str | None = None,
+        *,
+        kind: str | None = None,
+        query: str | None = None,
+        limit: int = 50,
+        before: str | None = None,
+    ) -> list[Asset]:
+        ws = await self._c.workspace_id(workspace_id)
+        params = {k: v for k, v in {"kind": kind, "q": query, "limit": limit, "before": before}.items() if v}
+        return Asset.from_list(await self._c._json("GET", f"/api/workspaces/{ws}/assets", params=params))
+
+    async def get(self, asset_id: str) -> Asset:
+        return Asset.from_dict(await self._c._json("GET", f"/api/assets/{path_id(asset_id)}"))
+
+    async def download(self, asset_id: str, dest: str | os.PathLike[str] | None = None) -> bytes | Path:
+        url = f"/api/assets/{path_id(asset_id)}/content"
+        if dest is None:
+            return (await self._c.request("GET", url, params={"download": "true"})).content
+        path = Path(dest)
+        async with self._c._http.stream("GET", url, params={"download": "true"}) as r:
+            if r.status_code >= 400:
+                await r.aread()
+                raise error_from_response(r)
+            with path.open("wb") as f:
+                async for chunk in r.aiter_bytes():
+                    f.write(chunk)
+        return path
+
+    async def rename(self, asset_id: str, name: str) -> Asset:
+        return Asset.from_dict(await self._c._json("PATCH", f"/api/assets/{path_id(asset_id)}", json={"name": name}))
+
+    async def delete(self, asset_id: str) -> None:
+        await self._c._json("DELETE", f"/api/assets/{path_id(asset_id)}")
+
+    async def upload(
+        self,
+        file: FileInput,
+        workspace_id: str | None = None,
+        *,
+        name: str | None = None,
+        mime: str | None = None,
+        chunked: bool | None = None,
+        on_progress: ProgressFn | None = None,
+    ) -> Asset:
+        ws = await self._c.workspace_id(workspace_id)
+        read, size, fname = _source(file, name)
+        if chunked is None:
+            chunked = size > DIRECT_UPLOAD_MAX
+        if not chunked:
+            data = await asyncio.to_thread(read, 0, size)
+            a = await self._c._json(
+                "POST",
+                f"/api/workspaces/{ws}/assets",
+                files={"file": (fname, data, mime or "application/octet-stream")},
+            )
+            if on_progress:
+                on_progress(size, size)
+            return Asset.from_dict(a)
+        up = Upload.from_dict(
+            await self._c._json(
+                "POST",
+                f"/api/workspaces/{ws}/uploads",
+                json={"name": fname, "size_bytes": size, "mime": mime or "application/octet-stream"},
+            )
+        )
+        return await self._send_parts(up, read, on_progress)
+
+    async def upload_status(self, upload_id: str) -> Upload:
+        return Upload.from_dict(await self._c._json("GET", f"/api/uploads/{path_id(upload_id)}"))
+
+    async def resume_upload(self, upload_id: str, file: FileInput, *, on_progress: ProgressFn | None = None) -> Asset:
+        read, _size, _ = _source(file, None)
+        return await self._send_parts(await self.upload_status(upload_id), read, on_progress)
+
+    async def abort_upload(self, upload_id: str) -> None:
+        await self._c._json("DELETE", f"/api/uploads/{path_id(upload_id)}")
+
+    async def _send_parts(self, up: Upload, read: Callable[[int, int], bytes], on_progress: ProgressFn | None) -> Asset:
+        async def put(n: int) -> None:
+            off = (n - 1) * up.part_size
+            data = await asyncio.to_thread(read, off, min(up.part_size, up.size_bytes - off))
+            await self._c.request(
+                "PUT",
+                f"/api/uploads/{up.id}/parts/{n}",
+                content=data,
+                headers={"Content-Type": "application/octet-stream"},
+                timeout=httpx.Timeout(300.0, connect=10.0),
+            )
+
+        have = set(up.parts_received)
+        sent = sum(min(up.part_size, up.size_bytes - (n - 1) * up.part_size) for n in have)
+        for n in range(1, up.part_count + 1):
+            if n in have:
+                continue
+            await put(n)
+            sent += min(up.part_size, up.size_bytes - (n - 1) * up.part_size)
+            if on_progress:
+                on_progress(sent, up.size_bytes)
+        for _ in range(2):
+            try:
+                return Asset.from_dict(
+                    await self._c._json(
+                        "POST", f"/api/uploads/{up.id}/complete", timeout=httpx.Timeout(300.0, connect=10.0)
+                    )
+                )
+            except ConflictError as e:
+                missing = (e.body or {}).get("detail", {}).get("missing") if isinstance(e.body, dict) else None
+                if e.code != "parts_missing" or not missing:
+                    raise
+                for n in missing:
+                    await put(int(n))
+        raise VireloError(f"Upload {up.id} could not be completed")
+
+
+class Jobs(_Resource):
+    async def kinds(self) -> list[JobKind]:
+        return JobKind.from_list(await self._c._json("GET", "/api/jobs/kinds"))
+
+    async def submit(
+        self, kind: str, input: dict[str, Any] | None = None, workspace_id: str | None = None, *, priority: int = 3
+    ) -> Job:
+        ws = await self._c.workspace_id(workspace_id)
+        return Job.from_dict(
+            await self._c._json(
+                "POST", f"/api/workspaces/{ws}/jobs", json={"kind": kind, "input": input or {}, "priority": priority}
+            )
+        )
+
+    async def list(
+        self,
+        workspace_id: str | None = None,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> list[Job]:
+        ws = await self._c.workspace_id(workspace_id)
+        params = {k: v for k, v in {"kind": kind, "status": status, "limit": limit}.items() if v}
+        return Job.from_list(await self._c._json("GET", f"/api/workspaces/{ws}/jobs", params=params))
+
+    async def get(self, job_id: str) -> Job:
+        return Job.from_dict(await self._c._json("GET", f"/api/jobs/{path_id(job_id)}"))
+
+    async def cancel(self, job_id: str) -> None:
+        await self._c._json("POST", f"/api/jobs/{path_id(job_id)}/cancel")
+
+    async def wait(
+        self,
+        job_id: str,
+        *,
+        timeout: float = 3600,
+        poll_interval: float = 2.0,
+        on_update: Callable[[Job], None] | None = None,
+    ) -> Job:
+        deadline = time.monotonic() + timeout
+        while True:
+            job = await self.get(job_id)
+            if on_update:
+                on_update(job)
+            if job.done:
+                return job
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Job {path_id(job_id)} is still {job.status} after {timeout:g}s")
+            await self._c._sleep(poll_interval)
+
+
+class Knowledge(_Resource):
+    async def collections(self, workspace_id: str | None = None) -> list[Collection]:
+        ws = await self._c.workspace_id(workspace_id)
+        return Collection.from_list(await self._c._json("GET", f"/api/workspaces/{ws}/knowledge"))
+
+    async def create_collection(
+        self, name: str, workspace_id: str | None = None, *, description: str = ""
+    ) -> Collection:
+        ws = await self._c.workspace_id(workspace_id)
+        return Collection.from_dict(
+            await self._c._json(
+                "POST", f"/api/workspaces/{ws}/knowledge", json={"name": name, "description": description}
+            )
+        )
+
+    async def delete_collection(self, collection_id: str) -> None:
+        await self._c._json("DELETE", f"/api/knowledge/{path_id(collection_id)}")
+
+    async def documents(self, collection_id: str) -> list[Document]:
+        return Document.from_list(await self._c._json("GET", f"/api/knowledge/{path_id(collection_id)}/documents"))
+
+    async def add_document(
+        self,
+        collection_id: str,
+        *,
+        asset_id: str | None = None,
+        url: str | None = None,
+        title: str | None = None,
+    ) -> Document:
+        body = {k: v for k, v in {"asset_id": asset_id and path_id(asset_id), "url": url, "title": title}.items() if v}
+        return Document.from_dict(
+            await self._c._json("POST", f"/api/knowledge/{path_id(collection_id)}/documents", json=body)
+        )
+
+    async def get_document(self, document_id: str) -> Document:
+        return Document.from_dict(await self._c._json("GET", f"/api/knowledge/documents/{path_id(document_id)}"))
+
+    async def chunks(self, document_id: str, *, offset: int = 0, limit: int = 50) -> list[Chunk]:
+        return Chunk.from_list(
+            await self._c._json(
+                "GET",
+                f"/api/knowledge/documents/{path_id(document_id)}/chunks",
+                params={"offset": offset, "limit": limit},
+            )
+        )
+
+    async def reindex(self, document_id: str) -> str:
+        return (await self._c._json("POST", f"/api/knowledge/documents/{path_id(document_id)}/reindex"))["job_id"]
+
+    async def delete_document(self, document_id: str) -> None:
+        await self._c._json("DELETE", f"/api/knowledge/documents/{path_id(document_id)}")
+
+    async def search(
+        self,
+        query: str,
+        workspace_id: str | None = None,
+        *,
+        collection_ids: list[str] | None = None,
+        k: int = 8,
+        rerank: bool = True,
+    ) -> list[SearchHit]:
+        ws = await self._c.workspace_id(workspace_id)
+        body: dict[str, Any] = {"query": query, "k": k, "rerank": rerank}
+        if collection_ids:
+            body["collection_ids"] = [path_id(c) for c in collection_ids]
+        res = await self._c._json("POST", f"/api/workspaces/{ws}/knowledge/search", json=body)
+        return SearchHit.from_list(res["results"])
+
+
+class Webhooks(_Resource):
+    async def event_types(self) -> list[EventType]:
+        return EventType.from_list(await self._c._json("GET", "/api/webhooks/event-types"))
+
+    async def list(self, workspace_id: str | None = None) -> list[Webhook]:
+        ws = await self._c.workspace_id(workspace_id)
+        return Webhook.from_list(await self._c._json("GET", f"/api/workspaces/{ws}/webhooks"))
+
+    async def create(
+        self,
+        url: str,
+        events: list[str] | None = None,
+        workspace_id: str | None = None,
+        *,
+        name: str = "",
+        secret: str | None = None,
+        active: bool = True,
+    ) -> Webhook:
+        ws = await self._c.workspace_id(workspace_id)
+        body: dict[str, Any] = {"url": url, "events": events or ["*"], "name": name, "active": active}
+        if secret:
+            body["secret"] = secret
+        return Webhook.from_dict(await self._c._json("POST", f"/api/workspaces/{ws}/webhooks", json=body))
+
+    async def get(self, webhook_id: str) -> Webhook:
+        return Webhook.from_dict(await self._c._json("GET", f"/api/webhooks/{path_id(webhook_id)}"))
+
+    async def update(
+        self,
+        webhook_id: str,
+        *,
+        url: str | None = None,
+        events: list[str] | None = None,
+        name: str | None = None,
+        active: bool | None = None,
+    ) -> Webhook:
+        body = {
+            k: v for k, v in {"url": url, "events": events, "name": name, "active": active}.items() if v is not None
+        }
+        return Webhook.from_dict(await self._c._json("PATCH", f"/api/webhooks/{path_id(webhook_id)}", json=body))
+
+    async def delete(self, webhook_id: str) -> None:
+        await self._c._json("DELETE", f"/api/webhooks/{path_id(webhook_id)}")
+
+    async def rotate_secret(self, webhook_id: str) -> Webhook:
+        return Webhook.from_dict(await self._c._json("POST", f"/api/webhooks/{path_id(webhook_id)}/rotate-secret"))
+
+    async def ping(self, webhook_id: str) -> WebhookDelivery:
+        return WebhookDelivery.from_dict(await self._c._json("POST", f"/api/webhooks/{path_id(webhook_id)}/ping"))
+
+    async def deliveries(
+        self, webhook_id: str, *, status: str | None = None, event_type: str | None = None, limit: int = 50
+    ) -> list[WebhookDelivery]:
+        params = {k: v for k, v in {"status": status, "event_type": event_type, "limit": limit}.items() if v}
+        return WebhookDelivery.from_list(
+            await self._c._json("GET", f"/api/webhooks/{path_id(webhook_id)}/deliveries", params=params)
+        )
+
+    async def delivery(self, delivery_id: str) -> WebhookDelivery:
+        return WebhookDelivery.from_dict(await self._c._json("GET", f"/api/webhook-deliveries/{path_id(delivery_id)}"))
+
+    async def redeliver(self, delivery_id: str) -> WebhookDelivery:
+        return WebhookDelivery.from_dict(
+            await self._c._json("POST", f"/api/webhook-deliveries/{path_id(delivery_id)}/redeliver")
+        )
+
+
+class Events(_Resource):
+    async def list(
+        self,
+        workspace_id: str | None = None,
+        *,
+        type: str | None = None,
+        after: str | None = None,
+        limit: int = 50,
+    ) -> list[Event]:
+        ws = await self._c.workspace_id(workspace_id)
+        params = {k: v for k, v in {"type": type, "after": after, "limit": limit}.items() if v}
+        return Event.from_list(await self._c._json("GET", f"/api/workspaces/{ws}/events", params=params))
