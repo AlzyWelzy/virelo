@@ -38,6 +38,7 @@ where that field is missing).
 | prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
 | huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+| websockets | ==17.4 | 17.4 | BSD-3-Clause |
 
 Notes:
 
@@ -61,7 +62,7 @@ Notes:
 
 ## npm (apps/web and apps/admin)
 
-Both front-ends have identical dependency lists. Versions are exact pins from
+Both front-ends have identical dependency lists, except for the code editor and terminal packages marked "web only". Versions are exact pins from
 `package.json`; licences are the `license` fields recorded in each
 `package-lock.json` and confirmed in `node_modules/<name>/package.json`.
 
@@ -75,6 +76,10 @@ Both front-ends have identical dependency lists. Versions are exact pins from
 | react-markdown | 10.1.0 | MIT |
 | remark-gfm | 4.0.1 | MIT |
 | qrcode | 1.5.4 | MIT |
+| @monaco-editor/react (web only) | 4.7.0 | MIT |
+| monaco-editor (web only; its AMD build is served from `/monaco`) | 0.58.0 | MIT (bundles `marked` MIT, `dompurify` MPL-2.0 OR Apache-2.0, `@vscode/diff` MIT; notices shipped in `public/monaco/ThirdPartyNotices.txt`) |
+| @xterm/xterm (web only) | 6.0.0 | MIT |
+| @xterm/addon-fit (web only) | 0.11.0 | MIT |
 
 ### npm build and development
 
@@ -107,3 +112,12 @@ To list every npm package with its licence, run in `apps/web` or
 jq -r '.packages | to_entries[] | select(.key != "")
   | "\(.key | sub("^node_modules/"; ""))\t\(.value.version)\t\(.value.license)"' package-lock.json
 ```
+
+## sandboxd (services/sandboxd/requirements.txt)
+
+sandboxd is a separate service with its own hash-pinned requirements (installed with `--require-hashes`):
+fastapi 0.165.1 (MIT), uvicorn 0.55.0 (BSD-3-Clause), websockets 17.4 (BSD-3-Clause), httpx 0.29.0
+(BSD-3-Clause), pydantic 2.14.4 (MIT) and their dependencies (starlette BSD-3-Clause, anyio MIT, h11 MIT,
+httpcore BSD-3-Clause, idna BSD-3-Clause, certifi MPL-2.0, sniffio MIT OR Apache-2.0, typing-extensions
+PSF-2.0, annotated-types MIT, pydantic-core MIT, click BSD-3-Clause). Tests only: pytest 9.2.0 (MIT),
+pytest-asyncio 1.5.0 (Apache-2.0).
