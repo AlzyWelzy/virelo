@@ -16,6 +16,7 @@ import {
   type RunEvent,
 } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { ProjectAttach } from "../code/ProjectAttach";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
 import { Composer } from "./Composer";
@@ -509,6 +510,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   return (
     <>
       <TopBar title={conversationId ? (conv?.title ?? "") : "New chat"} border={!showWelcome}>
+        {conv ? <ProjectAttach conversationId={conv.id} workspaceId={conv.workspace_id} writable={writable} /> : null}
         {!writable ? (
           <span className="badge">
             <IconLock size={12} /> View only
