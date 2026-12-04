@@ -18,6 +18,7 @@ from virelo.knowledge.embed import embed
 from virelo.knowledge.parse import UnsupportedDocument, chunk, parse
 from virelo.services import storage
 from virelo.services.assets import record_usage
+from virelo.services.events import emit_on_commit
 from virelo.services.files import sniff
 
 MAX_DOC_BYTES = 200 * 1024**2
@@ -50,12 +51,27 @@ async def _fetch(url: str) -> tuple[bytes, str, str]:
         return bytes(body), r.headers.get("content-type", "").split(";")[0].strip(), str(r.url)
 
 
+def _doc_event(doc: KnowledgeDocument) -> dict:
+    return {
+        "document_id": str(doc.id),
+        "collection_id": str(doc.collection_id),
+        "asset_id": str(doc.asset_id) if doc.asset_id else None,
+        "title": doc.title,
+        "source_url": doc.source_url,
+        "status": doc.status,
+        "chunk_count": doc.chunk_count,
+        "version": doc.version,
+        "error": doc.error,
+    }
+
+
 async def _on_unsuccessful(inp: IngestIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         doc = await s.get(KnowledgeDocument, inp.document_id)
         if doc and doc.status in ("pending", "processing"):
             doc.status = "failed"
             doc.error = "Cancelled." if status == "cancelled" else (error or "Indexing failed.")[:2000]
+            emit_on_commit(s, doc.workspace_id, "knowledge.document.failed", _doc_event(doc))
 
 
 @job_kind(
@@ -130,6 +146,7 @@ async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
         )
         doc.status, doc.error, doc.chunk_count = "ready", "", len(chunks)
         doc.meta = {**doc.meta, "chars": sum(len(c.text) for c in chunks), "mime": mime}
+        emit_on_commit(s, doc.workspace_id, "knowledge.document.ready", _doc_event(doc))
         await record_usage(
             s,
             workspace_id=doc.workspace_id,
@@ -147,4 +164,7 @@ async def _fail(doc_id: uuid.UUID, msg: str) -> None:
     async with db_session(is_admin=True) as s:
         doc = await s.get(KnowledgeDocument, doc_id)
         if doc:
+            was = doc.status
             doc.status, doc.error = "failed", msg[:2000]
+            if was != "failed":
+                emit_on_commit(s, doc.workspace_id, "knowledge.document.failed", _doc_event(doc))

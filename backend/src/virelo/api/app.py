@@ -10,6 +10,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
 from starlette.responses import Response
 
 from virelo import __version__
+from virelo.api import mcp_server
 from virelo.api.routers import (
     admin,
     admin_models,
@@ -20,6 +21,7 @@ from virelo.api.routers import (
     jobs,
     knowledge,
     system,
+    webhooks,
     workspaces,
 )
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
@@ -50,8 +52,11 @@ def create_app() -> FastAPI:
         jobs.router,
         knowledge.router,
         agents.router,
+        webhooks.router,
     ):
         app.include_router(r, prefix="/api")
+
+    mcp_server.mount(app)  # /api/mcp (Streamable HTTP, API-key auth)
 
     @app.middleware("http")
     async def metrics_and_headers(request: Request, call_next):

@@ -21,7 +21,13 @@ from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Asset, Upload
 from virelo.services import storage
-from virelo.services.assets import asset_out, create_asset, storage_key, storage_used_bytes
+from virelo.services.assets import (
+    asset_out,
+    create_asset,
+    emit_asset_created,
+    storage_key,
+    storage_used_bytes,
+)
 from virelo.services.audit import audit
 from virelo.services.files import content_disposition, kind_of, safe_name, serve_type, sniff
 
@@ -301,6 +307,7 @@ async def complete_upload(upload_id: uuid.UUID, p: Principal = Depends(current_p
         s.add(a)
         await s.delete(u)
         await s.flush()
+        emit_asset_created(s, a)
         await audit(
             s,
             "asset.upload",

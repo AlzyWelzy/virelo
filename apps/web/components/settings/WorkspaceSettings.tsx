@@ -9,6 +9,7 @@ import { useApp } from "@/lib/app-context";
 import { formatDate } from "@/lib/format";
 import { canManage, ROLE_DESCRIPTIONS, ROLE_LABELS, type Member, type Role, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { WebhooksSection } from "./WebhooksSection";
 import { IconArrowLeft, IconTrash, IconUserPlus, IconUsers } from "../icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, LoadingState, Section, SubmitButton } from "../ui";
 
@@ -427,6 +428,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
               }}
             />
             <Members ws={ws} onChanged={() => { load(); refreshWorkspaces(); }} onLeft={goneFromWorkspace} />
+            {canManage(ws.role) ? <WebhooksSection ws={ws} /> : null}
             {ws.role === "owner" ? <DangerZone ws={ws} onDeleted={goneFromWorkspace} /> : null}
           </div>
         )}
