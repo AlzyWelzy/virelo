@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Overlay lock for /opt/qwen, generated from requirements-qwen.in (see the commands there). Only the packages
+# that are not already pinned identically in requirements.txt; installed with --no-deps.
+--index-url https://pypi.org/simple
+accelerate==1.12.0
+cffi==2.1.1
+decorator==5.3.2
+einops==0.8.2
+huggingface-hub==0.36.2
+lazy-loader==0.6
+librosa==1.0.1
+llvmlite==0.50.0
+msgpack==1.2.4
+narwhals==2.30.0
+numba==0.68.1
+platformdirs==4.14.9
+pooch==1.9.0
+psutil==7.2.2
+pycparser==3.12
+qwen-tts==0.1.1
+scikit-learn==1.9.1
+scipy==1.18.1
+soundfile==0.14.0
+sox==1.5.0
+soxr==1.2.0
+threadpoolctl==3.8.0
+tokenizers==0.22.2
+transformers==4.57.3
