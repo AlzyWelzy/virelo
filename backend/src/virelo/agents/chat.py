@@ -42,9 +42,17 @@ _s = get_settings()
 
 durability = TemporalDurability(
     event_stream_topic=EVENT_TOPIC,
+    # The model server can be briefly unavailable (host boot, model reload, OOM restart). Keep retrying with
+    # backoff for up to 20 minutes rather than failing the user's run; a vLLM cold start takes ~90 s.
     model_activity_config=ActivityConfig(
         start_to_close_timeout=timedelta(minutes=10),
-        retry_policy=RetryPolicy(maximum_attempts=4, initial_interval=timedelta(seconds=2)),
+        schedule_to_close_timeout=timedelta(minutes=20),
+        retry_policy=RetryPolicy(
+            maximum_attempts=0,
+            initial_interval=timedelta(seconds=2),
+            backoff_coefficient=2.0,
+            maximum_interval=timedelta(seconds=30),
+        ),
     ),
     activity_config=ActivityConfig(
         start_to_close_timeout=timedelta(minutes=2),
