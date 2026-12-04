@@ -58,7 +58,10 @@ All e2e tests below ran on the reference server through Traefik (`infrastructure
 | OIDC/OAuth sign-in, passkeys | **VERIFIED** (against test providers) | e2e `test_auth.py` and `test_auth_sso_flow.py` (6 tests: providers, account resolution, linking, a stolen callback URL, passkeys satisfying admin MFA). A security review found 13 issues; all are fixed and tested. Real Google/Microsoft/GitHub sign-in is not tested. |
 | Comments, notifications, exports, import, account deletion, retention, lineage | **VERIFIED** | e2e `test_collab.py` (including three hostile archives refused) and `rls_collab.sql` PASS. Email delivery of notifications is only checked as far as the outbox. |
 
-### Second integration round (automation, operations, admin console)
+### Second integration round (automation, operations, admin console, coding, release)
+
+After coding and release were merged too, the full e2e suite ran again on the server: **30 passed, 1 skipped**
+(`test_durability`, which only runs when enabled because it restarts the worker).
 
 Migrations `automation_01`, `ops_01` and `admin_01` applied to the live database after a `pg_dump`. The
 full e2e suite then ran on the server: **16 passed** (M1, M2, media, research, agents, identity ×6,
@@ -71,6 +74,7 @@ report PASS on the live database.
 | Operations: health checks, incidents, guarded restarts, alert webhook, tracing | **VERIFIED** (API) | e2e `test_ops.py` (it restarts `node-exporter` once through the recovery proxy); `rls_ops.sql` PASS. The recovery service starts with its allowlist; `cloudflared` and the data services are never restarted. Traces in Tempo are not checked by eye. |
 | Admin console: models, capacity, jobs, usage, quotas; evaluation lab | **VERIFIED** (API) | e2e `test_admin.py`; `rls_evals.sql` PASS; a unit test checks that all `/api/admin` routes need a superadmin with MFA. Pages not checked in a browser. |
 | Coding: code projects in a gVisor sandbox, files, git, terminal, GitHub, coder agent | **VERIFIED** (API) | Migration `coding_01` applied; e2e `test_coding.py` 11 passed (sandbox runs as uid 10001 with no capabilities, no network, no Docker socket and a read-only root; path traversal and symlink escapes refused; timeouts enforced; viewers read-only; cross-workspace isolation; the terminal's Origin check; the coder agent edits, tests and commits). `rls_coding.sql` PASS. Found and fixed while deploying: a symlink pointing outside a project could not be deleted through the file API. GitHub push and pull requests need a real token and are NOT VERIFIED; the IDE page has not been used in a browser. |
+| Release engineering: signed release images, `--use-release`, installer and script hardening | **PARTLY VERIFIED** | Merged and deployed; the readiness check now includes storage (`ok` on the server). The release overlay validates for the gpu and cpu profiles and points every Virelo image (including recovery, sandboxd and the sandbox image) at ghcr. 128 shell-script checks pass on the server; shellcheck clean; 857 unit tests pass. The resumable image pull ran for real against Docker Hub and ghcr. NOT VERIFIED: the release workflow has not run yet (no release images exist), so `--use-release` signature verification and pull, and real runs of `install.sh`, `update.sh` rollback, `restore.sh` re-keying and the media model pulls, are untested. |
 
 ## Components
 
