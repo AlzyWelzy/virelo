@@ -446,3 +446,5 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)

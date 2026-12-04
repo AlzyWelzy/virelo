@@ -2,4 +2,7 @@
 """Job handlers. Importing this package registers every job kind."""
 
 from virelo.inference import registry  # noqa: F401
-from virelo.jobs.handlers import knowledge  # noqa: F401
+from virelo.jobs.handlers import (
+    coding,  # noqa: F401
+    knowledge,  # noqa: F401
+)

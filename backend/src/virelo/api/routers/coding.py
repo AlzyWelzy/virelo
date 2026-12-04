@@ -1,0 +1,1067 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Coding platform: projects, the browser IDE's file/git/command endpoints, the terminal and GitHub.
+
+Access: a project belongs to a workspace. Row-level security hides projects of other workspaces (they answer
+404); viewers can read files, diffs and history; members, admins and owners can change files, run commands,
+open a terminal and push. Trust settings (internet access, command policy) are changed by workspace owners and
+admins only, and internet access also needs the installation administrator's permission
+(VIRELO_CODING_ALLOW_NETWORK). Every action that changes something or runs code is audited.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import uuid
+from collections.abc import Awaitable
+from typing import Any, Literal
+from urllib.parse import urlparse, urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
+
+from virelo.api.deps import Principal, client_ip, current_principal, load_principal, rate_limit
+from virelo.api.routers.workspaces import MANAGERS, WRITERS, my_role
+from virelo.config import get_settings
+from virelo.db import db_session
+from virelo.db.models import Conversation, Job, WorkspaceRole
+from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject
+from virelo.jobs.handlers.coding import git_identity
+from virelo.jobs.service import create_job, job_out
+from virelo.services import coding as ops
+from virelo.services import github
+from virelo.services.audit import audit
+from virelo.services.sandbox import COMMAND_POLICIES, SandboxClient, SandboxError, network_allowed, target_for
+
+log = logging.getLogger("virelo.coding")
+router = APIRouter(tags=["coding"])
+
+COMMAND_RE = r"^[A-Za-z0-9._+-]{1,64}$"
+
+
+# ---------------------------------------------------------------------------- models
+
+
+class SourceIn(BaseModel):
+    type: Literal["empty", "template", "git"] = "empty"
+    template: str | None = Field(default=None, max_length=40)
+    url: str | None = Field(default=None, max_length=2000)
+    branch: str | None = Field(default=None, max_length=200)
+    depth: int | None = Field(default=None, ge=1, le=100000)
+    # Clone with the user's GitHub token (private repositories).
+    github: bool = False
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    source: SourceIn = Field(default_factory=SourceIn)
+
+
+class SettingsIn(BaseModel):
+    network: bool | None = None
+    command_policy: Literal["open", "allowlist", "off"] | None = None
+    allowed_commands: list[str] | None = Field(default=None, max_length=100)
+
+    @field_validator("allowed_commands")
+    @classmethod
+    def _cmds(cls, v: list[str] | None) -> list[str] | None:
+        import re
+
+        if v is None:
+            return v
+        out = []
+        for c in v:
+            c = c.strip()
+            if not re.fullmatch(COMMAND_RE, c):
+                raise ValueError(f"{c!r} is not a command name")
+            out.append(c)
+        return list(dict.fromkeys(out))
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    github_repo: str | None = Field(default=None, max_length=200)
+    settings: SettingsIn | None = None
+
+
+class WriteIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    content: str = Field(max_length=ops.MAX_EDITOR_WRITE)
+    expect_sha256: str = Field(default="", max_length=64)
+    create_only: bool = False
+
+
+class PathIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+
+
+class MoveIn(BaseModel):
+    src: str = Field(min_length=1, max_length=1024)
+    dst: str = Field(min_length=1, max_length=1024)
+
+
+class SearchIn(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    path: str = Field(default="", max_length=1024)
+    regex: bool = False
+    ignore_case: bool = False
+    globs: list[str] = Field(default_factory=list, max_length=10)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class RunIn(BaseModel):
+    command: str = Field(min_length=1, max_length=10_000)
+    timeout_s: int = Field(default=120, ge=1, le=1800)
+
+
+class CommitIn(BaseModel):
+    message: str = Field(min_length=1, max_length=5000)
+    paths: list[str] | None = Field(default=None, max_length=1000)
+
+
+class BranchIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    checkout: bool = True
+    start: str | None = Field(default=None, max_length=200)
+
+
+class CheckoutIn(BaseModel):
+    branch: str = Field(min_length=1, max_length=200)
+
+
+class LinkIn(BaseModel):
+    project_id: uuid.UUID | None
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=255)
+
+
+class PushIn(BaseModel):
+    branch: str | None = Field(default=None, max_length=200)
+    repo: str | None = Field(default=None, max_length=200)
+
+
+class PullIn(BaseModel):
+    title: str = Field(min_length=1, max_length=256)
+    body: str = Field(default="", max_length=60_000)
+    head: str | None = Field(default=None, max_length=200)
+    base: str | None = Field(default=None, max_length=200)
+    draft: bool = False
+
+
+# ---------------------------------------------------------------------------- helpers
+
+
+def project_out(p: CodeProject) -> dict[str, Any]:
+    settings = {**DEFAULT_PROJECT_SETTINGS, **(p.settings or {})}
+    src = {k: v for k, v in (p.source or {}).items() if k in ("type", "template", "url", "branch", "github")}
+    return {
+        "id": str(p.id),
+        "workspace_id": str(p.workspace_id),
+        "name": p.name,
+        "description": p.description,
+        "source": src,
+        "status": p.status,
+        "error": p.error,
+        "default_branch": p.default_branch,
+        "github_repo": p.github_repo,
+        "settings": settings,
+        "network_effective": network_allowed(settings),
+        "created_by": str(p.created_by) if p.created_by else None,
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+        "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+    }
+
+
+async def _load(s, project_id: uuid.UUID, p: Principal) -> tuple[CodeProject, WorkspaceRole]:
+    proj = await s.get(CodeProject, project_id)
+    if proj is None:
+        raise HTTPException(404, "Project not found")
+    role = await my_role(s, proj.workspace_id, p.user.id)
+    return proj, role
+
+
+def _need_writer(role: WorkspaceRole) -> None:
+    if role not in WRITERS:
+        raise HTTPException(403, "Viewers can look at projects but not change them.")
+
+
+def _need_ready(proj: CodeProject) -> None:
+    if proj.status == "creating":
+        raise HTTPException(409, "The project is still being set up. Try again in a moment.")
+    if proj.status == "failed":
+        raise HTTPException(409, f"Setting up this project failed: {proj.error or 'unknown error'}")
+
+
+async def _sb[T](aw: Awaitable[T]) -> T:
+    try:
+        return await aw
+    except SandboxError as e:
+        raise HTTPException(e.status, e.message) from e
+
+
+async def _read_ctx(project_id: uuid.UUID, p: Principal) -> tuple[CodeProject, WorkspaceRole]:
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+    _need_ready(proj)
+    return proj, role
+
+
+async def _write_ctx(
+    project_id: uuid.UUID, p: Principal, request: Request | None, action: str, **details: Any
+) -> CodeProject:
+    """Load a project for a change: writer role, ready, and audited (in the same transaction)."""
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+        _need_writer(role)
+        _need_ready(proj)
+        await audit(
+            s,
+            action,
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=proj.workspace_id,
+            ip=client_ip(request) if request else "",
+            **details,
+        )
+    return proj
+
+
+def _validate_git_url(src: SourceIn) -> str:
+    url = (src.url or "").strip()
+    u = urlsplit(url)
+    if u.scheme != "https" or not u.hostname or u.username or u.password or any(c.isspace() for c in url):
+        raise HTTPException(422, "Give an https:// repository URL without a user name or password.")
+    if src.branch:
+        try:
+            ops.check_branch(src.branch)
+        except SandboxError as e:
+            raise HTTPException(422, e.message) from e
+    return url
+
+
+# ---------------------------------------------------------------------------- configuration
+
+
+@router.get("/code/config")
+async def coding_config(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+    s = get_settings()
+    return {
+        "network_allowed": s.coding_allow_network,
+        "github_enabled": s.github_enabled,
+        "templates": ops.TEMPLATES,
+        "command_policies": list(COMMAND_POLICIES),
+        "default_settings": DEFAULT_PROJECT_SETTINGS,
+    }
+
+
+# ---------------------------------------------------------------------------- projects
+
+
+@router.get("/workspaces/{ws_id}/code/projects")
+async def list_projects(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> list[dict]:
+    async with db_session(p.user.id) as s:
+        await my_role(s, ws_id, p.user.id)
+        rows = (
+            await s.scalars(
+                select(CodeProject)
+                .where(CodeProject.workspace_id == ws_id)
+                .order_by(CodeProject.updated_at.desc())
+            )
+        ).all()
+        return [project_out(r) for r in rows]
+
+
+@router.post("/workspaces/{ws_id}/code/projects", status_code=201)
+async def create_project(
+    ws_id: uuid.UUID, body: ProjectIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    src = body.source
+    source: dict[str, Any] = {"type": src.type, "name": body.name}
+    github_repo = ""
+    if src.type == "template":
+        if src.template not in ops.TEMPLATE_NAMES:
+            raise HTTPException(
+                422, f"Unknown template. Choose one of: {', '.join(sorted(ops.TEMPLATE_NAMES))}."
+            )
+        source["template"] = src.template
+    elif src.type == "git":
+        url = _validate_git_url(src)
+        source.update(url=url, branch=src.branch or "", depth=src.depth, github=src.github)
+        github_repo = github.repo_from_url(url) or ""
+        if src.github:
+            if not github.enabled():
+                raise HTTPException(400, "The GitHub integration is switched off on this installation.")
+            if not github_repo:
+                raise HTTPException(
+                    422, "Cloning with your GitHub token needs a https://github.com/owner/repo URL."
+                )
+    async with db_session(p.user.id) as s:
+        if await my_role(s, ws_id, p.user.id) not in WRITERS:
+            raise HTTPException(403, "Viewers can't create projects.")
+        if src.github and not await github.get_credential(s, p.user.id):
+            raise HTTPException(400, "Connect GitHub first (Settings → GitHub).")
+        count = await s.scalar(
+            select(func.count()).select_from(CodeProject).where(CodeProject.workspace_id == ws_id)
+        )
+        limit = int((p.user.quotas or {}).get("max_code_projects", 50))
+        if count >= limit:
+            raise HTTPException(
+                403, f"A workspace can have at most {limit} code projects on this installation."
+            )
+        proj = CodeProject(
+            workspace_id=ws_id,
+            name=body.name.strip(),
+            description=body.description,
+            source=source,
+            status="creating",
+            error="",
+            default_branch=src.branch or "main",
+            github_repo=github_repo,
+            settings=dict(DEFAULT_PROJECT_SETTINGS),
+            created_by=p.user.id,
+        )
+        s.add(proj)
+        await s.flush()
+        await s.refresh(proj)
+        await audit(
+            s,
+            "coding.project.create",
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=ws_id,
+            ip=client_ip(request),
+            source=src.type,
+            url=source.get("url", ""),
+            template=source.get("template", ""),
+        )
+        pid = proj.id
+    try:
+        job = await create_job(p.user, ws_id, "coding.init", {"project_id": str(pid)})
+    except HTTPException as e:
+        async with db_session(p.user.id) as s:
+            proj = await s.get(CodeProject, pid)
+            if proj:
+                proj.status, proj.error = "failed", str(e.detail)[:2000]
+        raise
+    async with db_session(p.user.id) as s:
+        proj = await s.get(CodeProject, pid)
+        return {**project_out(proj), "job": job_out(job)}
+
+
+@router.get("/code/projects/{project_id}")
+async def get_project(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+        job = await s.scalar(
+            select(Job)
+            .where(Job.workspace_id == proj.workspace_id, Job.kind.in_(["coding.init", "coding.push"]))
+            .where(Job.input["project_id"].astext == str(project_id))
+            .order_by(Job.created_at.desc())
+            .limit(1)
+        )
+        return {**project_out(proj), "role": role.value, "last_job": job_out(job) if job else None}
+
+
+@router.patch("/code/projects/{project_id}")
+async def update_project(
+    project_id: uuid.UUID, body: ProjectPatch, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    stop_sandbox = False
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+        _need_writer(role)
+        if body.name is not None:
+            proj.name = body.name.strip()
+        if body.description is not None:
+            proj.description = body.description
+        if body.github_repo is not None:
+            repo = body.github_repo.strip()
+            if repo and not github.REPO_RE.match(repo):
+                raise HTTPException(422, "Give the GitHub repository as owner/name.")
+            proj.github_repo = repo
+        if body.settings is not None:
+            changes = body.settings.model_dump(exclude_none=True)
+            if changes:
+                if role not in MANAGERS:
+                    raise HTTPException(
+                        403, "Only workspace owners and admins can change a project's trust settings."
+                    )
+                if changes.get("network") and not get_settings().coding_allow_network:
+                    raise HTTPException(
+                        400,
+                        "The administrator has not allowed internet access for code sandboxes on this installation.",
+                    )
+                current = {**DEFAULT_PROJECT_SETTINGS, **(proj.settings or {})}
+                stop_sandbox = "network" in changes and bool(changes["network"]) != bool(
+                    current.get("network")
+                )
+                proj.settings = {**current, **changes}
+                await audit(
+                    s,
+                    "coding.project.settings",
+                    actor=p.user.id,
+                    target_type="code_project",
+                    target_id=proj.id,
+                    workspace_id=proj.workspace_id,
+                    ip=client_ip(request),
+                    changes=changes,
+                )
+        proj.updated_at = func.now()
+        await s.flush()
+        await s.refresh(proj)
+        out = project_out(proj)
+    if stop_sandbox:
+        # The next use starts a sandbox with the new network setting (open terminals are closed).
+        with contextlib.suppress(SandboxError):
+            await SandboxClient().stop(project_id)
+    return out
+
+
+@router.delete("/code/projects/{project_id}", status_code=204)
+async def delete_project(
+    project_id: uuid.UUID, request: Request, p: Principal = Depends(current_principal)
+) -> None:
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+        if role not in MANAGERS and proj.created_by != p.user.id:
+            raise HTTPException(
+                403, "Only the project's creator or a workspace owner or admin can delete it."
+            )
+        if role not in WRITERS:
+            raise HTTPException(403, "Viewers can't delete projects.")
+    # Files first: if sandboxd is down the project row stays, so nothing is orphaned on disk.
+    await _sb(SandboxClient().delete_project(project_id))
+    async with db_session(p.user.id) as s:
+        proj = await s.get(CodeProject, project_id)
+        if proj:
+            await audit(
+                s,
+                "coding.project.delete",
+                actor=p.user.id,
+                target_type="code_project",
+                target_id=project_id,
+                workspace_id=proj.workspace_id,
+                ip=client_ip(request),
+                name=proj.name,
+            )
+            await s.delete(proj)
+
+
+# ---------------------------------------------------------------------------- sandbox
+
+
+@router.get("/code/projects/{project_id}/sandbox")
+async def sandbox_status(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        await _load(s, project_id, p)
+    sb = SandboxClient()
+    st = await _sb(sb.status(project_id))
+    usage = await _sb(sb.usage(project_id))
+    return {"running": bool(st and st.get("running")), "sandbox": st, "usage": usage}
+
+
+@router.post("/code/projects/{project_id}/sandbox/stop")
+async def sandbox_stop(
+    project_id: uuid.UUID, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+        _need_writer(role)
+        await audit(
+            s,
+            "coding.sandbox.stop",
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=proj.workspace_id,
+            ip=client_ip(request),
+        )
+    return {"stopped": await _sb(SandboxClient().stop(project_id))}
+
+
+# ---------------------------------------------------------------------------- files
+
+
+@router.get("/code/projects/{project_id}/tree")
+async def file_tree(
+    project_id: uuid.UUID,
+    path: str = Query(default="", max_length=1024),
+    depth: int = Query(default=6, ge=1, le=12),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.tree(SandboxClient(), target_for(proj), path, depth))
+
+
+@router.get("/code/projects/{project_id}/file")
+async def read_file(
+    project_id: uuid.UUID,
+    path: str = Query(min_length=1, max_length=1024),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.read(SandboxClient(), target_for(proj), path))
+
+
+@router.put("/code/projects/{project_id}/file")
+async def write_file(
+    project_id: uuid.UUID, body: WriteIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.file.write", path=body.path[:300])
+    return await _sb(
+        ops.write(
+            SandboxClient(),
+            target_for(proj),
+            body.path,
+            body.content.encode(),
+            expect_sha256=body.expect_sha256,
+            create_only=body.create_only,
+        )
+    )
+
+
+@router.delete("/code/projects/{project_id}/file")
+async def delete_file(
+    project_id: uuid.UUID,
+    request: Request,
+    path: str = Query(min_length=1, max_length=1024),
+    recursive: bool = False,
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _write_ctx(
+        project_id, p, request, "coding.file.delete", path=path[:300], recursive=recursive
+    )
+    return await _sb(ops.delete(SandboxClient(), target_for(proj), path, recursive))
+
+
+@router.post("/code/projects/{project_id}/mkdir")
+async def make_dir(
+    project_id: uuid.UUID, body: PathIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.file.mkdir", path=body.path[:300])
+    return await _sb(ops.mkdir(SandboxClient(), target_for(proj), body.path))
+
+
+@router.post("/code/projects/{project_id}/move")
+async def move_path(
+    project_id: uuid.UUID, body: MoveIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(
+        project_id, p, request, "coding.file.move", src=body.src[:300], dst=body.dst[:300]
+    )
+    return await _sb(ops.move(SandboxClient(), target_for(proj), body.src, body.dst))
+
+
+@router.post("/code/projects/{project_id}/search")
+async def search_code(
+    project_id: uuid.UUID, body: SearchIn, p: Principal = Depends(current_principal)
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(
+        ops.search(
+            SandboxClient(),
+            target_for(proj),
+            body.query,
+            path=body.path,
+            regex=body.regex,
+            ignore_case=body.ignore_case,
+            globs=body.globs,
+            limit=body.limit,
+        )
+    )
+
+
+# ---------------------------------------------------------------------------- commands
+
+
+@router.post("/code/projects/{project_id}/run")
+async def run_command(
+    project_id: uuid.UUID, body: RunIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    await rate_limit(f"code-run:{p.user.id}", 120, 60)
+    proj = await _write_ctx(project_id, p, request, "coding.command.run", command=body.command[:500])
+    res = await _sb(
+        ops.run_command(
+            SandboxClient(), target_for(proj), proj.settings, body.command, timeout_s=body.timeout_s
+        )
+    )
+    if res.refused:
+        raise HTTPException(403, res.refused)
+    return res.public()
+
+
+# ---------------------------------------------------------------------------- git (local)
+
+
+@router.get("/code/projects/{project_id}/git/status")
+async def git_status(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.git_status(SandboxClient(), target_for(proj)))
+
+
+@router.get("/code/projects/{project_id}/git/diff")
+async def git_diff(
+    project_id: uuid.UUID,
+    path: str = Query(default="", max_length=1024),
+    staged: bool = False,
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.git_diff(SandboxClient(), target_for(proj), path, staged))
+
+
+@router.get("/code/projects/{project_id}/git/show")
+async def git_show(
+    project_id: uuid.UUID,
+    path: str = Query(min_length=1, max_length=1024),
+    ref: str = Query(default="HEAD", max_length=200),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.git_show(SandboxClient(), target_for(proj), path, ref))
+
+
+@router.get("/code/projects/{project_id}/git/log")
+async def git_log(
+    project_id: uuid.UUID,
+    limit: int = Query(default=30, ge=1, le=200),
+    p: Principal = Depends(current_principal),
+) -> list[dict]:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.git_log(SandboxClient(), target_for(proj), limit))
+
+
+@router.get("/code/projects/{project_id}/git/branches")
+async def git_branches(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    return await _sb(ops.git_branches(SandboxClient(), target_for(proj)))
+
+
+@router.post("/code/projects/{project_id}/git/commit")
+async def git_commit(
+    project_id: uuid.UUID, body: CommitIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.git.commit", message=body.message[:300])
+    return await _sb(
+        ops.git_commit(SandboxClient(), target_for(proj), body.message, git_identity(p.user), body.paths)
+    )
+
+
+@router.post("/code/projects/{project_id}/git/branch")
+async def git_branch(
+    project_id: uuid.UUID, body: BranchIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.git.branch", branch=body.name)
+    return await _sb(
+        ops.git_branch(SandboxClient(), target_for(proj), body.name, checkout=body.checkout, start=body.start)
+    )
+
+
+@router.post("/code/projects/{project_id}/git/checkout")
+async def git_checkout(
+    project_id: uuid.UUID, body: CheckoutIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.git.checkout", branch=body.branch)
+    return await _sb(ops.git_checkout(SandboxClient(), target_for(proj), body.branch))
+
+
+# ---------------------------------------------------------------------------- conversations
+
+
+@router.get("/conversations/{conv_id}/project")
+async def conversation_project(conv_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        conv = await s.get(Conversation, conv_id)
+        if conv is None:
+            raise HTTPException(404, "Conversation not found")
+        link = await s.get(CodeConversationLink, conv_id)
+        proj = await s.get(CodeProject, link.project_id) if link else None
+        return {"project": project_out(proj) if proj else None}
+
+
+@router.put("/conversations/{conv_id}/project")
+async def attach_project(
+    conv_id: uuid.UUID, body: LinkIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    async with db_session(p.user.id) as s:
+        conv = await s.get(Conversation, conv_id)
+        if conv is None:
+            raise HTTPException(404, "Conversation not found")
+        if await my_role(s, conv.workspace_id, p.user.id) not in WRITERS:
+            raise HTTPException(403, "Viewers can't change conversations.")
+        link = await s.get(CodeConversationLink, conv_id)
+        proj = None
+        if body.project_id is not None:
+            proj = await s.get(CodeProject, body.project_id)
+            if proj is None or proj.workspace_id != conv.workspace_id:
+                raise HTTPException(404, "Project not found in this workspace")
+            if link is None:
+                s.add(
+                    CodeConversationLink(
+                        conversation_id=conv_id,
+                        workspace_id=conv.workspace_id,
+                        project_id=proj.id,
+                        created_by=p.user.id,
+                    )
+                )
+            else:
+                link.project_id = proj.id
+        elif link is not None:
+            await s.delete(link)
+        await audit(
+            s,
+            "coding.conversation.attach",
+            actor=p.user.id,
+            target_type="conversation",
+            target_id=conv_id,
+            workspace_id=conv.workspace_id,
+            ip=client_ip(request),
+            project_id=str(body.project_id) if body.project_id else "",
+        )
+        return {"project": project_out(proj) if proj else None}
+
+
+# ---------------------------------------------------------------------------- terminal (WebSocket)
+
+
+def _ws_origin_ok(ws: WebSocket) -> bool:
+    """Cross-site WebSocket hijacking guard: browsers always send Origin; it must be this site."""
+    if ws.headers.get("authorization", "").startswith("Bearer "):
+        return True
+    origin = ws.headers.get("origin")
+    if not origin:
+        return False
+    o = urlparse(origin)
+    allowed = urlparse(get_settings().public_url)
+    host = ws.headers.get("x-forwarded-host") or ws.headers.get("host", "")
+    return (o.scheme, o.netloc) == (allowed.scheme, allowed.netloc) or o.netloc == host
+
+
+async def _ws_fail(ws: WebSocket, code: int, message: str) -> None:
+    await ws.accept()
+    with contextlib.suppress(Exception):
+        await ws.send_text(json.dumps({"type": "error", "message": message}))
+        await ws.close(code=code)
+
+
+@router.websocket("/code/projects/{project_id}/terminal")
+async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: int = 30) -> None:
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
+    if not _ws_origin_ok(ws):
+        await _ws_fail(ws, 4403, "Cross-site terminal connections are refused.")
+        return
+    p = await load_principal(ws)  # type: ignore[arg-type]
+    if p is None or not p.mfa_ok:
+        await _ws_fail(ws, 4401, "Sign in required.")
+        return
+    async with db_session(p.user.id) as s:
+        proj = await s.get(CodeProject, project_id)
+        role = None
+        if proj is not None:
+            with contextlib.suppress(HTTPException):
+                role = await my_role(s, proj.workspace_id, p.user.id)
+        if proj is None or role is None:
+            await _ws_fail(ws, 4404, "Project not found.")
+            return
+        if role not in WRITERS:
+            await _ws_fail(ws, 4403, "Viewers can't open a terminal.")
+            return
+        if proj.status != "ready":
+            await _ws_fail(ws, 4409, "The project is not ready.")
+            return
+        policy = (proj.settings or {}).get("command_policy", "open")
+        if policy != "open":
+            await _ws_fail(
+                ws, 4403, "The terminal is only available when the project's command policy is 'open'."
+            )
+            return
+        await audit(
+            s,
+            "coding.terminal.open",
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=proj.workspace_id,
+            ip=client_ip(ws),  # type: ignore[arg-type]
+        )
+        t = target_for(proj)
+    sb = SandboxClient()
+    await ws.accept()
+    try:
+        upstream = await connect(
+            sb.tty_url(t, max(10, min(cols, 1000)), max(5, min(rows, 500))),
+            additional_headers=sb.tty_headers(),
+            max_size=1 << 20,
+            open_timeout=120,
+            ping_interval=30,
+        )
+    except (OSError, WebSocketException, TimeoutError):
+        with contextlib.suppress(Exception):
+            await ws.send_text(json.dumps({"type": "error", "message": "The sandbox is not reachable."}))
+            await ws.close(code=4502)
+        return
+
+    async def down() -> None:
+        async for msg in upstream:
+            if isinstance(msg, bytes):
+                await ws.send_bytes(msg)
+            else:
+                await ws.send_text(msg)
+
+    async def up() -> None:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            if msg.get("bytes") is not None:
+                await upstream.send(msg["bytes"])
+            elif msg.get("text") is not None:
+                text = msg["text"]
+                if len(text) <= 65536:
+                    await upstream.send(text)
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        with contextlib.suppress(Exception):
+            await upstream.close()
+        with contextlib.suppress(Exception):
+            await ws.close()
+
+
+# ---------------------------------------------------------------------------- GitHub
+
+
+def _need_github() -> None:
+    if not github.enabled():
+        raise HTTPException(400, "The GitHub integration is switched off on this installation.")
+
+
+async def _gh[T](aw: Awaitable[T]) -> T:
+    try:
+        return await aw
+    except github.GitHubError as e:
+        raise HTTPException(e.status, e.message) from e
+
+
+@router.get("/code/github")
+async def github_status(p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        cred = await github.get_credential(s, p.user.id)
+    return {
+        "enabled": github.enabled(),
+        "connected": cred is not None,
+        "login": cred.login if cred else None,
+        "token_hint": cred.token_hint if cred else None,
+        "connected_at": cred.created_at.isoformat() if cred and cred.created_at else None,
+        "last_used_at": cred.last_used_at.isoformat() if cred and cred.last_used_at else None,
+    }
+
+
+@router.put("/code/github")
+async def github_connect(body: TokenIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
+    _need_github()
+    await rate_limit(f"gh-connect:{p.user.id}", 10, 600)
+    token = body.token.strip()
+    if not github.TOKEN_RE.match(token):
+        raise HTTPException(422, "That does not look like a GitHub personal access token.")
+    login = await _gh(github.whoami(token))
+    if not login:
+        raise HTTPException(400, "GitHub did not accept the token.")
+    async with db_session(p.user.id) as s:
+        await github.store_token(s, p.user.id, token, login)
+        await audit(
+            s,
+            "coding.github.connect",
+            actor=p.user.id,
+            target_type="user",
+            target_id=p.user.id,
+            ip=client_ip(request),
+            login=login,
+        )
+    return {"enabled": True, "connected": True, "login": login, "token_hint": github.hint(token)}
+
+
+@router.delete("/code/github", status_code=204)
+async def github_disconnect(request: Request, p: Principal = Depends(current_principal)) -> None:
+    async with db_session(p.user.id) as s:
+        cred = await github.get_credential(s, p.user.id)
+        if cred:
+            await s.delete(cred)
+            await audit(
+                s,
+                "coding.github.disconnect",
+                actor=p.user.id,
+                target_type="user",
+                target_id=p.user.id,
+                ip=client_ip(request),
+            )
+
+
+async def _token(p: Principal) -> str:
+    _need_github()
+    async with db_session(p.user.id) as s:
+        got = await github.get_token(s, p.user.id)
+    if not got:
+        raise HTTPException(400, "Connect GitHub first (Settings → GitHub).")
+    return got[0]
+
+
+@router.get("/code/github/repos")
+async def github_repos(
+    q: str = Query(default="", max_length=100), p: Principal = Depends(current_principal)
+) -> list[dict]:
+    token = await _token(p)
+    data = await _gh(
+        github.request(
+            token,
+            "GET",
+            "/user/repos",
+            params={
+                "per_page": 100,
+                "sort": "updated",
+                "affiliation": "owner,collaborator,organization_member",
+            },
+        )
+    )
+    out = []
+    for r in data or []:
+        name = str(r.get("full_name") or "")
+        if q and q.lower() not in name.lower():
+            continue
+        out.append(
+            {
+                "full_name": name,
+                "private": bool(r.get("private")),
+                "default_branch": r.get("default_branch"),
+                "clone_url": r.get("clone_url"),
+                "updated_at": r.get("updated_at"),
+                "description": r.get("description") or "",
+            }
+        )
+    return out
+
+
+async def _project_repo(
+    project_id: uuid.UUID, p: Principal, repo: str | None = None
+) -> tuple[CodeProject, WorkspaceRole, str]:
+    async with db_session(p.user.id) as s:
+        proj, role = await _load(s, project_id, p)
+    name = (repo or proj.github_repo or "").strip()
+    if not name or not github.REPO_RE.match(name):
+        raise HTTPException(400, "Link the project to a GitHub repository (owner/name) first.")
+    return proj, role, name
+
+
+@router.post("/code/projects/{project_id}/github/push", status_code=202)
+async def github_push(
+    project_id: uuid.UUID, body: PushIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    _need_github()
+    proj, role, repo = await _project_repo(project_id, p, body.repo)
+    _need_writer(role)
+    _need_ready(proj)
+    await _token(p)
+    branch = body.branch
+    if not branch:
+        branch = (await _sb(ops.git_branches(SandboxClient(), target_for(proj))))["current"]
+    try:
+        ops.check_branch(branch or "")
+    except SandboxError as e:
+        raise HTTPException(400, e.message) from e
+    async with db_session(p.user.id) as s:
+        await audit(
+            s,
+            "coding.github.push",
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=proj.workspace_id,
+            ip=client_ip(request),
+            repo=repo,
+            branch=branch,
+        )
+    job = await create_job(
+        p.user, proj.workspace_id, "coding.push", {"project_id": str(proj.id), "branch": branch, "repo": repo}
+    )
+    return {"job": job_out(job), "repo": repo, "branch": branch}
+
+
+@router.get("/code/projects/{project_id}/github/pulls")
+async def github_pulls(
+    project_id: uuid.UUID,
+    state: Literal["open", "closed", "all"] = "open",
+    p: Principal = Depends(current_principal),
+) -> list[dict]:
+    _need_github()
+    _, _, repo = await _project_repo(project_id, p)
+    token = await _token(p)
+    data = await _gh(
+        github.request(token, "GET", f"/repos/{repo}/pulls", params={"state": state, "per_page": 50})
+    )
+    return [github.pr_out(x) for x in data or []]
+
+
+@router.post("/code/projects/{project_id}/github/pulls", status_code=201)
+async def github_create_pull(
+    project_id: uuid.UUID, body: PullIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    _need_github()
+    proj, role, repo = await _project_repo(project_id, p)
+    _need_writer(role)
+    token = await _token(p)
+    head = body.head or (await _sb(ops.git_branches(SandboxClient(), target_for(proj))))["current"]
+    base = body.base
+    if not base:
+        info = await _gh(github.request(token, "GET", f"/repos/{repo}"))
+        base = str((info or {}).get("default_branch") or proj.default_branch or "main")
+    try:
+        ops.check_branch(head or "")
+        ops.check_branch(base)
+    except SandboxError as e:
+        raise HTTPException(400, e.message) from e
+    if head == base:
+        raise HTTPException(400, "Choose a branch other than the base branch for the pull request.")
+    pr = await _gh(
+        github.request(
+            token,
+            "POST",
+            f"/repos/{repo}/pulls",
+            json_body={
+                "title": body.title,
+                "body": body.body,
+                "head": head,
+                "base": base,
+                "draft": body.draft,
+            },
+        )
+    )
+    async with db_session(p.user.id) as s:
+        await audit(
+            s,
+            "coding.github.pull_request",
+            actor=p.user.id,
+            target_type="code_project",
+            target_id=proj.id,
+            workspace_id=proj.workspace_id,
+            ip=client_ip(request),
+            repo=repo,
+            number=(pr or {}).get("number"),
+        )
+    return github.pr_out(pr or {})

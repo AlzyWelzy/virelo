@@ -1455,6 +1455,7 @@ dependencies = [
     { name = "temporalio" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -1494,6 +1495,7 @@ requires-dist = [
     { name = "temporalio", specifier = ">=1.37,<1.38" },
     { name = "typer", specifier = ">=0.29,<0.30" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.55,<0.56" },
+    { name = "websockets", specifier = "==17.4" },
 ]
 
 [package.metadata.requires-dev]

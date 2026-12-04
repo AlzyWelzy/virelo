@@ -33,6 +33,8 @@ dependencies = [
   "python-pptx>=1.0",
   "openpyxl>=3.1",
   "python-multipart>=0.0.20",
+  # Terminal relay from the API to sandboxd (already present through uvicorn[standard]; used directly).
+  "websockets==17.4",
 ]
 
 [project.scripts]

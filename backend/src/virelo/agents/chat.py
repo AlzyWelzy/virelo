@@ -8,7 +8,7 @@ delegated to specialist agents (see specialists.py).
 
 from __future__ import annotations
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
 
 from virelo.agents.common import build_model, make_durability
 from virelo.agents.deps import ChatDeps
@@ -37,13 +37,24 @@ Format answers in Markdown. If you are unsure, say so instead of guessing.
 """
 
 
+def project_instructions(ctx: RunContext[ChatDeps]) -> str:
+    """Tell the supervisor about an attached code project (deps only: deterministic inside the workflow)."""
+    if not ctx.deps.project_id:
+        return ""
+    return (
+        f'This conversation is attached to the code project "{ctx.deps.project_name or "project"}". For any '
+        "work on its code (reading, changing, testing, committing) delegate to the 'coder' specialist with a "
+        "complete description of the task; it works in the project's sandbox."
+    )
+
+
 _s = get_settings()
 
 chat_agent: Agent[ChatDeps, str] = Agent(
     build_model(),
     name="virelo_chat",
     deps_type=ChatDeps,
-    instructions=INSTRUCTIONS,
+    instructions=[INSTRUCTIONS, project_instructions],
     tools=[*ALL_TOOLS, *RESEARCH_TOOLS, search_knowledge, delegate],
     capabilities=[make_durability(EVENT_TOPIC)],
     model_settings={"max_tokens": _s.agent_max_output_tokens, "temperature": 0.6},

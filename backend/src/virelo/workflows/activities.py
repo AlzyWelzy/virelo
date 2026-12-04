@@ -30,6 +30,9 @@ class TurnContext:
     prompt: str
     history: list[Any]
     first_turn: bool
+    # Code project attached to the conversation (see db/models_coding.py); empty when none.
+    project_id: str = ""
+    project_name: str = ""
 
 
 @dataclass
@@ -78,8 +81,25 @@ async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
             .where(Run.id == run.id, Run.status == RunStatus.queued)
             .values(status=RunStatus.running, started_at=func.now())
         )
+        project_id, project_name = await _attached_project(s, run.conversation_id)
     history: list[Any] = [m for msgs in prior for m in (msgs or [])]
-    return TurnContext(prompt=prompt or "", history=history, first_turn=not prior)
+    return TurnContext(
+        prompt=prompt or "",
+        history=history,
+        first_turn=not prior,
+        project_id=project_id,
+        project_name=project_name,
+    )
+
+
+async def _attached_project(s, conversation_id) -> tuple[str, str]:
+    from virelo.db.models_coding import CodeConversationLink, CodeProject
+
+    if conversation_id is None:
+        return "", ""
+    link = await s.get(CodeConversationLink, conversation_id)
+    proj = await s.get(CodeProject, link.project_id) if link else None
+    return (str(proj.id), proj.name) if proj else ("", "")
 
 
 @activity.defn
