@@ -41,6 +41,8 @@ where that field is missing).
 | mcp (MCP server at /api/mcp) | ==2.3.0 | 2.3.0 | MIT |
 | webauthn (py_webauthn, passkeys) | ==3.0.1 | 3.0.1 | BSD-3-Clause |
 | pyjwt (OIDC ID-token verification) | ==2.15.1 | 2.15.1 | MIT |
+| jsonschema | ==4.26.0 | 4.26.0 | MIT |
+| regex | ==2026.12.2 | 2026.12.2 | Apache-2.0 AND CNRI-Python |
 
 Notes:
 
@@ -62,6 +64,11 @@ Notes:
   (BSD-3-Clause) and `typer` (MIT), see `sdk/python/uv.lock`. `sdk/typescript`
   has no runtime dependencies; it builds with `typescript` (Apache-2.0) and
   `@types/node` (MIT).
+- **jsonschema** is also a direct dependency (JSON schema checks in the
+  evaluation lab), pinned to the version `mcp` already brings in, so it adds
+  no new package. **regex** (regular-expression checks, used for its
+  match timeout) is Apache-2.0 for the module, with parts derived from
+  CPython's `re` under the CNRI Python licence; both are AGPL-compatible.
 
 ### Python development only (not shipped in the image)
 
