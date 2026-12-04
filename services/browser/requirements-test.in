@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Test-only dependencies (installed in the Dockerfile's "test" stage, never in the runtime image).
+#   uv pip compile --python-version 3.12 --generate-hashes requirements-test.in -c requirements.txt -o requirements-test.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0

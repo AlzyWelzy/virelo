@@ -10,3 +10,10 @@ from dataclasses import dataclass
 class ChatDeps:
     user_id: str
     workspace_id: str
+    # Delegation bookkeeping for the supervisor (lives in workflow memory for the duration of one turn).
+    delegations: int = 0
+    depth: int = 0
+    # Usage of specialist runs, which have their own budgets and so are not part of the turn's usage counter.
+    sub_requests: int = 0
+    sub_input_tokens: int = 0
+    sub_output_tokens: int = 0

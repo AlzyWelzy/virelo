@@ -111,6 +111,13 @@ async def job_end(end: JobEnd) -> None:
         job.error = end.error[:4000]
         job.progress = 1.0 if end.status == "succeeded" else job.progress
         job.finished_at = func.now()
+        kind_name, raw_input = job.kind, dict(job.input or {})
+    kind = KINDS.get(kind_name)
+    if end.status != "succeeded" and kind and kind.on_unsuccessful:
+        try:
+            await kind.on_unsuccessful(kind.input_model.model_validate(raw_input), end.status, end.error)
+        except Exception:  # cleanup must never make recording the outcome fail
+            activity.logger.exception("on_unsuccessful hook failed for job %s", end.job_id)
 
 
 DB = dict(start_to_close_timeout=timedelta(seconds=60), retry_policy=RetryPolicy(maximum_attempts=10))

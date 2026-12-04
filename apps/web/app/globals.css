@@ -682,6 +682,8 @@
   }
 
   dialog.dialog {
+    /* Preflight zeroes margins, which would pin modal dialogs to the top-left corner. */
+    margin: auto;
     width: min(32rem, calc(100vw - 2rem));
     max-height: calc(100dvh - 2rem);
     padding: 0;

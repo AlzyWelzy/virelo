@@ -50,12 +50,21 @@ async def _fetch(url: str) -> tuple[bytes, str, str]:
         return bytes(body), r.headers.get("content-type", "").split(";")[0].strip(), str(r.url)
 
 
+async def _on_unsuccessful(inp: IngestIn, status: str, error: str) -> None:
+    async with db_session(is_admin=True) as s:
+        doc = await s.get(KnowledgeDocument, inp.document_id)
+        if doc and doc.status in ("pending", "processing"):
+            doc.status = "failed"
+            doc.error = "Cancelled." if status == "cancelled" else (error or "Indexing failed.")[:2000]
+
+
 @job_kind(
     "knowledge.ingest",
     queue="cpu-default",
     input_model=IngestIn,
     timeout_s=3600,
     about="Index a document into a knowledge collection",
+    on_unsuccessful=_on_unsuccessful,
 )
 async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
     async with db_session(is_admin=True) as s:

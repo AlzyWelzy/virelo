@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SearXNG settings for Virelo's internal web search.
+#
+# SearXNG is used as a JSON API by the backend's web_search tool only. It is not routed through Traefik and
+# has no public UI. Everything not set here comes from SearXNG's own defaults (use_default_settings).
+#
+# server.secret_key is NOT stored here: entrypoint.sh sets SEARXNG_SECRET from the environment, or generates a
+# random one at container start. SearXNG reads SEARXNG_SECRET in preference to this file.
+
+use_default_settings:
+  engines:
+    # Only these engines are loaded; every other engine in SearXNG's defaults is dropped. None of them needs an
+    # API key or account.
+    keep_only:
+      # general web
+      - duckduckgo
+      - brave
+      - bing
+      - yandex
+      - wikipedia
+      - wikidata
+      # news
+      - duckduckgo news
+      - bing news
+      - brave.news
+      - wikinews
+      # science
+      - arxiv
+      - pubmed
+      - semantic scholar
+      # IT
+      - github
+      - stackoverflow
+      - askubuntu
+      - superuser
+      - pypi
+      - mdn
+      - docker hub
+      - arch linux wiki
+
+general:
+  instance_name: "Virelo search"
+  debug: false
+  # Engine statistics stay in this process's memory (never sent anywhere); off to keep the instance minimal.
+  enable_metrics: false
+  donation_url: false
+  privacypolicy_url: false
+  # Wikimedia's User-Agent policy requires a contact; the wikipedia and wikidata engines refuse to load without
+  # one. It is sent only in the User-Agent of requests to Wikimedia. Operators can point it at themselves with
+  # SEARXNG_CONTACT_URL (an https URL or mailto: address).
+  contact_url: "https://github.com/AlzyWelzy/virelo"
+
+search:
+  # 0 none, 1 moderate, 2 strict
+  safe_search: 1
+  autocomplete: ""
+  favicon_resolver: ""
+  default_lang: "auto"
+  # json is the format the backend uses; html is kept so the instance can be inspected by hand with
+  # `docker exec`, it is never exposed.
+  formats:
+    - json
+    - html
+  # Engines that return errors are suspended briefly rather than for a day, because one trusted client
+  # retrying is not abuse.
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 120
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  # Bot detection and rate limiting are for public instances. Here the only client is Virelo's backend on the
+  # internal Docker network (one IP, bursty agent traffic), which the limiter would wrongly treat as a bot.
+  # The backend applies its own per-user limits on tool calls.
+  limiter: false
+  public_instance: false
+  # Never fetch result images through this instance.
+  image_proxy: false
+  method: "GET"
+  http_protocol_version: "1.1"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+valkey:
+  # No valkey: the limiter is off, so SearXNG needs no shared state.
+  url: false
+
+ui:
+  query_in_title: false
+  results_on_new_tab: false
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 10.0
+  pool_connections: 100
+  enable_http2: true
+  max_redirects: 5
+  retries: 0
+
+plugins:
+  # Keep only plugins that work offline on the result set. None of these call out to third parties.
+  searx.plugins.calculator.SXNGPlugin:
+    active: false
+  searx.plugins.hash_plugin.SXNGPlugin:
+    active: false
+  searx.plugins.self_info.SXNGPlugin:
+    active: false
+  searx.plugins.unit_converter.SXNGPlugin:
+    active: false
+  searx.plugins.ahmia_filter.SXNGPlugin:
+    active: false
+  searx.plugins.hostnames.SXNGPlugin:
+    active: false
+  searx.plugins.time_zone.SXNGPlugin:
+    active: false
+  searx.plugins.tracker_url_remover.SXNGPlugin:
+    active: true
+  searx.plugins.oa_doi_rewrite.SXNGPlugin:
+    active: false
+
+engines:
+  # SearXNG ships these disabled (they answer only when named explicitly); enable them for normal searches.
+  # None needs a key. From a datacenter IP some engines often answer with a CAPTCHA or "access denied"
+  # (on the development server: DuckDuckGo, Qwant, Google). SearXNG then suspends that engine for a while and
+  # the others still answer, which is why several independent engines are enabled. Left out on purpose:
+  # Google (blocks datacenter IPs almost always), Startpage and Mojeek (upstream marks them inactive: they
+  # serve proof-of-work CAPTCHAs).
+  - name: brave
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: yandex
+    disabled: false

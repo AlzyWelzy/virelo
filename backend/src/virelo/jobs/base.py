@@ -68,6 +68,10 @@ class JobKind:
     # quota key and how to measure one job's consumption from its validated input
     quota: str = ""
     cost: Callable[[Any], float] = lambda _inp: 1.0
+    # Called (with the validated input, status and error) when a job ends without succeeding, however it
+    # ended: handler error, retries exhausted, timeout, worker loss or cancellation. Keeps related rows
+    # (for example a knowledge document) from being stuck in a "processing" state.
+    on_unsuccessful: Callable[[Any, str, str], Awaitable[None]] | None = None
 
 
 KINDS: dict[str, JobKind] = {}
@@ -83,12 +87,22 @@ def job_kind(
     about: str = "",
     quota: str = "",
     cost: Callable[[Any], float] | None = None,
+    on_unsuccessful: Callable[[Any, str, str], Awaitable[None]] | None = None,
 ) -> Callable[[Handler], Handler]:
     assert queue in QUEUES, queue
 
     def deco(fn: Handler) -> Handler:
         KINDS[name] = JobKind(
-            name, queue, input_model, fn, timeout_s, max_attempts, about, quota, cost or (lambda _i: 1.0)
+            name,
+            queue,
+            input_model,
+            fn,
+            timeout_s,
+            max_attempts,
+            about,
+            quota,
+            cost or (lambda _i: 1.0),
+            on_unsuccessful,
         )
         return fn
 

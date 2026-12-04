@@ -81,7 +81,11 @@ def kind_of(mime: str) -> str:
         return "video"
     if mime.startswith("audio/"):
         return "audio"
-    if mime in ("application/pdf",) or mime.startswith("text/") or "officedocument" in mime:
+    if (
+        mime in ("application/pdf", "application/json")
+        or mime.startswith("text/")
+        or "officedocument" in mime
+    ):
         return "document"
     return "file"
 

@@ -13,8 +13,8 @@ from sqlalchemy import func, select
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
-from virelo.db.models import Asset, KnowledgeChunk, KnowledgeCollection, KnowledgeDocument
-from virelo.jobs.service import create_job
+from virelo.db.models import Asset, Job, KnowledgeChunk, KnowledgeCollection, KnowledgeDocument
+from virelo.jobs.service import ACTIVE, create_job
 from virelo.knowledge.search import search
 
 router = APIRouter(tags=["knowledge"])
@@ -224,10 +224,17 @@ async def reindex(doc_id: uuid.UUID, p: Principal = Depends(current_principal)) 
         d = await _document(s, doc_id)
         await _writer(s, d.workspace_id, p)
         if d.status in ("pending", "processing"):
-            raise HTTPException(409, "This document is already being indexed.")
+            jid = (d.meta or {}).get("job_id")
+            job = await s.get(Job, uuid.UUID(jid)) if jid else None
+            if job is not None and job.status in ACTIVE:
+                raise HTTPException(409, "This document is already being indexed.")
         d.status, d.error, d.version = "pending", "", d.version + 1
         ws_id = d.workspace_id
     job = await create_job(p.user, ws_id, "knowledge.ingest", {"document_id": str(doc_id)})
+    async with db_session(p.user.id) as s:
+        d = await s.get(KnowledgeDocument, doc_id)
+        if d:
+            d.meta = {**d.meta, "job_id": str(job.id)}
     return {"ok": True, "job_id": str(job.id)}
 
 

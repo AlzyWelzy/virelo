@@ -316,6 +316,61 @@ services:
       backend:
         aliases: [rerank]
 
+  # ---------------------------------------------------------------- research (web search + browser)
+  # Both reach the internet through the `egress` network and talk to the worker over the internal
+  # `research` network. Neither is attached to `backend`, so they have no route to Postgres, Valkey,
+  # object storage or the model server, whatever a web page tries.
+  searxng:
+    image: searxng/searxng:${SEARXNG_VERSION:-2026.12.3-44427d4a8}
+    restart: unless-stopped
+    user: "977:977"
+    entrypoint: ["/bin/sh", "/virelo-entrypoint.sh"]
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    volumes:
+      - ./services/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./services/searxng/entrypoint.sh:/virelo-entrypoint.sh:ro
+    read_only: true
+    tmpfs: ["/etc/searxng:size=1m,uid=977,gid=977", "/var/cache/searxng:size=64m,uid=977,gid=977", "/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      research: {}
+      egress: { gw_priority: 1 }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *logging
+    mem_limit: 512m
+    pids_limit: 256
+
+  browser:
+    build: { context: ./services/browser }
+    image: virelo/browser:local
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    shm_size: 256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: { BROWSER_TIMEOUT_S: "20", BROWSER_MAX_CONCURRENCY: "2", BROWSER_MAX_QUEUE: "8" }
+    networks:
+      research: {}
+      egress: { gw_priority: 1 }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+    logging: *logging
+    mem_limit: 2g
+    pids_limit: 512
+
   # ---------------------------------------------------------------- application
   migrate:
     <<: *backend
@@ -360,6 +415,7 @@ services:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
+    networks: [backend, research]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -513,3 +569,9 @@ networks:
   edge: { name: virelo_edge }
   backend: { name: virelo_backend }
   socket: { name: virelo_socket, internal: true }
+  # worker <-> searxng/browser only; no internet, no other services
+  research: { name: virelo_research, internal: true }
+  # internet access for the research services; containers on it cannot reach each other
+  egress:
+    name: virelo_egress
+    driver_opts: { com.docker.network.bridge.enable_icc: "false" }

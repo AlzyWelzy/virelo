@@ -178,3 +178,16 @@ export function AppProvider({ children, loading, error }: {
   if (boot.status === "error") return <>{error(boot.message, load)}</>;
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
+
+/**
+ * The workspace named by a `/w/{id}/...` route, from the signed-in user's memberships (null if they aren't a member).
+ * Makes it the current workspace so the sidebar follows the page.
+ */
+export function useRouteWorkspace(id: string): Workspace | null {
+  const { workspaces, workspace, setWorkspaceId } = useApp();
+  const ws = workspaces.find((w) => w.id === id) ?? null;
+  useEffect(() => {
+    if (ws && workspace?.id !== ws.id) setWorkspaceId(ws.id);
+  }, [ws, workspace?.id, setWorkspaceId]);
+  return ws;
+}

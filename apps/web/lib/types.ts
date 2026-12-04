@@ -114,3 +114,121 @@ export const ROLE_DESCRIPTIONS: Record<Role, string> = {
 export const isActiveRun = (s: RunStatus) => s === "queued" || s === "running";
 export const canWrite = (role: Role | null | undefined) => role === "owner" || role === "admin" || role === "member";
 export const canManage = (role: Role | null | undefined) => role === "owner" || role === "admin";
+
+/* ------------------------------------------------------------------ assets (routers/assets.py) */
+
+export type AssetKind = "image" | "video" | "audio" | "document" | "file";
+
+export type Asset = {
+  id: string;
+  workspace_id: string;
+  kind: AssetKind;
+  name: string;
+  mime: string;
+  size_bytes: number;
+  sha256: string;
+  source: string;
+  provenance: Record<string, unknown> | null;
+  meta: Record<string, unknown> | null;
+  parent_id: string | null;
+  job_id: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  /** Same-origin, cookie-authenticated content URL (`/api/assets/{id}/content`, supports Range). */
+  url: string;
+};
+
+/** A chunked (resumable) upload in progress. Parts are 1-based. */
+export type Upload = {
+  id: string;
+  name: string;
+  size_bytes: number;
+  part_size: number;
+  part_count: number;
+  parts_received: number[];
+};
+
+export const ASSET_KIND_LABELS: Record<AssetKind, string> = {
+  image: "Image",
+  video: "Video",
+  audio: "Audio",
+  document: "Document",
+  file: "Other",
+};
+
+/* ------------------------------------------------------------------ jobs (routers/jobs.py) */
+
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type Job = {
+  id: string;
+  workspace_id: string;
+  kind: string;
+  status: JobStatus;
+  priority: number;
+  queue: string;
+  input: Record<string, unknown> | null;
+  /** While running, `output.note` carries a human-readable progress note. */
+  output: ({ note?: string } & Record<string, unknown>) | null;
+  /** 0..1 */
+  progress: number;
+  error: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+export const isActiveJob = (s: JobStatus) => s === "queued" || s === "running";
+
+/* ------------------------------------------------------------------ knowledge (routers/knowledge.py) */
+
+export type KnowledgeCollection = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  /** Number of documents; null in PATCH responses. */
+  documents: number | null;
+  created_at: string | null;
+};
+
+export type DocumentStatus = "pending" | "processing" | "ready" | "failed";
+
+export type KnowledgeDocument = {
+  id: string;
+  collection_id: string;
+  asset_id: string | null;
+  title: string;
+  source_url: string;
+  status: DocumentStatus;
+  error: string;
+  chunk_count: number;
+  version: number;
+  /** `meta.job_id` is the latest ingest job. */
+  meta: ({ job_id?: string } & Record<string, unknown>) | null;
+  created_at: string | null;
+};
+
+export type KnowledgeChunk = {
+  id: string | number;
+  seq: number;
+  text: string;
+  meta: Record<string, unknown> | null;
+};
+
+export type SearchHit = {
+  chunk_id: string | number;
+  document_id: string;
+  document_title: string;
+  collection_id: string;
+  text: string;
+  meta: Record<string, unknown> | null;
+  score: number;
+  source_url: string;
+  citation: string;
+};
+
+export type SearchResponse = { query: string; results: SearchHit[] };
+
+export const isIndexing = (s: DocumentStatus) => s === "pending" || s === "processing";

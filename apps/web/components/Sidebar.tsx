@@ -8,9 +8,11 @@ import { api, errorMessage } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
 import { canManage, canWrite, ROLE_LABELS, type Conversation, type Workspace } from "@/lib/types";
 import {
+  IconBook,
   IconCheck,
   IconChevronDown,
   IconDots,
+  IconFolder,
   IconLogout,
   IconPencil,
   IconPlus,
@@ -349,6 +351,39 @@ function UserMenu() {
   );
 }
 
+/* ------------------------------------------------------------------ workspace pages */
+
+function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: string; pathname: string; onNavigate: () => void }) {
+  const links = [
+    { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
+    { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
+  ];
+  return (
+    <nav className="mt-3" aria-label="Workspace">
+      <ul className="space-y-0.5">
+        {links.map(({ href, label, Icon }) => {
+          const active = pathname === href || pathname.startsWith(`${href}/`);
+          return (
+            <li key={href}>
+              <Link
+                href={href}
+                onClick={onNavigate}
+                aria-current={active ? "page" : undefined}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm no-underline ${
+                  active ? "bg-accent-soft font-semibold text-accent-soft-fg" : "text-fg hover:bg-surface-3"
+                }`}
+              >
+                <Icon size={16} className={active ? "" : "text-muted"} />
+                {label}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+}
+
 /* ------------------------------------------------------------------ sidebar */
 
 export function Sidebar() {
@@ -383,6 +418,7 @@ export function Sidebar() {
         >
           <IconPlus size={16} /> New chat
         </Link>
+        {workspace ? <WorkspaceNav workspaceId={workspace.id} pathname={pathname} onNavigate={() => setSidebarOpen(false)} /> : null}
       </div>
 
       <nav className="scroll-thin mt-4 min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Conversations">

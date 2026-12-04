@@ -22,6 +22,7 @@ with workflow.unsafe.imports_passed_through():
 
     from virelo.agents.chat import chat_agent
     from virelo.agents.deps import ChatDeps
+    from virelo.agents.specialists import SPECIALIST_AGENTS
     from virelo.config import get_settings
     from virelo.workflows.activities import (
         ChatTurnInput,
@@ -67,7 +68,7 @@ def _display_parts(messages) -> list[dict]:
 
 @workflow.defn(name="ChatTurn")
 class ChatTurnWorkflow(PydanticAIWorkflow):
-    __pydantic_ai_agents__ = [chat_agent]
+    __pydantic_ai_agents__ = [chat_agent, *SPECIALIST_AGENTS.values()]
 
     @workflow.init
     def __init__(self, inp: ChatTurnInput) -> None:
@@ -78,12 +79,13 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
     async def run(self, inp: ChatTurnInput) -> str:
         ctx = await workflow.execute_activity(load_chat_turn, inp, **DB_ACTIVITY)
         s = get_settings()
+        deps = ChatDeps(user_id=inp.user_id, workspace_id=inp.workspace_id)
         try:
             async with self.events:
                 result = await chat_agent.run(
                     ctx.prompt,
                     message_history=ModelMessagesTypeAdapter.validate_python(ctx.history),
-                    deps=ChatDeps(user_id=inp.user_id, workspace_id=inp.workspace_id),
+                    deps=deps,
                     usage_limits=UsageLimits(
                         request_limit=s.agent_request_limit, tool_calls_limit=s.agent_max_tool_calls
                     ),
@@ -114,10 +116,11 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
                 new_messages=ModelMessagesTypeAdapter.dump_python(new, mode="json"),
                 parts=_display_parts(new),
                 usage={
-                    "input_tokens": u.input_tokens,
-                    "output_tokens": u.output_tokens,
-                    "requests": u.requests,
+                    "input_tokens": u.input_tokens + deps.sub_input_tokens,
+                    "output_tokens": u.output_tokens + deps.sub_output_tokens,
+                    "requests": u.requests + deps.sub_requests,
                     "tool_calls": u.tool_calls,
+                    "delegations": deps.delegations,
                 },
                 title_hint=title,
             ),
