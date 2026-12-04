@@ -446,3 +446,6 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+
+from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
