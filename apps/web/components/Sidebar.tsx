@@ -14,6 +14,7 @@ import {
   IconDots,
   IconFolder,
   IconGauge,
+  IconImage,
   IconLogout,
   IconPencil,
   IconPlus,
@@ -357,6 +358,7 @@ function UserMenu() {
 
 function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: string; pathname: string; onNavigate: () => void }) {
   const links = [
+    { href: `/w/${workspaceId}/studio`, label: "Studio", Icon: IconImage },
     { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
     { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
     { href: `/w/${workspaceId}/agents`, label: "Agents", Icon: IconSparkle },
