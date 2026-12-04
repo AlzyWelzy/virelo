@@ -14,8 +14,12 @@ export type Me = {
     created_at: string | null;
   };
   mfa_verified: boolean;
+  /** Enrolled second factors; a passkey satisfies the administrator MFA requirement. */
+  mfa_methods?: ("totp" | "passkey")[];
   workspaces: { id: string; name: string; role: string }[];
 };
+
+export const hasMfa = (m: Me) => m.user.totp_enabled || (m.mfa_methods ?? []).includes("passkey");
 
 export type Overview = {
   users: Partial<Record<UserStatus, number>>;
@@ -116,3 +120,31 @@ export type OutboxItem = {
 };
 
 export type SignupMode = "approval" | "open" | "invite";
+
+/* ------------------------------------------------------------------ sign-in providers (routers/admin_identity.py) */
+
+export type IdentityProviderKind = "oidc" | "google" | "microsoft" | "github";
+
+export type IdentityProvider = {
+  id: string;
+  slug: string;
+  kind: IdentityProviderKind;
+  display_name: string;
+  enabled: boolean;
+  /** Enabled and fully configured: shown on the sign-in page. */
+  usable: boolean;
+  client_id: string;
+  /** The secret itself is never returned. */
+  client_secret_set: boolean;
+  issuer: string;
+  tenant: string;
+  scopes: string;
+  default_scopes: string;
+  allowed_domains: string[];
+  trust_email: boolean;
+  /** Register this callback URL with the provider. */
+  redirect_uri: string;
+  linked_users: number;
+  created_at: string | null;
+  updated_at: string | null;
+};

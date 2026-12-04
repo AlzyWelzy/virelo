@@ -38,6 +38,8 @@ where that field is missing).
 | prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
 | huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+| webauthn (py_webauthn, passkeys) | ==3.0.1 | 3.0.1 | BSD-3-Clause |
+| pyjwt (OIDC ID-token verification) | ==2.15.1 | 2.15.1 | MIT |
 
 Notes:
 
@@ -45,6 +47,9 @@ Notes:
   which the LGPL allows, and the LGPL is compatible with the AGPL. The
   `binary` extra ships `psycopg-binary`, which bundles `libpq` (PostgreSQL
   License) and OpenSSL (Apache-2.0).
+- **webauthn** brings in `cbor2` (MIT), `pyasn1` and `pyasn1-modules`
+  (BSD-2-Clause) and `pyOpenSSL` (Apache-2.0), all at the versions locked
+  in `backend/uv.lock`.
 - The optional extras pull in further packages (for example `openai` for
   `pydantic-ai-slim[openai]`, locked at 3.63.0, which is Apache-2.0). They
   are transitive; `backend/uv.lock` lists them all and the SBOM shows their

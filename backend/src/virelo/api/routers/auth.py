@@ -19,6 +19,7 @@ from virelo.api.deps import (
     current_principal,
     load_principal,
     rate_limit,
+    user_has_passkey,
 )
 from virelo.config import get_settings
 from virelo.db import db_session, set_actor
@@ -281,11 +282,11 @@ async def login(body: LoginIn, request: Request, response: Response) -> dict:
         if needs_rehash(user.password_hash or ""):
             user.password_hash = hash_password(body.password)
         await create_session(s, response, request, user, mfa_verified=False)
-        if not user.totp_enabled:
+        mfa_required = user.totp_enabled or await user_has_passkey(s, user.id)
+        if not mfa_required:
             user.last_login_at = datetime.now(UTC)
             await ensure_personal_workspace(s, user)
-        await audit(s, "auth.login", actor=user.id, ip=ip, mfa_pending=user.totp_enabled)
-        mfa_required = user.totp_enabled
+        await audit(s, "auth.login", actor=user.id, ip=ip, mfa_pending=mfa_required)
     return {"mfa_required": mfa_required}
 
 
@@ -304,6 +305,11 @@ async def login_mfa(body: CodeIn, request: Request) -> dict:
         user = await s.get(User, p.user.id)
         sess = await s.get(Session, p.session.id)
         if not user.totp_enabled or not user.totp_secret_enc:
+            if p.has_passkey:
+                # The second factor for this account is a passkey, not a code.
+                raise HTTPException(
+                    400, detail={"code": "use_passkey", "message": "Confirm with your passkey instead."}
+                )
             sess.mfa_verified = True
             return {"ok": True}
         secret = crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}")
@@ -345,6 +351,8 @@ async def me(request: Request) -> dict:
     return {
         "user": user_public(p.user),
         "mfa_verified": p.mfa_ok,
+        "mfa_methods": [m for m, on in (("totp", p.user.totp_enabled), ("passkey", p.has_passkey)) if on],
+        "has_password": bool(p.user.password_hash),
         "workspaces": [{"id": str(i), "name": n, "role": r.value} for i, n, r in rows],
     }
 
@@ -434,6 +442,8 @@ async def _session_principal(request: Request) -> Principal:
     p = await load_principal(request)
     if not p or not p.session:
         raise HTTPException(401, "Sign in required")
+    if p.has_passkey and not p.session.mfa_verified:
+        raise HTTPException(401, detail={"code": "mfa_required", "message": "Confirm with your passkey"})
     if p.user.totp_enabled and not p.session.mfa_verified:
         raise HTTPException(401, detail={"code": "mfa_required", "message": "Enter your MFA code"})
     return p
@@ -469,8 +479,8 @@ async def totp_enable(body: CodeIn, request: Request, p: Principal = Depends(_se
 
 @router.post("/mfa/totp/disable")
 async def totp_disable(body: CodeIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
-    if p.user.is_superadmin:
-        raise HTTPException(400, "Administrators must keep MFA enabled.")
+    if p.user.is_superadmin and not p.has_passkey:
+        raise HTTPException(400, "Administrators must keep MFA enabled. Add a passkey first.")
     async with db_session() as s:
         user = await s.get(User, p.user.id)
         if not user.totp_enabled or not totp.verify(

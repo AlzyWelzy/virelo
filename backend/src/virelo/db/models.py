@@ -446,3 +446,5 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401

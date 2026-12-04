@@ -28,6 +28,7 @@ from virelo.db.models import (
     AuditLog,
     Conversation,
     EmailOutbox,
+    Passkey,
     Run,
     RunStatus,
     Session,
@@ -114,6 +115,7 @@ async def user_action(
             u.is_superadmin = False
         elif action == "reset-mfa":
             u.totp_enabled, u.totp_secret_enc = False, None
+            await s.execute(delete(Passkey).where(Passkey.user_id == u.id))
             await s.execute(delete(Session).where(Session.user_id == u.id))
         await audit(
             s,

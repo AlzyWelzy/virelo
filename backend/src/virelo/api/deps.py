@@ -11,11 +11,11 @@ from urllib.parse import urlparse
 
 import redis.asyncio as redis
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select, update
+from sqlalchemy import exists, select, update
 
 from virelo.config import get_settings
-from virelo.db import db_session
-from virelo.db.models import ApiKey, Session, User, UserStatus
+from virelo.db import db_session, set_actor
+from virelo.db.models import ApiKey, Passkey, Session, User, UserStatus
 from virelo.security.tokens import token_hash
 
 COOKIE = "virelo_session"
@@ -26,12 +26,23 @@ class Principal:
     user: User
     session: Session | None
     via_api_key: bool = False
+    # A registered passkey (always user-verified) counts as an enrolled second factor, like TOTP.
+    has_passkey: bool = False
+
+    @property
+    def mfa_enrolled(self) -> bool:
+        return self.user.totp_enabled or self.has_passkey
 
     @property
     def mfa_ok(self) -> bool:
         if self.via_api_key:
             return True
-        return bool(self.session and (self.session.mfa_verified or not self.user.totp_enabled))
+        return bool(self.session and (self.session.mfa_verified or not self.mfa_enrolled))
+
+
+async def user_has_passkey(s, user_id) -> bool:
+    """Inside a transaction whose RLS user is `user_id`."""
+    return bool(await s.scalar(select(exists().where(Passkey.user_id == user_id))))
 
 
 def client_ip(request: Request) -> str:
@@ -106,7 +117,9 @@ async def load_principal(request: Request) -> Principal | None:
             return None
         if now - sess.last_seen_at > timedelta(minutes=5):
             sess.last_seen_at = now
-    return Principal(user=user, session=sess)
+        await set_actor(s, user.id)
+        has_passkey = await user_has_passkey(s, user.id)
+    return Principal(user=user, session=sess, has_passkey=has_passkey)
 
 
 async def current_principal(request: Request) -> Principal:
@@ -125,7 +138,7 @@ async def current_principal(request: Request) -> Principal:
 async def superadmin(p: Principal = Depends(current_principal)) -> Principal:
     if not p.user.is_superadmin:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator access required")
-    if not p.via_api_key and not p.user.totp_enabled:
+    if not p.via_api_key and not p.mfa_enrolled:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             detail={"code": "mfa_setup_required", "message": "Administrators must enable MFA first"},
