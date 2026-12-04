@@ -104,6 +104,16 @@ if [[ -f $stamp ]]; then
   age=$(( ($(date +%s) - $(stat -c %Y "$stamp")) / 3600 ))
   (( age <= 36 )) && pass_ backup "last successful backup ${age}h ago" || warn_ backup "last successful backup ${age}h ago"
 else warn_ backup "no backup yet: sudo ./backup.sh (and sudo ./backup.sh --install-timer)"; fi
+# Off-site copy (backup.sh --offsite-setup). Configured: it must be recent. Not configured: a reminder only.
+if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env ]]; then
+  ostamp=$VIRELO_DATA_DIR/backups/last-offsite-success
+  if [[ -f $ostamp ]]; then
+    age=$(( ($(date +%s) - $(stat -c %Y "$ostamp")) / 3600 ))
+    (( age <= 36 )) && pass_ offsite "last off-site copy ${age}h ago" || warn_ offsite "last off-site copy ${age}h ago: sudo ./backup.sh to retry, journalctl -u virelo-backup"
+  else warn_ offsite "off-site repository configured but no copy has succeeded yet: sudo ./backup.sh"; fi
+elif [[ -f $stamp ]]; then
+  warn_ offsite "backups are on this machine only: sudo ./backup.sh --offsite-setup <repo> (docs/BACKUP_AND_RESTORE.md)"
+fi
 
 if (( JSON )); then
   printf '{"failures":%d,"warnings":%d,"checks":[' "$FAILS" "$WARNS"
