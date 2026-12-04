@@ -23,6 +23,7 @@ import {
   IconSliders,
   IconTrash,
   IconMonitor,
+  IconSend,
   IconUserPlus,
   IconUsers,
   IconX,
@@ -52,6 +53,7 @@ const NAV = [
   { href: "/email", label: "Email", icon: IconMail },
   { href: "/signup", label: "Sign-up", icon: IconUserPlus },
   { href: "/identity", label: "Sign-in providers", icon: IconKey },
+  { href: "/social", label: "Social platforms", icon: IconSend },
   { href: "/deletions", label: "Account deletions", icon: IconTrash },
 ];
 
