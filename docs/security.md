@@ -1,0 +1,228 @@
+# Security model
+
+This describes the protections built in M1, and their known limits. To
+report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## Network exposure
+
+- Every container port binds to `127.0.0.1`. The only entry point is
+  Traefik on `127.0.0.1:8080`. Put a Cloudflare Tunnel or a TLS-terminating
+  reverse proxy in front of it; do not expose port 8080 directly.
+- Postgres, Valkey, SeaweedFS, Temporal, the model server, Prometheus and
+  Loki have no route through Traefik and are reachable only on the internal
+  Docker networks.
+- Traefik (for routing) and Grafana Alloy (for container logs) read Docker
+  through `docker-socket-proxy`, which allows only read access to
+  containers and networks (`POST=0`), on a network marked `internal`.
+  Neither mounts the Docker socket itself. The socket proxy is the only
+  container that can see the socket: node-exporter reads the host
+  filesystem read-only for disk metrics, but runs as `nobody` and has the
+  host's `/run` (where `docker.sock` lives) masked by an empty tmpfs.
+- `/api/metrics` refuses any request that came through the proxy (one that
+  carries `X-Forwarded-For`), so metrics are visible only to Prometheus.
+
+## Accounts and sessions
+
+- **Passwords** are hashed with argon2id (argon2-cffi defaults, the RFC 9106
+  low-memory profile) and rehashed at login when the parameters change.
+  Length 10 to 256 characters; a few very common passwords are refused.
+- **Sign-in** gives the same error for an unknown email and a wrong password,
+  and spends comparable time on both. Sign-up and password reset do not
+  reveal whether an email has an account.
+- **Sessions** use a random 256-bit token in the `virelo_session` cookie:
+  `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when the public URL is
+  `https://`. Only the SHA-256 hash of the token is stored. Sessions last 14
+  days. Users can see their sessions and revoke all
+  others. Changing a password ends the other sessions; a password reset,
+  suspension or MFA reset ends all of them.
+- **Email links** (verification 48 hours, password reset 1 hour, account
+  setup 7 days) are single-use random tokens, stored hashed.
+- **API keys** (`Authorization: Bearer vk_...`) are stored as SHA-256
+  hashes; revoked keys and keys of inactive users are refused. A request with a valid key counts as
+  MFA-verified, because the key is the credential. API keys cannot open
+  `/admin` or `/ops`, which require a browser session. There is no endpoint
+  to issue keys yet.
+- **Cross-site requests:** state-changing requests that use the session
+  cookie must carry an `Origin` matching the public URL (or, without
+  `Origin`, a same-origin `Sec-Fetch-Site`). Others get `403`.
+
+## Two-factor authentication
+
+- TOTP (RFC 6238): 6 digits, 30-second steps, one step of clock drift
+  allowed. Works with any authenticator app.
+- The TOTP secret is stored encrypted (purpose `totp:<user id>`, see below).
+- After the password, a session is "MFA pending" until the code is entered;
+  it cannot use the API until then.
+- **Mandatory for administrators.** The admin API refuses superadmins
+  without TOTP, and they cannot disable it. Another administrator can reset
+  it for them.
+
+## Forward-auth for /admin and /ops
+
+Traefik sends every request for `/admin`, `/ops/grafana`, `/ops/temporal`
+and `/ops/traefik` to `/api/internal/forward-auth/superadmin` first. It
+passes only if the browser session belongs to an active superadmin with
+TOTP enabled who completed MFA in that session. Otherwise browsers are
+redirected to sign in (or to enrol MFA) and other clients get `401`.
+Grafana's own login form is disabled; it trusts the `X-Virelo-User-Email`
+header that only the forward-auth response sets.
+
+The admin API (`/api/admin/*`) checks the same conditions itself, so it
+does not rely on the proxy.
+
+## Least-privilege configuration
+
+`/srv/virelo/config/virelo.env` holds every generated password, but no
+container loads it whole. `compose.yaml` passes each service only the
+values it uses:
+
+- **api and worker** get the public URL, sign-up mode, session secret,
+  initial admin email, GPU count and a database URL for the restricted
+  `virelo_app` role. They do not receive the Postgres owner password, the
+  Grafana admin password or the object storage keys.
+- **migrate**, the one-off job that applies migrations and grants before the
+  API starts, is the only container that gets the database owner
+  credentials (and the `virelo_app` password it sets).
+
+So code running inside the API or worker can only use the database as
+`virelo_app`, which is bound by row-level security.
+
+## Workspace isolation: row-level security
+
+The API and worker connect to Postgres as `virelo_app`, a role with
+`NOSUPERUSER NOBYPASSRLS` that does not own the tables. Each unit of work
+is one transaction that first sets two transaction-local settings:
+
+- `virelo.user_id`: the signed-in user;
+- `virelo.is_admin`: `on` only for verified superadmin actions and internal
+  jobs.
+
+Row-level security policies on `workspaces`, `workspace_members`,
+`conversations`, `messages` and `runs` use these settings:
+
+- members (any role) can read their workspace's rows;
+- owners, admins and members can write; viewers cannot;
+- only owners and admins can change membership, and only owners can delete
+  a workspace;
+- with no user set, nothing is visible.
+
+So a missing or wrong permission check in the API still cannot read or
+change another workspace's data. `tests/sql/rls_isolation.sql` checks
+this, and the CI workflow runs it against a freshly migrated database.
+
+## Encryption of stored secrets
+
+Secrets kept in the database (TOTP seeds, email passwords and API keys,
+other stored settings) are encrypted by the application before they are
+written:
+
+- AES-256-GCM with a random 96-bit nonce; the purpose string is bound as
+  associated data.
+- A separate key per purpose (for example `totp:<user id>` or
+  `setting:email`), derived with HKDF-SHA256 from the installation master
+  key. A key for one purpose cannot decrypt another.
+- The master key is 32 random bytes in `/srv/virelo/secrets/master.key`,
+  outside the database. The directory is `root:10001`, mode `0750`; only
+  the application containers' group can read it.
+- Key rotation: add `master.key.<n>`; new data uses the highest version and
+  older versions stay readable.
+
+A database dump alone does not reveal these secrets. Backups contain both
+the database and the master key, so they are themselves encrypted with
+restic, using a password kept only by root (`secrets/restic.password`,
+mode `0600`).
+
+## Agent and tool limits
+
+Limits are enforced in code, not in the prompt:
+
+- per turn: 16 model requests, 12 tool calls, 4,096 output tokens;
+- per user: concurrent runs and daily tokens (admin-set quotas);
+- `calculate` parses expressions into an AST and evaluates only numbers,
+  arithmetic operators and a fixed list of math functions; it never calls
+  `eval`, and caps expression length, exponent and factorial size.
+
+### SSRF guard in fetch_url
+
+The chat agent can fetch web pages. A prompt-injected page must not be able
+to make Virelo read its own internal services, so `fetch_url`:
+
+- only allows `http` and `https`;
+- resolves the host and refuses it unless **every** address is public
+  (globally routable, not private, loopback, link-local, multicast or
+  reserved; IPv4-mapped IPv6 addresses are unwrapped first);
+- pins each connection to the exact address it checked: a custom httpcore
+  network backend resolves and checks the host at connection time, then
+  dials that IP, so a DNS-rebinding answer cannot switch it to an internal
+  address; TLS still verifies the original host name;
+- follows at most 5 redirects itself, and each new target goes through the
+  same check, so a redirect to an internal address is refused;
+- ignores proxy environment variables, refuses Unix sockets, and caps time
+  (15 s), size (2 MB read, 20,000 characters returned) and content type
+  (text, JSON, XML, JavaScript).
+
+Unit tests (`backend/tests/unit/test_tools.py`) cover DNS rebinding and
+redirects to internal addresses. The agent's instructions also tell the
+model to treat fetched text as untrusted data.
+
+## Rate limits
+
+Fixed-window counters in Valkey; exceeding one returns `429`.
+
+| Action | Limit |
+| --- | --- |
+| Sign-up | 5 per hour per IP |
+| Email verification | 20 per hour per IP |
+| Sign-in | 30 per 10 minutes per IP, and 10 per 10 minutes per email |
+| MFA code at sign-in | 8 per 10 minutes per user |
+| Enabling MFA | 10 per 10 minutes per user |
+| Forgot password | 5 per hour per IP |
+| Password reset | 10 per hour per IP |
+
+The client IP is taken from `CF-Connecting-IP`, then `X-Real-IP`, then the
+connection. See the limitation below if you do not use Cloudflare.
+
+## HTTP headers
+
+The API sets `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+same-origin`, and `Cache-Control: no-store` on `/api` responses. The
+front-ends do not send the `X-Powered-By` header.
+
+## Containers
+
+- Virelo's backend runs as UID 10001 and the web and admin apps as UID
+  1001, not as root.
+- Most services have memory limits; container logs rotate.
+- gVisor is installed for the planned code sandboxes (M5); nothing runs in
+  it yet.
+
+## Audit log
+
+Sign-ins and failed sign-ins, MFA events, password changes and resets,
+sign-ups, administrator changes to users and settings, and workspace and
+membership changes
+are written to `audit_log` with the actor, target and client IP. View it in
+the admin console.
+
+## No telemetry
+
+Virelo's code sends nothing to the project or anyone else. Usage reporting
+of bundled components (including Grafana Alloy, started with
+`--disable-reporting`) and Grafana's Gravatar, external snapshot and news
+feed features are switched off; see [FOSS_POLICY.md](../FOSS_POLICY.md).
+
+## Known limitations
+
+These are open and tracked:
+
+1. **Egress.** The worker, which runs `fetch_url`, shares a network with
+   internal services. The SSRF guard blocks internal addresses, but a
+   dedicated egress proxy or network would add defence in depth.
+2. **Client IP behind other proxies.** Traefik passes a client-supplied
+   `CF-Connecting-IP` header through. Behind Cloudflare this is safe,
+   because Cloudflare overwrites it. Behind any other reverse proxy, a
+   client can set it to dodge per-IP rate limits (per-email and per-user
+   limits still apply). Configure your proxy to remove `CF-Connecting-IP`
+   and set `X-Real-IP` to the real client address; see
+   [cloudflare-tunnel.md](cloudflare-tunnel.md#other-reverse-proxies).
+3. **Backups are local.** See [operations.md](operations.md#backups).

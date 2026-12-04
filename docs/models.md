@@ -1,0 +1,123 @@
+# Models
+
+Virelo runs language models on your own hardware. In M1 there is one chat
+model at a time, served under the name `virelo-chat` through an
+OpenAI-compatible API on the internal network. Licences of all models are
+in [MODEL_LICENSES.md](../MODEL_LICENSES.md).
+
+## Where models live
+
+Weights are stored in `/srv/virelo/models/<org>/<name>/`, a plain copy of
+the Hugging Face repository, plus a `.virelo-model.json` file describing the
+download. The model server reads them from there; with the default
+`HF_HUB_OFFLINE=1`, vLLM does not contact Hugging Face at run time.
+
+Which model runs, and how, is set in `/srv/virelo/config/llm.env`. The
+installer writes it once and never overwrites your changes.
+
+## GPU mode (vLLM)
+
+Default `llm.env`:
+
+```sh
+# GPU mode: vLLM. Default model: gpt-oss-20b (Apache-2.0), fits one 24 GB GPU with long context.
+VIRELO_LLM_PATH=/models/openai/gpt-oss-20b
+VIRELO_LLM_MAX_LEN=65536
+VIRELO_LLM_GPU_MEMORY=0.90
+VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `VIRELO_LLM_PATH` | Model directory inside the container (`/models` is `/srv/virelo/models`) |
+| `VIRELO_LLM_MAX_LEN` | Maximum context length in tokens |
+| `VIRELO_LLM_GPU_MEMORY` | Share of GPU memory vLLM may use |
+| `VIRELO_LLM_ARGS` | Extra `vllm serve` arguments for this model, such as tool-call and reasoning parsers |
+| `VIRELO_LLM_NAME` | Served model name. Leave it unset: the backend asks for `virelo-chat`. |
+
+vLLM gets one GPU, chosen by `VIRELO_LLM_GPU` in
+`/srv/virelo/config/virelo.env` (default `0`). On the development server
+(2× NVIDIA L4), GPU 0 runs the language model and GPU 1 is kept free for
+the media and small models planned for M2 and M3.
+
+The installer downloads `openai/gpt-oss-20b` (about 14 GB, without the
+`original/` and `metal/` folders). The first start takes several minutes
+while vLLM loads and compiles; the health check allows up to 15 minutes.
+
+Measured on the development server, one L4, vLLM 0.34, 64k context:
+one stream starts in about 0.05 s and generates about 60 tokens/s; with 8
+concurrent streams, about 31 tokens/s each and 246 tokens/s in total. Full
+measurements and how to reproduce them: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
+
+## CPU mode (llama.cpp)
+
+With `--cpu-only`, or when no NVIDIA GPU is found, Virelo runs the
+llama.cpp server with a small GGUF model, using all CPU cores. Default
+`llm.env`:
+
+```sh
+# CPU mode: a small GGUF model served by llama.cpp
+VIRELO_LLM_GGUF=/models/ggml-org/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf
+VIRELO_LLM_MAX_LEN=8192
+```
+
+The installer downloads that one file from `ggml-org/Qwen3.5-4B-GGUF`
+(Apache-2.0) if it is missing. To fetch it by hand:
+
+```sh
+./infrastructure/install/stack.sh run --rm --no-deps migrate \
+  virelo-cli models pull ggml-org/Qwen3.5-4B-GGUF --include 'Qwen3.5-4B-Q4_K_M.gguf'
+```
+
+`VIRELO_LLM_ARGS` passes extra arguments to `llama-server`. Expect answers
+to be much slower than on a GPU. **CPU mode is not yet tested end to end,
+and this model has not been benchmarked.**
+
+## Downloading models
+
+```sh
+./infrastructure/install/stack.sh run --rm --no-deps migrate \
+  virelo-cli models pull <org>/<name> [--include GLOB ...] [--exclude GLOB ...] [--revision REV]
+./infrastructure/install/stack.sh exec api virelo-cli models list
+```
+
+Downloads use `aria2c` with many parallel connections per file when it is
+available (it is, in the backend image), and resume after an interruption.
+For gated models, store a Hugging Face token first, either at install time
+with `--hf-token-file`, or by writing it to `/srv/virelo/secrets/hf_token`
+(owner `root:10001`, mode `0640`).
+
+## Switching the chat model
+
+1. Download the model (above).
+2. Edit `/srv/virelo/config/llm.env`: set `VIRELO_LLM_PATH` (GPU) or
+   `VIRELO_LLM_GGUF` (CPU), a context length that fits in memory, and any
+   model-specific `VIRELO_LLM_ARGS` (tool calling needs the right parser for
+   the model family).
+3. Restart the model server: `./infrastructure/install/stack.sh restart llm`
+   (or `llm-cpu`).
+4. Check with `./doctor.sh` and benchmark:
+   `./infrastructure/install/stack.sh exec api virelo-cli models bench`.
+
+The chat agent relies on tool calling. A model or server configuration
+without working tool calls will answer, but cannot use tools.
+
+## Evaluated and not adopted
+
+`cyankiwi/Qwen3.8-27B-AWQ-INT4` (an AWQ INT4 quantisation of
+`Qwen/Qwen3.8-27B`, Apache-2.0, about 20 GB) was rejected for a single
+24 GB L4: about 14.5 tokens/s for one stream (four times slower than
+gpt-oss-20b) and only about 15,800 tokens of KV cache in total, too little
+context for agent work. It may be worth revisiting across two GPUs or on a
+GPU with 48 GB or more. Details: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
+
+## Planned
+
+| Milestone | Models |
+| --- | --- |
+| M2 | BGE-M3 (embeddings), bge-reranker-v2-m3 (reranking); a model registry with benchmarks and a GPU scheduler |
+| M3 | Qwen-Image and FLUX.1-schnell (images, via ComfyUI); Whisper large-v3-turbo (speech to text); Kokoro and Qwen3-TTS (text to speech) |
+| M6 | Wan 2.2 TI2V-5B (video) |
+
+FLUX.1-dev is deliberately not used: its licence does not allow
+commercial use.

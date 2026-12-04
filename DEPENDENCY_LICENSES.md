@@ -1,0 +1,109 @@
+# Dependency licences: Python and npm
+
+This lists Virelo's **direct** dependencies and their licences. Transitive
+dependencies are covered by the SBOMs described in [SBOM.md](SBOM.md).
+Container images are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+All licences below are compatible with distributing Virelo under
+AGPL-3.0-or-later.
+
+## Python (backend/pyproject.toml)
+
+Version ranges come from `pyproject.toml`; locked versions from
+`backend/uv.lock`. Licences come from each package's PyPI metadata for the
+locked version (the `License-Expression` field, or the licence classifier
+where that field is missing).
+
+### Python runtime
+
+| Package | Version range | Locked | Licence |
+| --- | --- | --- | --- |
+| fastapi | >=0.165,<0.166 | 0.165.1 | MIT |
+| uvicorn[standard] | >=0.55,<0.56 | 0.55.0 | BSD-3-Clause |
+| sqlalchemy[asyncio] | >=2.1,<2.2 | 2.1.9 | MIT |
+| alembic | >=1.20,<1.21 | 1.20.1 | MIT |
+| psycopg[binary,pool] | >=3.3,<3.4 | 3.3.9 | LGPL-3.0-only |
+| pydantic | >=2.14,<2.15 | 2.14.4 | MIT |
+| pydantic-settings | >=2.16,<2.17 | 2.16.4 | MIT |
+| email-validator | >=2.4 | 2.4.0 | Unlicense |
+| pydantic-ai-slim[openai,temporal] | >=2.78,<2.79 | 2.78.0 | MIT |
+| temporalio | >=1.37,<1.38 | 1.37.0 | MIT |
+| redis | >=8.2,<9 | 8.2.0 | MIT |
+| argon2-cffi | >=25.1 | 25.1.0 | MIT |
+| pyotp | >=2.12 | 2.12.4 | MIT |
+| cryptography | >=51 | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
+| httpx | >=0.29,<0.30 | 0.29.0 | BSD-3-Clause |
+| typer | >=0.29,<0.30 | 0.29.3 | MIT |
+| structlog | >=26.1 | 26.1.0 | MIT OR Apache-2.0 |
+| prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
+| sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
+| huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+
+Notes:
+
+- **psycopg** is LGPL-3.0-only. Virelo uses it as an unmodified library,
+  which the LGPL allows, and the LGPL is compatible with the AGPL. The
+  `binary` extra ships `psycopg-binary`, which bundles `libpq` (PostgreSQL
+  License) and OpenSSL (Apache-2.0).
+- The optional extras pull in further packages (for example `openai` for
+  `pydantic-ai-slim[openai]`, locked at 3.63.0, which is Apache-2.0). They
+  are transitive; `backend/uv.lock` lists them all and the SBOM shows their
+  licences.
+
+### Python development only (not shipped in the image)
+
+| Package | Version range | Locked | Licence |
+| --- | --- | --- | --- |
+| pytest | >=9 | 9.2.0 | MIT |
+| pytest-asyncio | >=1.3 | 1.5.0 | Apache-2.0 |
+| ruff | >=0.15 | 0.17.6 | MIT |
+| hatchling (build backend) | any | not locked | MIT |
+
+## npm (apps/web and apps/admin)
+
+Both front-ends have identical dependency lists. Versions are exact pins from
+`package.json`; licences are the `license` fields recorded in each
+`package-lock.json` and confirmed in `node_modules/<name>/package.json`.
+
+### npm runtime
+
+| Package | Version | Licence |
+| --- | --- | --- |
+| next | 16.5.0 | MIT |
+| react | 19.3.1 | MIT |
+| react-dom | 19.3.1 | MIT |
+| react-markdown | 10.1.0 | MIT |
+| remark-gfm | 4.0.1 | MIT |
+| qrcode | 1.5.4 | MIT |
+
+### npm build and development
+
+| Package | Version | Licence |
+| --- | --- | --- |
+| tailwindcss | 4.3.5 | MIT |
+| @tailwindcss/postcss | 4.3.5 | MIT |
+| typescript | 5.9.3 | Apache-2.0 |
+| @types/node | 22.20.7 | MIT |
+| @types/qrcode | 1.5.6 | MIT |
+| @types/react | 19.3.3 | MIT |
+| @types/react-dom | 19.3.0 | MIT |
+
+### Transitive npm packages worth knowing about
+
+Each lockfile has 248 packages. Most are MIT, ISC, Apache-2.0 or BSD. The
+non-permissive or unusual ones are:
+
+| Package | Licence | Notes |
+| --- | --- | --- |
+| `@img/sharp-libvips-*`, `@img/sharp-*` | LGPL-3.0-or-later (libvips), Apache-2.0 | Optional, platform-specific binaries pulled in by Next.js for image optimisation. LGPL dynamic library, used unmodified. |
+| `lightningcss` and its platform binaries | MPL-2.0 | Build-time CSS tool used by Tailwind. File-level copyleft; not modified. |
+| `caniuse-lite` | CC-BY-4.0 | Browser-support data used at build time. |
+| `graceful-fs` | BlueOak-1.0.0 | Permissive. |
+
+To list every npm package with its licence, run in `apps/web` or
+`apps/admin`:
+
+```sh
+jq -r '.packages | to_entries[] | select(.key != "")
+  | "\(.key | sub("^node_modules/"; ""))\t\(.value.version)\t\(.value.license)"' package-lock.json
+```

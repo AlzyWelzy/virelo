@@ -1,0 +1,91 @@
+# Third-party licences: container images and host software
+
+Virelo's own code is AGPL-3.0-or-later (see [LICENSE](LICENSE)). The stack in
+[compose.yaml](compose.yaml) runs the third-party container images below,
+unmodified, as separate programs. Each keeps its own licence. Virelo does not
+redistribute these images; Docker pulls them from their publishers when you
+install.
+
+Licences were checked against each upstream source repository (its `LICENSE`
+or `COPYING` file) when this file was written. An image also contains an
+operating-system base layer (Debian, Ubuntu or Alpine packages) whose packages
+carry their own licences; generate an SBOM to see them all (see
+[SBOM.md](SBOM.md)).
+
+Python and npm libraries are listed in
+[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md). Model weights are listed in
+[MODEL_LICENSES.md](MODEL_LICENSES.md).
+
+## Images used by the stack (compose.yaml)
+
+| Service | Image (tag pinned in compose.yaml) | Upstream project | Licence |
+| --- | --- | --- | --- |
+| socket-proxy | `tecnativa/docker-socket-proxy:v0.4.2` | Tecnativa/docker-socket-proxy | Apache-2.0 (the image runs HAProxy, which is GPL-2.0-or-later with exceptions for its headers) |
+| traefik | `traefik:v3.8.0` | traefik/traefik | MIT |
+| postgres | `pgvector/pgvector:0.8.7-pg19` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
+| valkey | `valkey/valkey:9.2-alpine` | valkey-io/valkey | BSD-3-Clause |
+| seaweedfs | `chrislusf/seaweedfs` (`SEAWEEDFS_VERSION`, default `latest`) | seaweedfs/seaweedfs | Apache-2.0 |
+| temporal-schema, temporal-namespace | `temporalio/admin-tools:1.32.2` | temporalio/temporal, temporalio/cli | MIT |
+| temporal | `temporalio/server:1.32.2` | temporalio/temporal | MIT |
+| temporal-ui | `temporalio/ui:2.59.0` | temporalio/ui | MIT |
+| llm (GPU profile) | `vllm/vllm-openai` (`VLLM_VERSION`, default `v0.34.0`) | vllm-project/vllm | Apache-2.0 (see note on CUDA below) |
+| llm-cpu (CPU profile) | `ghcr.io/ggml-org/llama.cpp` (`LLAMACPP_VERSION`, default `server`) | ggml-org/llama.cpp | MIT |
+| prometheus | `prom/prometheus:v3.16.0` | prometheus/prometheus | Apache-2.0 |
+| node-exporter | `prom/node-exporter:v1.13.1` | prometheus/node_exporter | Apache-2.0 |
+| dcgm-exporter (GPU profile) | `nvidia/dcgm-exporter` (`DCGM_EXPORTER_VERSION`, default `4.10.0`) | NVIDIA/dcgm-exporter, NVIDIA/DCGM | Apache-2.0 (see note on CUDA below) |
+| loki | `grafana/loki:3.7.9` | grafana/loki | **AGPL-3.0-only** (some subdirectories are Apache-2.0, per upstream `LICENSING.md`) |
+| alloy | `grafana/alloy:v1.22.0` | grafana/alloy | **Apache-2.0** |
+| grafana | `grafana/grafana:13.0.14` | grafana/grafana | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
+
+Notes:
+
+- **Grafana and Loki are AGPL-3.0.** Virelo runs them unmodified and only
+  supplies configuration files (`infrastructure/monitoring/`). If you modify
+  Grafana or Loki themselves and let others use them over a network, the AGPL
+  obliges you to offer your modified source, as it does for Virelo.
+- **Grafana Alloy is Apache-2.0, not AGPL.** Its upstream repository's
+  `LICENSE` file is the Apache License 2.0.
+- **pgvector and PostgreSQL** both use the PostgreSQL License, a permissive
+  BSD/MIT-style licence. GitHub reports it as `NOASSERTION` because it is not
+  in GitHub's licence list; the text was read directly.
+- **CUDA.** The vLLM and DCGM exporter images include NVIDIA CUDA libraries,
+  which are distributed under NVIDIA's own licence terms (the CUDA EULA), not
+  under an open-source licence. Virelo does not redistribute them. CPU mode
+  (llama.cpp) needs no CUDA.
+- **PyTorch** inside the vLLM image is BSD-3-Clause.
+- **SeaweedFS** is pinned only by an environment variable (`SEAWEEDFS_VERSION`,
+  default `latest`). Its licence does not depend on the tag.
+
+## Base images of Virelo's own images (Dockerfiles)
+
+| Image built | Dockerfile | Base images | Licence of base |
+| --- | --- | --- | --- |
+| `virelo/backend:local` (api, worker, migrate) | `backend/Dockerfile` | `python:3.12-slim` (Debian), plus the `uv` binary copied from `ghcr.io/astral-sh/uv:latest` | Python: PSF-2.0. Debian packages: various. uv: MIT OR Apache-2.0. Dockerfile sources (docker-library/python): MIT |
+| `virelo/web:local` | `apps/web/Dockerfile` | `node:22-alpine` | Node.js: MIT. Alpine packages: various. Dockerfile sources (nodejs/docker-node): MIT |
+| `virelo/admin:local` | `apps/admin/Dockerfile` | `node:22-alpine` | as above |
+
+The backend image also installs these Debian packages: `aria2` (GPL-2.0-or-later,
+used as a separate program for parallel model downloads), `ca-certificates`
+(certificate data MPL-2.0, scripts GPL-2.0-or-later) and `curl` (curl licence,
+MIT-style).
+
+## Software that install.sh puts on the host
+
+`install.sh` installs these from their publishers' package repositories. They
+are not part of Virelo.
+
+| Software | Licence | When |
+| --- | --- | --- |
+| Docker CE / Moby (or the distribution's `docker.io`) and Docker Compose | Apache-2.0 | Always, if Docker is missing |
+| NVIDIA driver (`nvidia-driver-*-server-open`) | Open kernel modules: dual MIT/GPL-2.0. User-space libraries: NVIDIA proprietary licence | Only with `--install-nvidia-driver`, and never over an existing driver |
+| NVIDIA Container Toolkit | Apache-2.0 | GPU mode only |
+| gVisor (`runsc`) | Apache-2.0 | Always (used for code sandboxes, planned for M5) |
+| restic | BSD-2-Clause | Installed by `backup.sh` on first use |
+| `ubuntu:24.04` and `alpine:3` images | Ubuntu / Alpine package licences | Pulled only to test GPU access and gVisor during install and by `doctor.sh` |
+
+## What to check before you redistribute
+
+If you only run Virelo, nothing here restricts you. If you build and publish
+your own images that bundle these components, you must follow each
+component's licence, including the AGPL for Grafana and Loki and NVIDIA's
+terms for CUDA.
