@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# lib.sh: key=value files, hardware-derived settings (auto_set), and the inactive-profile cleanup.
+source "$(dirname "$0")/assert.sh"
+t_sandbox
+source "$(dirname "$0")/../../install/lib.sh"
+set +e
+
+# kv_get / kv_set
+f=$T_TMP/x.env
+kv_set "$f" A 1; kv_set "$f" B 'two words'; kv_set "$f" A 3
+t_eq 3 "$(kv_get "$f" A)" "kv_set replaces"
+t_eq 'two words' "$(kv_get "$f" B)" "values with spaces"
+t_eq 2 "$(grep -c . "$f")" "no duplicate keys"
+kv_set "$f" URL 'http://x/?a=b=c'
+t_eq 'http://x/?a=b=c' "$(kv_get "$f" URL)" "values containing ="
+t_eq "" "$(kv_get "$T_TMP/missing.env" A)" "missing file reads empty"
+
+# auto_set: recomputed while untouched, kept once changed by hand
+auto_set "$VIRELO_ENV_FILE" VIRELO_MEDIA_GPU 1 >/dev/null
+t_eq 1 "$(env_get VIRELO_MEDIA_GPU)" "auto_set sets a missing value"
+auto_set "$VIRELO_ENV_FILE" VIRELO_MEDIA_GPU 0 >/dev/null
+t_eq 0 "$(env_get VIRELO_MEDIA_GPU)" "auto_set follows the hardware (2 GPUs -> 1)"
+env_set VIRELO_MEDIA_GPU 2
+out=$(auto_set "$VIRELO_ENV_FILE" VIRELO_MEDIA_GPU 1)
+t_eq 2 "$(env_get VIRELO_MEDIA_GPU)" "auto_set keeps a hand-edited value"
+t_contains "kept" "$out" "auto_set says it kept it"
+# Before the first recorded choice: legacy installer values count as automatic, others as hand-set.
+llm=$T_TMP/llm.env; kv_set "$llm" VIRELO_LLM_GPU_MEMORY 0.78
+auto_set "$llm" VIRELO_LLM_GPU_MEMORY 0.84 0.90 0.78 >/dev/null
+t_eq 0.84 "$(kv_get "$llm" VIRELO_LLM_GPU_MEMORY)" "legacy 0.78 is replaced"
+t_eq 0.84 "$(env_get VIRELO_LLM_GPU_MEMORY_AUTO)" "choice recorded in virelo.env"
+kv_set "$llm" X_MEM 0.5
+auto_set "$llm" X_MEM 0.84 0.90 0.78 >/dev/null
+t_eq 0.5 "$(kv_get "$llm" X_MEM)" "non-legacy value without a record is kept"
+
+# release_mode / compose files
+t_not "no release by default" release_mode
+env_set VIRELO_IMAGE_TAG 1.2.3
+t_ok "release mode when a tag is set" release_mode
+env_set VIRELO_IMAGE_TAG ""
+t_not "empty tag means build from source" release_mode
+
+# CDI
+t_eq /var/run/cdi/nvidia.yaml "$CDI_RUN_SPEC" "refresh-service spec path"
+t_eq /etc/cdi/nvidia.yaml "$CDI_ETC_SPEC" "fallback spec path"
+grep -q 'CDI_ETC_SPEC\|CDI_RUN_SPEC' "$VIRELO_ROOT/install.sh" && ! grep -qE 'cdi generate --output=/' "$VIRELO_ROOT/install.sh" "$VIRELO_ROOT/doctor.sh"
+t_ok "install.sh/doctor.sh use the shared CDI paths" test $? -eq 0
+
+# Inactive-profile services, from the real compose file (needs the docker compose CLI, no daemon).
+if docker compose version >/dev/null 2>&1; then
+  for k in POSTGRES_PASSWORD VIRELO_DB_APP_PASSWORD SEAWEEDFS_SECRET_KEY GRAFANA_ADMIN_PASSWORD VIRELO_SESSION_SECRET; do env_set "$k" x; done
+  env_set VIRELO_PROFILES cpu
+  inactive=$(inactive_profile_services | tr '\n' ' ')
+  for svc in llm embed rerank comfyui speech dcgm-exporter; do t_contains " $svc " " $inactive" "cpu mode: $svc is inactive"; done
+  t_eq yes "$([[ " $inactive" != *" llm-cpu "* && " $inactive" != *" api "* ]] && echo yes)" "cpu mode: llm-cpu and api stay"
+  env_set VIRELO_PROFILES gpu
+  inactive=$(inactive_profile_services | tr '\n' ' ')
+  t_eq "embed-cpu llm-cpu rerank-cpu " "$inactive" "gpu mode: the cpu services are inactive"
+else
+  t_skip "docker compose not available: inactive-profile tests"
+fi
+t_done

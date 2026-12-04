@@ -6,10 +6,12 @@ build. Virelo uses the [CycloneDX](https://cyclonedx.org/) format.
 **Status:** the CI workflow (`.github/workflows/ci.yml`) has an `sbom` job
 that builds a CycloneDX SBOM of the source tree (Python and npm
 dependencies, via Syft) on every push to `main` and keeps it as a workflow
-artifact named `virelo-source-sbom.cdx.json`. That job has not run yet: it
-will on the first push. SBOMs of the built container images, and attaching
-SBOMs to GitHub releases, are not done yet; CI will add them once releases
-start. Until then, generate them yourself with the commands below.
+artifact named `virelo-source-sbom.cdx.json`. The release workflow
+(`.github/workflows/release.yml`) makes a CycloneDX SBOM of every published
+container image with Syft, attaches it to the GitHub release and attests it
+to the image with cosign ([docs/RELEASES.md](docs/RELEASES.md)). No release
+has been made yet, so for now generate SBOMs yourself with the commands
+below.
 
 ## Container images (recommended)
 

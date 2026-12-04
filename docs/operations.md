@@ -57,23 +57,23 @@ The exit code is 1 if any check failed.
 ## Updating: update.sh
 
 ```sh
-sudo ./update.sh                # backup, git pull, rebuild, migrate, restart, health check
-sudo ./update.sh --no-backup    # skip the backup
-sudo ./update.sh --no-pull      # rebuild and restart the code that is checked out
+sudo ./update.sh                       # backup, git pull, rebuild, new models, migrate, restart, health check
+sudo ./update.sh --no-backup           # skip the backup
+sudo ./update.sh --no-pull             # rebuild and restart the code that is checked out
+sudo ./update.sh --use-release 1.2.4   # move to a signed release (checks out tag v1.2.4, verifies its images)
 ```
 
-Steps: back up with `backup.sh`; `git pull --ff-only` as the install user
-(refuses if you have local changes to tracked files); re-run
-`install.sh --skip-stack` to apply host changes; pull third-party images and
-rebuild Virelo's images; `stack.sh up` (the `migrate` job applies database
-migrations before the API and worker start); run `doctor.sh`. If the health
-check fails, it prints the commit you came from, so you can roll back.
-Rolling back needs the old images rebuilt as well as the code checked out;
-the steps are in [UPGRADE_GUIDE.md](UPGRADE_GUIDE.md#rolling-back).
-
-Updates follow the branch you have checked out. There are no tagged
-releases yet. `update.sh` does not download new models; details and
-failure cases: [UPGRADE_GUIDE.md](UPGRADE_GUIDE.md).
+Steps: back up with `backup.sh` and note the snapshot id; `git pull --ff-only`
+as the install user (refuses if you have local changes to tracked files);
+re-run `install.sh --skip-stack` to apply host changes (it keeps CPU mode if
+you installed with `--cpu-only`, and recomputes the GPU settings); verify and
+pull release images, or rebuild Virelo's images; pull missing third-party
+images; download models the new version needs; `stack.sh up` (the `migrate`
+job applies database migrations before the API and worker start); run
+`doctor.sh`. If anything fails after the code changed, or the health check
+fails, it prints the exact rollback commands, with the previous commit and
+the snapshot id. Details and failure cases:
+[UPGRADE_GUIDE.md](UPGRADE_GUIDE.md).
 
 ## Backups
 
@@ -126,7 +126,7 @@ machine: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) and
 ```sh
 sudo ./restore.sh --list          # list snapshots
 sudo ./restore.sh latest          # restore the newest snapshot (asks you to type RESTORE)
-sudo ./restore.sh 1a2b3c4d --yes  # restore a specific snapshot without asking
+sudo ./restore.sh --yes 1a2b3c4d  # restore a specific snapshot without asking (flags in any order)
 ```
 
 This **replaces** the current databases, configuration, secrets, object
@@ -135,14 +135,16 @@ snapshot is lost. It stops the application services, restores the files,
 recreates and restores each database, then starts the stack. The restic
 password must be at `/srv/virelo/secrets/restic.password`; to restore on a
 new machine, install Virelo, put the repository and the password back in
-place, then run `restore.sh`.
+place, then run `restore.sh`. It re-keys the database roles to the restored
+passwords and keeps the new machine's hardware settings
+([DISASTER_RECOVERY.md](DISASTER_RECOVERY.md)).
 
 ## Uninstall
 
 ```sh
 sudo ./uninstall.sh                     # remove containers, virelo.service and the backup timer; keep all data
 sudo ./uninstall.sh --remove-images     # also remove Virelo's container images
-sudo ./uninstall.sh --purge-data        # also delete /srv/virelo, except backups/ and models/ (asks to type DELETE)
+sudo ./uninstall.sh --purge-data        # also delete /srv/virelo, except backups/, models/ and the backup password (asks to type DELETE)
 sudo ./uninstall.sh --purge-everything  # delete all of /srv/virelo, including backups and models
 ```
 
@@ -199,7 +201,7 @@ The most common cases are below; the full guide is
 | --- | --- |
 | `doctor.sh` says a service is unhealthy | `./infrastructure/install/stack.sh logs --tail 80 <service>` |
 | Chat answers never start | `stack.sh logs --tail 80 llm` (first vLLM start can take several minutes), then `stack.sh logs worker` |
-| Containers cannot see the GPU | `sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml`, then `sudo systemctl restart docker` |
+| Containers cannot see the GPU | `./doctor.sh` (checks `cdi` and `gpu-containers` print the fix for your toolkit); see [GPU_SETUP.md](GPU_SETUP.md#2-nvidia-container-toolkit-and-cdi) |
 | No emails arrive | Admin console → **Email**: provider settings, **Send test**, and the outbox status of each message |
 | The public URL does not load but `doctor.sh` is fine locally | The tunnel or reverse proxy, and DNS; see [cloudflare-tunnel.md](cloudflare-tunnel.md) |
 | An administrator lost their authenticator | Another administrator uses **Users → Reset two-factor authentication**. With no other administrator, see [administration.md](administration.md#locked-out-administrators). |

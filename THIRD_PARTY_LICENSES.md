@@ -24,13 +24,13 @@ Python and npm libraries are listed in
 | traefik | `traefik:v3.8.0` | traefik/traefik | MIT |
 | postgres | `pgvector/pgvector:0.8.7-pg19` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
 | valkey | `valkey/valkey:9.2-alpine` | valkey-io/valkey | BSD-3-Clause |
-| seaweedfs | `chrislusf/seaweedfs` (`SEAWEEDFS_VERSION`, default `latest`) | seaweedfs/seaweedfs | Apache-2.0 |
+| seaweedfs | `chrislusf/seaweedfs` (`SEAWEEDFS_VERSION`, default `4.56`) | seaweedfs/seaweedfs | Apache-2.0 |
 | temporal-schema, temporal-namespace | `temporalio/admin-tools:1.32.2` | temporalio/temporal, temporalio/cli | MIT |
 | temporal | `temporalio/server:1.32.2` | temporalio/temporal | MIT |
 | temporal-ui | `temporalio/ui:2.59.0` | temporalio/ui | MIT |
 | llm (GPU profile) | `vllm/vllm-openai` (`VLLM_VERSION`, default `v0.34.0`) | vllm-project/vllm | Apache-2.0 (see note on CUDA below) |
-| llm-cpu (CPU profile) | `ghcr.io/ggml-org/llama.cpp` (`LLAMACPP_VERSION`, default `server`) | ggml-org/llama.cpp | MIT |
-| embed, rerank (GPU profile); embed-cpu, rerank-cpu (CPU profile) | `ghcr.io/huggingface/text-embeddings-inference` (`TEI_GPU_VERSION`, default `89-1.10.0`; `TEI_CPU_VERSION`, default `cpu-1.10.0`) | huggingface/text-embeddings-inference | Apache-2.0 (GPU image: see note on CUDA below) |
+| llm-cpu (CPU profile) | `ghcr.io/ggml-org/llama.cpp` (`LLAMACPP_VERSION`, default `server-b12973`) | ggml-org/llama.cpp | MIT |
+| embed, rerank (GPU profile); embed-cpu, rerank-cpu (CPU profile) | `ghcr.io/huggingface/text-embeddings-inference` (`TEI_GPU_VERSION`, chosen by the installer for the GPU's architecture, default `89-1.10.0`; `TEI_CPU_VERSION`, default `cpu-1.10.0`) | huggingface/text-embeddings-inference | Apache-2.0 (GPU image: see note on CUDA below) |
 | searxng | `searxng/searxng` (`SEARXNG_VERSION`, default `2026.12.3-44427d4a8`) | searxng/searxng | **AGPL-3.0-or-later** |
 | comfyui (GPU profile) | `virelo/comfyui:0.47.2`, built from `services/comfyui` | Comfy-Org/ComfyUI v0.47.2 | **GPL-3.0** (see note below) |
 | speech (GPU profile) | `virelo/speech:0.1.0`, built from `services/speech` | hexgrad/kokoro, SYSTRAN/faster-whisper, OpenNMT/CTranslate2 | Apache-2.0 (kokoro), MIT (faster-whisper, CTranslate2, misaki); the image also contains espeak-ng (**GPL-3.0-or-later**) |
@@ -70,8 +70,7 @@ Notes:
   under an open-source licence. Virelo does not redistribute them. CPU mode
   (llama.cpp) needs no CUDA.
 - **PyTorch** inside the vLLM image is BSD-3-Clause.
-- **SeaweedFS** is pinned only by an environment variable (`SEAWEEDFS_VERSION`,
-  default `latest`). Its licence does not depend on the tag.
+- **SeaweedFS** is pinned to `4.56` (override with `SEAWEEDFS_VERSION`).
 
 ## Base images of Virelo's own images (Dockerfiles)
 
@@ -98,6 +97,7 @@ are not part of Virelo.
 | NVIDIA Container Toolkit | Apache-2.0 | GPU mode only |
 | gVisor (`runsc`) | Apache-2.0 | Always (used for code sandboxes, planned for M5) |
 | restic | BSD-2-Clause | Installed by `backup.sh` on first use |
+| cosign (sigstore/cosign, pinned release binary, checksum-verified) | Apache-2.0 | Only with `install.sh`/`update.sh --use-release`, to verify release image signatures |
 | `ubuntu:24.04` and `alpine:3` images | Ubuntu / Alpine package licences | Pulled only to test GPU access and gVisor during install and by `doctor.sh` |
 
 ## What to check before you redistribute

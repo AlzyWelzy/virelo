@@ -40,8 +40,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **API keys** (`Authorization: Bearer vk_...`) are stored as SHA-256
   hashes; revoked keys and keys of inactive users are refused. A request with a valid key counts as
   MFA-verified, because the key is the credential. API keys cannot open
-  `/admin` or `/ops`, which require a browser session. There is no endpoint
-  to issue keys yet.
+  `/admin` or `/ops`, which require a browser session. Users create, list
+  and revoke their own keys under **Settings → API keys**
+  (`GET/POST /api/auth/api-keys`, `DELETE /api/auth/api-keys/{id}`); a key's
+  secret is shown once, when it is created.
 - **Cross-site requests:** state-changing requests that use the session
   cookie must carry an `Origin` matching the public URL (or, without
   `Origin`, a same-origin `Sec-Fetch-Site`). Others get `403`.

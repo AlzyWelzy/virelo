@@ -42,37 +42,109 @@ nvidia_gpu_present()    { have lspci && [[ -n $(lspci -d 10de: 2>/dev/null) ]]; 
 nvidia_driver_loaded()  { have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; }
 gpu_count()             { nvidia_driver_loaded && nvidia-smi -L | wc -l || echo 0; }
 
+# CDI (Container Device Interface) specs for the GPUs. The toolkit's nvidia-cdi-refresh service writes the
+# first one, and regenerates it at boot and on driver changes. Without that service (older toolkits),
+# install.sh writes the second, which persists across reboots but must be regenerated after a driver update.
+# Docker reads both directories; doctor.sh checks both.
+CDI_RUN_SPEC=/var/run/cdi/nvidia.yaml
+CDI_ETC_SPEC=/etc/cdi/nvidia.yaml
+cdi_refresh_available() {
+  have systemctl && systemctl list-unit-files nvidia-cdi-refresh.service 2>/dev/null | grep -q '^nvidia-cdi-refresh'
+}
+cdi_fix_hint() {
+  if cdi_refresh_available; then echo "sudo systemctl restart nvidia-cdi-refresh.service (regenerates $CDI_RUN_SPEC), then sudo systemctl restart docker"
+  else echo "sudo nvidia-ctk cdi generate --output=$CDI_ETC_SPEC && sudo systemctl restart docker"; fi
+}
+
 apt_install() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" >/dev/null
 }
 
 random_secret() { head -c "${1:-32}" /dev/urandom | base64 | tr -d '\n/+=' | head -c "${2:-48}"; }
 
-env_get() { # env_get KEY -> value from the env file
-  [[ -f "$VIRELO_ENV_FILE" ]] || return 0
-  grep -E "^$1=" "$VIRELO_ENV_FILE" | tail -1 | cut -d= -f2- || true
+# Key=value files (virelo.env, llm.env). Values are taken literally up to the end of the line.
+kv_get() { # kv_get FILE KEY -> value
+  [[ -f "$1" ]] || return 0
+  grep -E "^$2=" "$1" | tail -1 | cut -d= -f2- || true
 }
 
-env_set() { # env_set KEY VALUE (creates or replaces)
-  local key=$1 value=$2
-  touch "$VIRELO_ENV_FILE"
-  if grep -qE "^$key=" "$VIRELO_ENV_FILE"; then
+kv_set() { # kv_set FILE KEY VALUE (creates or replaces)
+  local file=$1 key=$2 value=$3
+  touch "$file"
+  if grep -qE "^$key=" "$file"; then
     local tmp; tmp=$(mktemp)
-    awk -v k="$key" -v v="$value" 'BEGIN{FS=OFS="="} $1==k{print k"="v; next} {print}' "$VIRELO_ENV_FILE" >"$tmp"
-    cat "$tmp" >"$VIRELO_ENV_FILE"; rm -f "$tmp"
+    awk -v k="$key" -v v="$value" 'BEGIN{FS=OFS="="} $1==k{print k"="v; next} {print}' "$file" >"$tmp"
+    cat "$tmp" >"$file"; rm -f "$tmp"
   else
-    printf '%s=%s\n' "$key" "$value" >>"$VIRELO_ENV_FILE"
+    printf '%s=%s\n' "$key" "$value" >>"$file"
   fi
 }
+
+env_get() { kv_get "$VIRELO_ENV_FILE" "$1"; }        # env_get KEY -> value from the env file
+env_set() { kv_set "$VIRELO_ENV_FILE" "$1" "$2"; }   # env_set KEY VALUE (creates or replaces)
 
 env_default() { # env_default KEY VALUE: set only if missing
   [[ -n "$(env_get "$1")" ]] || env_set "$1" "$2"
 }
 
-compose() {
-  local profiles=()
-  local p
-  for p in $(env_get VIRELO_PROFILES | tr ',' ' '); do profiles+=(--profile "$p"); done
-  docker compose --project-directory "$VIRELO_ROOT" -f "$VIRELO_ROOT/compose.yaml" \
-    --env-file "$VIRELO_ENV_FILE" -p virelo "${profiles[@]}" "$@"
+# auto_set FILE KEY VALUE [LEGACY...]: a setting the installer derives from the hardware. It is recomputed
+# on every run, unless the operator changed it by hand: the value chosen last time is remembered in
+# virelo.env as <KEY>_AUTO, and a value that differs from it is kept (with a note). Before the first
+# recorded choice, an empty value or one of the LEGACY values (what older installers wrote) counts as
+# automatic.
+auto_set() {
+  local file=$1 key=$2 value=$3; shift 3
+  local cur last auto=0 v
+  cur=$(kv_get "$file" "$key"); last=$(env_get "${key}_AUTO")
+  if [[ -z $cur || $cur == "$value" ]]; then auto=1
+  elif [[ -n $last ]]; then [[ $cur == "$last" ]] && auto=1
+  else for v in "$@"; do [[ $cur == "$v" ]] && auto=1; done; fi
+  if (( auto )); then
+    [[ $cur == "$value" ]] || info "$key: ${cur:-unset} -> $value"
+    kv_set "$file" "$key" "$value"
+  else
+    info "$key=$cur kept (changed by hand; the installer would choose $value)"
+  fi
+  env_set "${key}_AUTO" "$value"
+}
+
+# ------------------------------------------------------------------ compose
+# Released images (install.sh/update.sh --use-release) come from compose.release.yaml on top of compose.yaml.
+release_mode() { [[ -n "$(env_get VIRELO_IMAGE_TAG)" ]]; }
+
+compose_profiles() { # compose_profiles "gpu,cpu" ARGS...: docker compose with exactly these profiles
+  local list=$1; shift
+  local args=(--project-directory "$VIRELO_ROOT" -f "$VIRELO_ROOT/compose.yaml") p
+  release_mode && args+=(-f "$VIRELO_ROOT/compose.release.yaml")
+  for p in ${list//,/ }; do args+=(--profile "$p"); done
+  docker compose "${args[@]}" --env-file "$VIRELO_ENV_FILE" -p virelo "$@"
+}
+
+compose() { compose_profiles "$(env_get VIRELO_PROFILES)" "$@"; }
+
+# Hardware profiles: exactly one is active (VIRELO_PROFILES). Switching between CPU and GPU mode must not
+# leave the other profile's containers running (they hold the `llm`/`embed` aliases and GPU memory).
+HW_PROFILES=(gpu cpu)
+
+inactive_profile_services() { # services of hardware profiles that are not active now
+  local active p inactive=()
+  active=$(compose config --services 2>/dev/null | sort -u)
+  for p in "${HW_PROFILES[@]}"; do
+    [[ ",$(env_get VIRELO_PROFILES)," == *",$p,"* ]] || inactive+=("$p")
+  done
+  (( ${#inactive[@]} )) || return 0
+  for p in "${inactive[@]}"; do compose_profiles "$p" config --services 2>/dev/null; done \
+    | sort -u | comm -23 - <(printf '%s\n' "$active")
+}
+
+remove_inactive_profile_containers() {
+  local svc stale=() existing
+  existing=$(docker ps -a --filter label=com.docker.compose.project=virelo \
+    --format '{{.Label "com.docker.compose.service"}}' 2>/dev/null | sort -u)
+  while IFS= read -r svc; do
+    [[ -n $svc ]] && grep -qxF "$svc" <<<"$existing" && stale+=("$svc")
+  done < <(inactive_profile_services)
+  (( ${#stale[@]} )) || return 0
+  info "Removing containers of the inactive profile: ${stale[*]}"
+  compose_profiles "gpu,cpu" rm --stop --force "${stale[@]}" >/dev/null
 }

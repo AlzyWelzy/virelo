@@ -125,3 +125,30 @@ async def create_job(
             j.status, j.error, j.finished_at = RunStatus.failed, f"Could not start: {e}", func.now()
         raise HTTPException(503, "The job system is unavailable right now; try again shortly.") from e
     return job
+
+
+async def queue_has_workers(queue: str) -> bool | None:
+    """Whether any worker polls a resource queue right now: True/False, or None if Temporal can't tell.
+
+    A job on a queue no worker serves (VIRELO_WORKER_QUEUES leaves it out, or that worker is down) waits
+    forever, so callers that must not leave a "queued" state behind check this first. Temporal remembers
+    pollers for a few minutes, so a worker restart does not make a queue look unserved.
+    """
+    from temporalio.api.enums.v1 import TaskQueueKind, TaskQueueType
+    from temporalio.api.taskqueue.v1 import TaskQueue
+    from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
+
+    from virelo.temporal_client import get_client
+
+    try:
+        client = await get_client()
+        resp = await client.workflow_service.describe_task_queue(
+            DescribeTaskQueueRequest(
+                namespace=client.namespace,
+                task_queue=TaskQueue(name=queue, kind=TaskQueueKind.TASK_QUEUE_KIND_NORMAL),
+                task_queue_type=TaskQueueType.TASK_QUEUE_TYPE_ACTIVITY,
+            )
+        )
+    except Exception:
+        return None
+    return len(resp.pollers) > 0

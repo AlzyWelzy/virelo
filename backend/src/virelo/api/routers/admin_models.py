@@ -7,7 +7,7 @@ import os
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from virelo.api.deps import Principal, client_ip, superadmin
 from virelo.config import get_settings
@@ -15,7 +15,7 @@ from virelo.db import db_session
 from virelo.db.models import AIModel, Job, WorkspaceMember
 from virelo.inference.registry import model_out, sync_catalog
 from virelo.jobs.base import QUEUES
-from virelo.jobs.service import ACTIVE, create_job, job_out
+from virelo.jobs.service import ACTIVE, create_job, job_out, queue_has_workers
 from virelo.services.audit import audit
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(superadmin)])
@@ -32,8 +32,18 @@ async def list_models(sync: bool = False) -> list[dict]:
         return [model_out(m) for m in rows]
 
 
+INSTALL_QUEUE = "downloads"  # the queue of the models.install job kind
+
+
 @router.post("/models/{model_id}/install", status_code=202)
 async def install_model(model_id: str, request: Request, p: Principal = Depends(superadmin)) -> dict:
+    # A job on a queue no worker serves would sit in "queued" forever, and the model with it.
+    if await queue_has_workers(INSTALL_QUEUE) is False:
+        raise HTTPException(
+            503,
+            "No worker is serving the model download queue, so the install would never start. "
+            "Check that the worker is running and that VIRELO_WORKER_QUEUES (if set) includes 'downloads'.",
+        )
     async with db_session(is_admin=True) as s:
         m = await s.get(AIModel, model_id)
         if not m:
@@ -48,7 +58,8 @@ async def install_model(model_id: str, request: Request, p: Principal = Depends(
         )
         if ws_id is None:
             raise HTTPException(409, "Create a workspace first; install jobs are recorded in it.")
-        m.status, m.error = "queued", ""
+        previous = (m.status, m.error)
+        m.status, m.error, m.updated_at = "queued", "", func.now()
         await audit(
             s,
             "admin.model_install",
@@ -57,7 +68,18 @@ async def install_model(model_id: str, request: Request, p: Principal = Depends(
             target_id=model_id,
             ip=client_ip(request),
         )
-    job = await create_job(p.user, ws_id, "models.install", {"model_id": model_id}, priority=2)
+    try:
+        job = await create_job(p.user, ws_id, "models.install", {"model_id": model_id}, priority=2)
+    except BaseException:
+        # No job was started (quota, validation, Temporal down): put the model back as it was, or it would
+        # stay "queued" with nothing to move it on.
+        async with db_session(is_admin=True) as s:
+            await s.execute(
+                update(AIModel)
+                .where(AIModel.id == model_id, AIModel.status == "queued")
+                .values(status=previous[0], error=previous[1])
+            )
+        raise
     return job_out(job)
 
 

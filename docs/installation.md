@@ -36,7 +36,12 @@ sudo ./install.sh --public-url https://virelo.example.com --admin-email you@exam
 | `--hf-token-file FILE` | Copy a Hugging Face access token from `FILE` into `/srv/virelo/secrets/hf_token`. Afterwards you can delete `FILE`. Only needed for gated models. |
 | `--install-nvidia-driver` | If an NVIDIA GPU is present and no driver is installed, install one (Ubuntu only), then stop and ask for a reboot (exit code 3). Run the same command again after rebooting. An existing driver is never replaced; if a driver package is installed but not loaded, the installer stops and asks you to fix it. |
 | `--driver-package NAME` | Driver package for `--install-nvidia-driver`. Default: the newest `nvidia-driver-*-server-open` that the OS offers. |
-| `--cpu-only` | Do not use GPUs even if present. Runs llama.cpp instead of vLLM and skips the NVIDIA steps. |
+| `--cpu-only` | Do not use GPUs even if present. Runs llama.cpp instead of vLLM and skips the NVIDIA steps. Remembered (`VIRELO_CPU_ONLY=1` in `virelo.env`), so later runs and `update.sh` stay in CPU mode. |
+| `--gpu` | Use the GPUs again after an install with `--cpu-only` ([CPU_SETUP.md](CPU_SETUP.md#switching-between-cpu-and-gpu-mode)). |
+| `--use-release VERSION` | Run the signed release images of `VERSION` (for example `1.2.3`) from `ghcr.io` instead of building Virelo's images on this machine. Their cosign signatures are checked first; see [RELEASES.md](RELEASES.md). Remembered. Check out the matching tag (`git checkout v1.2.3`) or unpack that release's source first. |
+| `--build-from-source` | Build the images from the checkout again (undoes `--use-release`). |
+| `--media-models` | Download the image, video and speech models (about 87 GB) even when free disk is below the automatic threshold. Remembered. |
+| `--no-media-models` | Never download them automatically. Remembered. |
 | `--host-only` | Prepare the host only (Docker, GPU runtime, gVisor, data directories, configuration); do not download models or start Virelo. |
 | `--skip-stack` | Prepare the host and configuration but do not start containers. `update.sh` uses this to re-apply host configuration. |
 | `-y`, `--yes` | Accepted for scripted installs. The installer asks no questions, so it changes nothing. |
@@ -62,18 +67,51 @@ sudo ./install.sh --public-url https://virelo.example.com --admin-email you@exam
    database passwords, session secret, object storage keys, Grafana admin
    password and a 256-bit master encryption key. Writes the model
    configuration `llm.env`.
-7. **Default model:** downloads it into `/srv/virelo/models` unless it is
-   already there: `openai/gpt-oss-20b` (about 14 GB) in GPU mode, or the
-   file `Qwen3.5-4B-Q4_K_M.gguf` from `ggml-org/Qwen3.5-4B-GGUF` in CPU mode
-   (see [models.md](models.md#cpu-mode-llamacpp)).
-8. **Starts the stack:** builds the Virelo images, starts every service and
-   waits up to 15 minutes for all of them to become healthy (the first vLLM
-   start is the slow part). Installs and enables `virelo.service`.
-9. **Backups:** enables the daily `virelo-backup.timer` (see
+   In GPU mode it also derives settings from the hardware on every run: the
+   media GPU, the embeddings image for its architecture, and the language
+   model's share of GPU memory ([GPU_SETUP.md](GPU_SETUP.md#3-which-gpu-runs-what)).
+7. **Images:** builds Virelo's images (or, with `--use-release`, verifies
+   and pulls the signed release images) and pulls the pinned third-party
+   images that are missing. A `docker pull` that fails or runs longer than
+   `VIRELO_PULL_TIMEOUT` seconds (default 1800) is retried as a resumable
+   HTTP/1.1 download of each layer, which `docker load` then imports.
+8. **Models:** downloads into `/srv/virelo/models` what is not already
+   there: the language model, `openai/gpt-oss-20b` (about 14 GB) in GPU mode
+   or the file `Qwen3.5-4B-Q4_K_M.gguf` from `ggml-org/Qwen3.5-4B-GGUF` in
+   CPU mode (see [models.md](models.md#cpu-mode-llamacpp)); the embedding
+   and reranking models; and on GPU hosts the [media models](#media-models).
+9. **Starts the stack:** removes containers of the other hardware profile
+   (after a CPU/GPU switch), starts every service and waits up to 15 minutes
+   for all of them to become healthy (the first vLLM start is the slow
+   part). Installs and enables `virelo.service`.
+10. **Backups:** enables the daily `virelo-backup.timer` (see
    [operations.md](operations.md#backups)).
-10. **Initial administrator:** runs `virelo-cli admin ensure` for
+11. **Initial administrator:** runs `virelo-cli admin ensure` for
     `--admin-email`. With no email provider configured yet (the normal
     case on a fresh install), it prints the password setup link.
+
+## Media models
+
+On GPU hosts the installer can download the models for image and video
+generation (ComfyUI, about 85 GB) and speech (Kokoro and Whisper, about
+2 GB), with the services' own scripts,
+`services/comfyui/scripts/pull-models.sh` and
+`services/speech/scripts/pull-models.sh`, which pin every model to a tested
+revision. The choice is `VIRELO_MEDIA_MODELS` in `virelo.env`:
+
+| Value | Set by | Downloads |
+| --- | --- | --- |
+| `auto` (default) | | Only if the free space under `/srv/virelo/models` covers what is still missing plus 30 GB |
+| `1` | `--media-models` | If the free space covers what is still missing plus 5 GB |
+| `0` | `--no-media-models` | Never |
+
+CPU installs never download them (the media services need a GPU). When disk
+is short, the installer says so and continues: the media features stay
+unavailable, nothing else is affected. A failed download is resumed on the
+next run. A stamp file (`/srv/virelo/models/.virelo-media-models`) records
+which version of the scripts completed, so `update.sh` downloads again only
+when a new version pins new models. Individual models can also be installed
+from **Admin → Models**.
 
 ## After installing
 

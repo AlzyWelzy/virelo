@@ -22,7 +22,7 @@ sudo ./backup.sh --remove-timer   # stop the daily backup
 sudo ./restore.sh --list          # list snapshots
 sudo ./restore.sh latest          # restore the newest snapshot (asks you to type RESTORE)
 sudo ./restore.sh 1a2b3c4d        # restore a specific snapshot
-sudo ./restore.sh 1a2b3c4d --yes  # ... without asking (--yes or -y must come after the snapshot)
+sudo ./restore.sh --yes 1a2b3c4d  # ... without asking (--yes / -y may come before or after the snapshot)
 ```
 
 `backup.sh` takes one option at a time. All of these need root.
@@ -178,11 +178,21 @@ Use this after a mistake or a bad update.
    3. replaces `config/`, `secrets/` (keeping the current
       `restic.password`), `objects/` and Grafana's data with the snapshot's
       copies (`rsync --delete`: files that are not in the snapshot are
-      removed);
+      removed), then puts back this machine's hardware and image settings
+      in `virelo.env` (CPU/GPU mode, GPU assignment, embeddings image,
+      ComfyUI reserve, HTTP port, data directory, `VIRELO_IMAGE_TAG`), so a
+      snapshot from another machine does not change them;
    4. starts `postgres` and, for each database, drops it, creates it empty
       and restores the dump;
-   5. starts the whole stack with `stack.sh up`; the `migrate` job
-      re-applies extensions, grants and the application role's password.
+   5. sets the passwords of the `virelo` and `virelo_app` database roles to
+      the ones in the restored `virelo.env` (role passwords live in the
+      Postgres cluster, not in the dumps; on a new machine they would
+      otherwise differ);
+   6. starts the whole stack with `stack.sh up`; the `migrate` job
+      re-applies extensions and grants.
+
+   On a new machine, run `sudo ./install.sh` first, then restore
+   ([DISASTER_RECOVERY.md](DISASTER_RECOVERY.md)).
 
 4. Check:
 
@@ -204,7 +214,9 @@ machine before you need it.
 
 ## Before you uninstall
 
-`sudo ./uninstall.sh --purge-data` keeps `/srv/virelo/backups/` and
-`/srv/virelo/models/`, but it **deletes `/srv/virelo/secrets/`, including
-`restic.password`**. Copy the password off the machine first, or the kept
-backups cannot be read. `--purge-everything` deletes the backups too.
+`sudo ./uninstall.sh --purge-data` keeps `/srv/virelo/backups/`,
+`/srv/virelo/models/` and the backup password
+`/srv/virelo/secrets/restic.password` (without it the kept backups could not
+be read), and deletes everything else, including the other secrets. Copy the
+password off the machine anyway. `--purge-everything` deletes the backups and
+the password too.

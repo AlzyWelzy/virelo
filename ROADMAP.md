@@ -37,7 +37,7 @@ reduced features.
 - Model registry with benchmarks (building on `virelo-cli models bench`).
 - Embeddings with BGE-M3 and reranking with bge-reranker-v2-m3.
 - Retrieval-augmented generation over uploaded files, using pgvector.
-- Resumable uploads with the tus protocol, stored in SeaweedFS.
+- Resumable uploads through Virelo's own chunked upload API (`POST /api/workspaces/{ws}/uploads`, then 32 MB parts that can be retried and resumed), stored in SeaweedFS.
 
 ## M3: Images and voice (planned)
 

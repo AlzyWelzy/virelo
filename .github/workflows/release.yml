@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Release: on a version tag (v1.2.3), build Virelo's container images, push them to GitHub's container
+# registry, sign them with cosign (keyless, GitHub OIDC), generate and attest CycloneDX SBOMs (syft), and
+# publish a GitHub release with the source tarball, SHA256SUMS and its signature. See docs/RELEASES.md.
+#
+# Images: ghcr.io/<owner>/virelo-<name>:<version>, <name> in backend web admin browser comfyui speech.
+# Every action is pinned to a full commit SHA (the tag it was taken from is in the comment).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  COSIGN_VERSION: v3.1.6
+  SYFT_VERSION: v1.57.2
+
+jobs:
+  meta:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      registry: ${{ steps.v.outputs.registry }}
+    steps:
+      - id: v
+        name: Version and registry from the tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Image ${{ matrix.name }}
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+      id-token: write   # keyless signing: GitHub OIDC token for Sigstore's Fulcio
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # portable images: amd64, plus arm64 when the repository variable VIRELO_RELEASE_ARM64 is "true"
+          - { name: backend, context: backend, portable: true }
+          - { name: web, context: apps/web, portable: true }
+          - { name: admin, context: apps/admin, portable: true }
+          - { name: browser, context: services/browser, portable: true }
+          # CUDA images: amd64 only
+          - { name: comfyui, context: services/comfyui, portable: false }
+          - { name: speech, context: services/speech, portable: false }
+    env:
+      IMAGE: ${{ needs.meta.outputs.registry }}/virelo-${{ matrix.name }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Platforms
+        id: platforms
+        run: |
+          p=linux/amd64
+          if [ "${{ matrix.portable }}" = "true" ] && [ "${{ vars.VIRELO_RELEASE_ARM64 }}" = "true" ]; then p=linux/amd64,linux/arm64; fi
+          echo "platforms=$p" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: ${{ steps.platforms.outputs.platforms }}
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          # SBOMs come from syft below (CycloneDX, attested with cosign); no BuildKit attestations.
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.title=virelo-${{ matrix.name }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: { cosign-release: "${{ env.COSIGN_VERSION }}" }
+      - name: Sign (keyless)
+        env: { DIGEST: "${{ steps.build.outputs.digest }}" }
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        with: { syft-version: "${{ env.SYFT_VERSION }}" }
+      - name: SBOM (CycloneDX) and attestation
+        env: { DIGEST: "${{ steps.build.outputs.digest }}", SYFT: "${{ steps.syft.outputs.cmd }}" }
+        run: |
+          mkdir -p sbom
+          out="sbom/virelo-${{ matrix.name }}-$VERSION.cdx.json"
+          "$SYFT" scan "registry:$IMAGE@$DIGEST" -o "cyclonedx-json=$out"
+          cosign attest --yes --type cyclonedx --predicate "$out" "$IMAGE@$DIGEST"
+      - name: Verify like the installer does
+        env: { DIGEST: "${{ steps.build.outputs.digest }}" }
+        run: |
+          # The same identity install.sh/update.sh --use-release require (infrastructure/install/images.sh).
+          id="${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v$VERSION"
+          cosign verify --certificate-identity "$id" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST" >/dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity "$id" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST" >/dev/null
+          echo "$IMAGE:$VERSION@$DIGEST" > "sbom/virelo-${{ matrix.name }}.digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [meta, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release
+      id-token: write   # sign SHA256SUMS
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "sbom-*", path: dist, merge-multiple: true }
+      - name: Source tarball
+        run: |
+          git archive --format=tar.gz --prefix="virelo-$VERSION/" -o "dist/virelo-$VERSION.tar.gz" "$GITHUB_REF_NAME"
+      - name: Release notes from CHANGELOG.md
+        run: |
+          # The "## [1.2.3]" section, up to the next "## [".
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"; exit 1
+          fi
+          {
+            echo
+            echo "### Images"
+            echo
+            echo "Signed with cosign (keyless) by this repository's release workflow; CycloneDX SBOMs attached and attested."
+            echo
+            echo '```'
+            cat dist/*.digest
+            echo '```'
+            echo
+            echo "Install or update with \`sudo ./install.sh --use-release $VERSION\` / \`sudo ./update.sh --use-release $VERSION\` (verifies the signatures first). See docs/RELEASES.md."
+          } >> notes.md
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: { cosign-release: "${{ env.COSIGN_VERSION }}" }
+      - name: Checksums and signature
+        working-directory: dist
+        run: |
+          sha256sum -- "virelo-$VERSION.tar.gz" ./*.cdx.json | sed "s# \./# #" > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          name: Virelo ${{ env.VERSION }}
+          body_path: notes.md
+          prerelease: ${{ contains(env.VERSION, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/virelo-${{ env.VERSION }}.tar.gz
+            dist/*.cdx.json
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json

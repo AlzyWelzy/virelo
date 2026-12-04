@@ -86,15 +86,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: shellcheck
+      - name: shellcheck (every tracked shell script)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning -x
+      - name: Script tests (installer helpers, restore/uninstall flags)
         run: |
-          shellcheck -S warning -x install.sh doctor.sh backup.sh restore.sh update.sh uninstall.sh \
-            infrastructure/install/*.sh infrastructure/tests/*.sh infrastructure/inference/*.sh \
-            infrastructure/temporal/*.sh infrastructure/postgres/init/*.sh
-      - name: compose file is valid
+          infrastructure/tests/scripts/run.sh
+          # restore.sh and uninstall.sh refuse to run without root; their tests use a scratch directory.
+          sudo -E env "PATH=$PATH" bash infrastructure/tests/scripts/test_admin_scripts.sh
+      - name: compose file is valid (GPU profile, CPU profile, release images)
         run: |
-          printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\nVIRELO_SESSION_SECRET=x\n' > /tmp/ci.env
-          VIRELO_ENV_FILE=/tmp/ci.env docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu config -q
+          printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\nVIRELO_SESSION_SECRET=x\nVIRELO_PUBLIC_URL=http://localhost:8080\n' > /tmp/ci.env
+          for profile in gpu cpu; do
+            echo "profile: $profile"
+            docker compose --env-file /tmp/ci.env -f compose.yaml --profile "$profile" config -q
+          done
+          VIRELO_IMAGE_TAG=0.0.0 docker compose --env-file /tmp/ci.env -f compose.yaml -f compose.release.yaml --profile gpu config -q
+          # Every third-party image is pinned to a version (no latest / floating tags).
+          floating=$(docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu config --images \
+            | grep -vE '^virelo/' | grep -E ':(latest|server|main|stable)$|^[^:]+$' || true)
+          if [ -n "$floating" ]; then echo "Unpinned images:"; echo "$floating"; exit 1; fi
 
   licensing:
     name: Licence headers and forbidden content

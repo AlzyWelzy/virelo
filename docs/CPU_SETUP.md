@@ -81,56 +81,45 @@ extra arguments to `llama-server`. Check the model's licence first
 
 ## Updating a `--cpu-only` install on GPU hardware
 
-The installer does not remember `--cpu-only`. On a machine **with** an
-NVIDIA GPU, running `install.sh` without `--cpu-only`, or running
-`update.sh` (which calls `install.sh --skip-stack` without it), switches the
-installation to GPU mode: it sets `VIRELO_PROFILES=gpu`, and then stops if no
-NVIDIA driver is installed, or starts vLLM, which fails because `llm.env` has
-no `VIRELO_LLM_PATH`.
-
-On such a machine, update by hand instead of with `update.sh`:
+The installer remembers `--cpu-only`: it writes `VIRELO_CPU_ONLY=1` into
+`/srv/virelo/config/virelo.env`, and later runs of `install.sh` (with or
+without the flag) and `update.sh` (which runs `install.sh --skip-stack`) keep
+CPU mode even though the machine has a GPU. Update as usual:
 
 ```sh
-sudo ./backup.sh
-git pull --ff-only                                      # as the install user
-./infrastructure/install/stack.sh pull --ignore-buildable
-sudo ./install.sh --cpu-only --public-url https://virelo.example.org   # your original flags
-./doctor.sh
+sudo ./update.sh
 ```
 
-Re-running `install.sh` rebuilds the images, starts the stack (running
-migrations) and downloads any missing default models. If you already ran
-`update.sh` by mistake, run the `install.sh --cpu-only` line, then remove
-the GPU-profile containers as below.
-
-Machines without an NVIDIA GPU are detected as CPU-only every time, so
-`update.sh` works normally there.
+Machines without an NVIDIA GPU are detected as CPU-only every time.
 
 ## Switching between CPU and GPU mode
 
-The installer never overwrites `llm.env`, and containers of the profile you
-leave keep running. Both need handling by hand.
-
-**CPU to GPU** (after adding a GPU):
+**CPU to GPU** (after adding a GPU, or to leave `--cpu-only`):
 
 ```sh
-sudo mv /srv/virelo/config/llm.env /srv/virelo/config/llm.env.cpu
-sudo ./install.sh --public-url https://virelo.example.org   # add --install-nvidia-driver if there is no driver yet
-docker rm -f virelo-llm-cpu-1 virelo-embed-cpu-1 virelo-rerank-cpu-1
+sudo ./install.sh --gpu --public-url https://virelo.example.org   # add --install-nvidia-driver if there is no driver yet
 ./doctor.sh
 ```
 
-The installer writes a GPU `llm.env`, downloads `gpt-oss-20b` (about 14 GB)
-and starts the GPU profile. The old CPU containers must be removed because
-they also answer on the internal names `llm`, `embed` and `rerank`.
+`--gpu` clears `VIRELO_CPU_ONLY`. (On a machine that only ever ran in CPU
+mode because it had no GPU, plain `sudo ./install.sh` is enough.)
 
 **GPU to CPU**:
 
 ```sh
-sudo mv /srv/virelo/config/llm.env /srv/virelo/config/llm.env.gpu
 sudo ./install.sh --cpu-only --public-url https://virelo.example.org
-docker rm -f virelo-llm-1 virelo-embed-1 virelo-rerank-1 virelo-dcgm-exporter-1
 ./doctor.sh
 ```
+
+In both directions the installer:
+
+- keeps the other mode's `llm.env` as `llm.env.cpu.bak` or `llm.env.gpu.bak`
+  and writes a default `llm.env` for the new mode;
+- downloads the new mode's language model if it is missing (`gpt-oss-20b`,
+  about 14 GB, or the Qwen3.5-4B GGUF);
+- removes the containers of the profile you left. `stack.sh up` does this on
+  every start, so they never keep answering on the internal names `llm`,
+  `embed` and `rerank` or holding GPU memory. `doctor.sh` warns
+  (check `profile`) if any are still running.
 
 Neither switch is verified.

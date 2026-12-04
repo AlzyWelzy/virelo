@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from sqlalchemy import select
 
 from virelo.config import get_settings
 from virelo.db import db_session
-from virelo.db.models import AIModel
+from virelo.db.models import AIModel, Job, RunStatus
 from virelo.inference.catalog import CATALOG
 from virelo.jobs.base import JobContext, JobFailed, job_kind
 
@@ -78,12 +79,46 @@ async def sync_catalog() -> None:
                 for k, v in e.items():
                     if k not in ("id", "default_for_task"):
                         setattr(m, k, v)
+        # Install jobs still queued or running, by model: a model "queued" or "downloading" without one
+        # is left over from an install that never started or whose worker died, and would stay stuck.
+        active = {
+            str((inp or {}).get("model_id"))
+            for inp in (
+                await s.scalars(
+                    select(Job.input).where(
+                        Job.kind == "models.install", Job.status.in_((RunStatus.queued, RunStatus.running))
+                    )
+                )
+            ).all()
+        }
+        now = datetime.now(UTC)
         for m in existing.values():
             on_disk = installed_info(m.repo) is not None
-            if on_disk and m.status in ("available", "failed"):
+            age = (now - m.updated_at).total_seconds() if m.updated_at else None
+            stale = stale_install_status(m.status, on_disk, m.id in active, age)
+            if stale:
+                m.status, m.error = stale
+            elif on_disk and m.status in ("available", "failed"):
                 m.status, m.error = "installed", ""
             elif not on_disk and m.status == "installed":
                 m.status = "available"
+
+
+# An install request marks the model "queued" a moment before its job row exists; give it this long.
+STALE_GRACE_S = 120
+
+
+def stale_install_status(
+    status: str, on_disk: bool, has_active_job: bool, age_s: float | None
+) -> tuple[str, str] | None:
+    """The (status, error) a model in an install state should get when no install job backs it, or None."""
+    if status not in ("queued", "downloading") or has_active_job:
+        return None
+    if age_s is not None and age_s < STALE_GRACE_S:
+        return None
+    if on_disk:
+        return "installed", ""
+    return "failed", "The install did not finish (no install job is queued or running). Start it again."
 
 
 class InstallIn(BaseModel):
@@ -134,6 +169,17 @@ def _bytes_under(p: Path) -> int:
     return total
 
 
+async def _install_unsuccessful(inp: InstallIn, status: str, error: str) -> None:
+    """However an install job ends without success (cancelled, timed out, worker lost), the model must not
+    stay "queued" or "downloading"."""
+    async with db_session(is_admin=True) as s:
+        m = await s.get(AIModel, inp.model_id)
+        if m and m.status in ("queued", "downloading"):
+            on_disk = installed_info(m.repo) is not None
+            m.status = "installed" if on_disk else "failed"
+            m.error = "" if on_disk else (error or f"Install {status}")[:2000]
+
+
 @job_kind(
     "models.install",
     queue="downloads",
@@ -141,6 +187,7 @@ def _bytes_under(p: Path) -> int:
     timeout_s=6 * 3600,
     max_attempts=3,
     about="Download a model from the catalog into the local models directory",
+    on_unsuccessful=_install_unsuccessful,
 )
 async def install(ctx: JobContext, inp: InstallIn) -> dict:
     from virelo.inference.downloader import _token_from_env, download

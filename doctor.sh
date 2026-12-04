@@ -38,9 +38,15 @@ if [[ $mode_profiles == *gpu* ]]; then
     while IFS=, read -r idx name used total temp; do
       pass_ "gpu$idx" "$name, ${used// /}/${total// /} MiB used, ${temp// /}°C"
     done < <(nvidia-smi --query-gpu=index,name,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits)
+    # CDI specs: nvidia-cdi-refresh writes $CDI_RUN_SPEC; without that service install.sh writes $CDI_ETC_SPEC.
+    specs=(); for f in "$CDI_RUN_SPEC" "$CDI_ETC_SPEC"; do [[ -f $f ]] && specs+=("$f"); done
+    if (( ${#specs[@]} == 0 )); then fail_ cdi "no CDI spec in $CDI_RUN_SPEC or $CDI_ETC_SPEC: $(cdi_fix_hint)"
+    elif (( ${#specs[@]} == 2 )) && cdi_refresh_available; then
+      warn_ cdi "both $CDI_RUN_SPEC and $CDI_ETC_SPEC exist; $CDI_ETC_SPEC is not refreshed after driver updates (remove it if GPUs go missing)"
+    else pass_ cdi "${specs[*]}"; fi
     if docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L >/dev/null 2>&1; then
       pass_ gpu-containers "containers can use the GPUs (CDI)"
-    else fail_ gpu-containers "containers cannot see GPUs: sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml"; fi
+    else fail_ gpu-containers "containers cannot see GPUs: $(cdi_fix_hint)"; fi
   else fail_ driver "GPU mode configured but nvidia-smi fails: reboot after a driver install, or re-run sudo ./install.sh"; fi
 else pass_ mode "CPU mode (reduced features)"; fi
 
@@ -57,6 +63,12 @@ if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then
     elif [[ $health == starting ]]; then warn_ "$svc" "starting"
     else pass_ "$svc" "running${health:+ ($health)}"; fi
   done
+fi
+if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then
+  leftovers=$(inactive_profile_services | while read -r svc; do
+    docker ps -q --filter label=com.docker.compose.project=virelo --filter "label=com.docker.compose.service=$svc" | grep -q . && echo "$svc"
+  done | tr '\n' ' ')
+  [[ -z ${leftovers// } ]] || warn_ profile "containers of the inactive profile still running: ${leftovers% }(sudo ./infrastructure/install/stack.sh up removes them)"
 fi
 if have systemctl && [[ -f /etc/systemd/system/virelo.service ]]; then
   [[ $(systemctl is-enabled virelo 2>/dev/null) == enabled ]] && pass_ boot "virelo.service enabled" \

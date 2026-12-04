@@ -123,5 +123,8 @@ restic backup -q --tag virelo --exclude "$PASSFILE" "${paths[@]}"
 restic forget -q --tag virelo --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
 restic check -q >/dev/null || warn "restic check reported problems: restic -r $REPO check"
 touch "$VIRELO_DATA_DIR/backups/last-success"
+# The id of this snapshot, for update.sh's rollback instructions.
+restic snapshots -q --tag virelo --json | jq -r 'sort_by(.time) | last | .short_id // empty' \
+  >"$VIRELO_DATA_DIR/backups/last-snapshot" || true
 ok "Backup complete: $(restic snapshots --tag virelo --latest 1 --compact | sed -n 3p | awk '{print $1, $2, $3}')"
 info "Repository: $REPO ($(du -sh "$REPO" | cut -f1)). Copy it and $PASSFILE off this machine for disaster recovery."

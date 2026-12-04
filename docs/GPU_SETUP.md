@@ -57,11 +57,19 @@ Notes:
 repository and hands GPUs to containers through **CDI** (Container Device
 Interface), NVIDIA's current method:
 
-- It enables the toolkit's `nvidia-cdi-refresh` service, which writes the CDI
-  specification `/var/run/cdi/nvidia.yaml` at boot and when the driver
-  changes.
-- If Docker still does not list `nvidia.com/gpu=all`, it writes
-  `/etc/cdi/nvidia.yaml` with `nvidia-ctk cdi generate` and restarts Docker.
+- When the toolkit has the `nvidia-cdi-refresh` service (current toolkits),
+  it enables it. The service writes the CDI specification
+  `/var/run/cdi/nvidia.yaml` at boot and when the driver changes. If Docker
+  still does not list `nvidia.com/gpu=all`, the installer generates that same
+  file with `nvidia-ctk cdi generate` and restarts Docker.
+- Older toolkits have no refresh service. Then the installer writes
+  `/etc/cdi/nvidia.yaml` instead, because `/var/run` is emptied at every boot.
+  Regenerate it after a driver update:
+  `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml && sudo systemctl restart docker`.
+- `doctor.sh` checks both paths (check `cdi`). It warns when both files exist
+  on a machine with the refresh service, because the `/etc/cdi` copy goes
+  stale after a driver update. Its fix hint names the path that applies to
+  your toolkit.
 - It tests GPU access with
   `docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L`.
   `doctor.sh` runs the same test (check `gpu-containers`).
@@ -83,13 +91,24 @@ Problems: [TROUBLESHOOTING.md](TROUBLESHOOTING.md#gpus-and-cdi).
 | --- | --- | --- |
 | `llm` (vLLM, the chat model) | one GPU, default `0` | `VIRELO_LLM_GPU` |
 | `embed` (BGE-M3), `rerank` (bge-reranker-v2-m3) | one GPU, default `1` in `compose.yaml` | `VIRELO_MEDIA_GPU` |
+| `comfyui` (images, video), `speech` (Kokoro, Whisper) | the media GPU | `VIRELO_MEDIA_GPU` |
 | `dcgm-exporter` (GPU metrics) | all | |
-| Planned image, video and speech services | the media GPU | not built yet |
 
-The installer writes `VIRELO_MEDIA_GPU` into
-`/srv/virelo/config/virelo.env` on first install: `1` if it finds more than
-one GPU, `0` if it finds one. It does not set `VIRELO_LLM_GPU`; the default
-`0` applies. It also records `VIRELO_GPU_COUNT` and `VIRELO_PROFILES=gpu`.
+`install.sh` (and `update.sh`, which runs it) sets these on **every run**,
+because GPUs can be added or removed:
+
+| Setting | File | Value |
+| --- | --- | --- |
+| `VIRELO_MEDIA_GPU` | `virelo.env` | `1` with two or more GPUs, `0` with one. An index the machine does not have is always corrected to `0`. |
+| `TEI_GPU_VERSION` | `virelo.env` | The embeddings image for the media GPU's architecture ([below](#embedding-and-reranking-images)) |
+| `VIRELO_LLM_GPU_MEMORY` | `llm.env` | The language model's share of GPU 0 ([below](#one-gpu)) |
+| `COMFYUI_RESERVE_VRAM` | `virelo.env` | GB ComfyUI leaves free on its GPU: `8` on a separate media GPU, `1` on a shared one |
+
+A value you change by hand is kept: the installer remembers the value it
+chose last time (as `<NAME>_AUTO` in `virelo.env`), and if the current value
+differs, it leaves it alone and prints what it would have chosen. It does not
+set `VIRELO_LLM_GPU`; the default `0` applies. It also records
+`VIRELO_GPU_COUNT` and `VIRELO_PROFILES=gpu`.
 
 To move a service to another GPU, edit `virelo.env` and restart:
 
@@ -105,27 +124,36 @@ service with an unresolvable CDI device error.
 
 GPU 0 runs vLLM with `VIRELO_LLM_GPU_MEMORY=0.90`: vLLM reserves 90 % of that
 GPU's memory up front, for the weights and the KV cache. GPU 1 runs the
-embedding and reranking models and keeps the rest free for the media models
-planned for later milestones. GPUs beyond the second are not used.
+embedding and reranking models, speech and ComfyUI. GPUs beyond the second
+are not used.
 
 ### One GPU
 
-**Not verified.** With one GPU the installer writes
-`VIRELO_LLM_GPU_MEMORY=0.78` into `llm.env` (instead of 0.90) and sets
-`VIRELO_MEDIA_GPU=0`, so `embed` and `rerank` share GPU 0 with the language
-model in the remaining memory.
+**Not verified.** With one GPU, everything shares GPU 0 (`VIRELO_MEDIA_GPU=0`).
+The installer sizes the language model's share from a budget for the other
+services: embeddings and reranking 3.5 GB, speech 3 GB (loaded at start), and
+1.5 GB so ComfyUI can run models that it mostly offloads to system memory.
+The share is capped at 0.90.
 
-On a 24 GB GPU, 0.78 is about 18.7 GB for vLLM. The catalog estimates
-`gpt-oss-20b` at 19.5 GB with its default 64k context, so vLLM has less room
-for KV cache than on the reference server. If `llm` fails to start with a
-memory or KV-cache error, lower `VIRELO_LLM_MAX_LEN` in `llm.env` (for
-example to `32768`) rather than raising `VIRELO_LLM_GPU_MEMORY`, which would
-starve `embed` and `rerank`. The planned image and video models will not fit
-next to the language model on one 24 GB GPU.
+`llm.env` states what the language model needs
+(`VIRELO_LLM_VRAM_GB=19.5` for `gpt-oss-20b` with its 64k context). If the
+share is too small for that, the installer gives the language model what it
+needs as long as embeddings and reranking still fit, and warns that image,
+video and speech jobs will be slow or fail with out-of-memory errors. If even
+that does not fit, it warns that the language model will not start.
 
-The installer adjusts `llm.env` only when it first creates it. If you add or
-remove a GPU later, update `VIRELO_LLM_GPU_MEMORY` in `llm.env` and
-`VIRELO_MEDIA_GPU` in `virelo.env` yourself.
+| One GPU of | `VIRELO_LLM_GPU_MEMORY` | Result |
+| --- | --- | --- |
+| 24 GB (L4, RTX 4090) | 0.84 | Warning: `gpt-oss-20b` (19.5 GB) does not fit next to the embedding models |
+| 26 GB | 0.77 | Warning: fits, media squeezed |
+| 32 GB (RTX 5090) | 0.74 | Fits, media in the remaining ~8 GB |
+| 48 GB (L40S, A6000) | 0.82 | Fits, with room for media |
+| 80 GB (A100, H100) | 0.89 | Fits |
+
+On a 24 GB card, choose a smaller chat model, or lower
+`VIRELO_LLM_MAX_LEN` in `llm.env` (for example to `32768`) and
+`VIRELO_LLM_VRAM_GB` with it, then re-run the installer (or set
+`VIRELO_LLM_GPU_MEMORY` yourself). A second GPU avoids all of this.
 
 ### Smaller GPUs
 
@@ -148,15 +176,15 @@ context length and batch size. Measured figures for the chat model are in
 | `qwen3.5-4b-gguf` | chat | llama.cpp (`llm-cpu`) | CPU mode only | none | 2.7 GB | CPU |
 | `bge-m3` | embeddings | TEI (`embed`) | Yes | 1.5 GB | 2.3 GB | 1 |
 | `bge-reranker-v2-m3` | reranking | TEI (`rerank`) | Yes | 1.5 GB | 2.3 GB | 1 |
-| `whisper-large-v3-turbo` | speech to text | speech service | No service yet | 3 GB | 1.6 GB | 1 |
-| `kokoro-82m` | text to speech | speech service | No service yet | 1 GB | 0.4 GB | 1 |
-| `flux.1-schnell` | images | ComfyUI | No service yet | 16 GB | 17.2 GB | 1 |
-| `qwen-image` | images | ComfyUI | No service yet | 22 GB | 29 GB | 1 |
-| `wan2.2-ti2v-5b` | video | ComfyUI | No service yet | 20 GB | 16 GB | 1 |
+| `whisper-large-v3-turbo` | speech to text | speech service | GPU mode (`speech`) | 3 GB | 1.6 GB | 1 |
+| `kokoro-82m` | text to speech | speech service | GPU mode (`speech`) | 1 GB | 0.4 GB | 1 |
+| `flux.1-schnell` | images | ComfyUI | GPU mode (`comfyui`) | 16 GB | 17.2 GB | 1 |
+| `qwen-image` | images | ComfyUI | GPU mode (`comfyui`) | 22 GB | 29 GB | 1 |
+| `wan2.2-ti2v-5b` | video | ComfyUI | GPU mode (`comfyui`) | 20 GB | 16 GB | 1 |
 
-"No service yet" means the model is in the catalog and **Admin → Models** can
-download it, but `compose.yaml` has no service that runs it in this version.
-Check `./infrastructure/install/stack.sh config --services` for your version.
+The media models are downloaded by `install.sh` on GPU hosts with enough
+disk ([installation.md](installation.md#media-models)), or from **Admin →
+Models**.
 
 How to read this:
 
@@ -175,14 +203,25 @@ How to read this:
 ## Embedding and reranking images
 
 `embed` and `rerank` use Hugging Face's Text Embeddings Inference (TEI),
-which publishes a separate image per GPU architecture. The default,
-`ghcr.io/huggingface/text-embeddings-inference:89-1.10.0`, is for compute
-capability 8.9 (Ada Lovelace, such as the L4 and RTX 40 series). On other
-GPUs, set `TEI_GPU_VERSION` in `/srv/virelo/config/virelo.env` to TEI's tag
-for your architecture (see TEI's documentation; for version 1.10.0 the tags
-follow the pattern `86-1.10.0`, `1.10.0`, `hopper-1.10.0`), then
-`./infrastructure/install/stack.sh up`. Only `89-1.10.0` has been used with
-Virelo.
+which publishes a separate image per GPU architecture. The installer reads the
+media GPU's compute capability (`nvidia-smi --query-gpu=compute_cap`) and sets
+`TEI_GPU_VERSION` in `/srv/virelo/config/virelo.env`:
+
+| Compute capability | GPUs (examples) | Tag |
+| --- | --- | --- |
+| 7.5 | T4, RTX 20 series | `turing-1.10.0` (experimental upstream) |
+| 8.0 | A100, A30 | `1.10.0` |
+| 8.6, 8.7 | A10, A40, RTX 30 series | `86-1.10.0` |
+| 8.9 | L4, L40S, RTX 40 series | `89-1.10.0` (the default; verified) |
+| 9.0 | H100, H200 | `hopper-1.10.0` |
+| 10.0, 10.3 | B200, GB200 | `100-1.10.0` (experimental upstream) |
+| 12.0 | RTX 50 series | `120-1.10.0` (experimental upstream) |
+| 12.1 | DGX Spark (GB10) | `121-1.10.0` (experimental upstream) |
+| other | | `cuda-1.10.0`, TEI's image for all architectures, with a warning |
+
+In CPU mode the CPU image is used: `cpu-1.10.0` (`cpu-arm64-1.10.0` on
+arm64), set as `TEI_CPU_VERSION`. Only `89-1.10.0` and `cpu-1.10.0` have
+been run with Virelo.
 
 ## Monitoring GPUs
 

@@ -50,11 +50,20 @@ number.
 
 ## Rebuild a lost host
 
-The order matters: put the old configuration and secrets in place **before**
-running `install.sh`. Postgres keeps the owner password it is first
-initialised with, and the installer only generates passwords that are
-missing. Restoring `config/` first means the new Postgres is initialised with
-the same passwords as the restored data.
+Install a fresh Virelo, then restore into it. `restore.sh` handles the
+differences between the two machines:
+
+- Postgres keeps the role passwords it was first initialised with (the new
+  install's), while the restored `virelo.env` holds the old ones. After
+  loading the databases, `restore.sh` sets the `virelo` and `virelo_app`
+  roles to the restored passwords, so `migrate`, Temporal and the API can log
+  in.
+- Settings that describe the machine rather than the data are kept from the
+  new install: CPU or GPU mode (`VIRELO_PROFILES`, `VIRELO_CPU_ONLY`), the GPU
+  count and assignment, the embeddings image, ComfyUI's VRAM reserve, the
+  HTTP port, the data directory and the image version (`VIRELO_IMAGE_TAG`).
+  If the snapshot comes from the other mode (GPU vs CPU), the new machine's
+  `llm.env` is kept and the snapshot's is saved as `llm.env.from-backup`.
 
 1. **New machine.** Ubuntu (tested) or Debian, x86_64, with at least as much
    disk as before. If you are moving between GPU and CPU-only hardware, or
@@ -68,7 +77,9 @@ the same passwords as the restored data.
    ```
 
    Use the same version as the snapshot or newer (the snapshot's
-   `manifest.json` records it; see step 4). The current `main` is newer.
+   `manifest.json` records it; see step 4). The current `main` is newer. For
+   a release, check out its tag (`git checkout v1.2.3`) and add
+   `--use-release 1.2.3` to the installer in step 5.
 
 3. **Put the repository and password back.** If you used a data directory
    other than `/srv/virelo`, use that path throughout.
@@ -80,14 +91,12 @@ the same passwords as the restored data.
    sudo apt install restic
    ```
 
-4. **Find the snapshot and restore configuration and secrets first.**
+4. **Find the snapshot.**
 
    ```sh
    sudo restic -r /srv/virelo/backups/restic --password-file /srv/virelo/secrets/restic.password snapshots
    sudo restic -r /srv/virelo/backups/restic --password-file /srv/virelo/secrets/restic.password \
      dump <snapshot-id> /srv/virelo/backups/staging/manifest.json
-   sudo restic -r /srv/virelo/backups/restic --password-file /srv/virelo/secrets/restic.password \
-     restore <snapshot-id> --target / --include /srv/virelo/config --include /srv/virelo/secrets
    ```
 
    Write down the snapshot ID; you need it again in step 7.
@@ -100,16 +109,14 @@ the same passwords as the restored data.
 
    It installs Docker (and, for GPUs, the container toolkit; add
    `--install-nvidia-driver` if the new machine has no driver, and reboot
-   when asked), keeps the restored passwords, downloads the default models,
+   when asked), generates new passwords, downloads the default models,
    builds the images and starts an empty Virelo. It may print a setup link
    for the administrator: ignore it, that account disappears when you restore.
 
-6. **Hardware changed?** `config/llm.env` and `VIRELO_MEDIA_GPU` /
-   `VIRELO_LLM_GPU` in `config/virelo.env` came from the old machine. The
-   installer never rewrites `llm.env`. If the new machine has a different
-   GPU layout, or you moved between GPU and CPU mode, fix them after step 7
-   (the restore copies `config/` again); see [GPU_SETUP.md](GPU_SETUP.md) and
-   [CPU_SETUP.md](CPU_SETUP.md#switching-between-cpu-and-gpu-mode).
+6. **Hardware changed?** Nothing to do before restoring: `restore.sh` keeps
+   the new machine's hardware settings (see above). Only `VIRELO_LLM_GPU`, if
+   you had set it, comes from the snapshot; check it against `nvidia-smi -L`
+   after step 7 ([GPU_SETUP.md](GPU_SETUP.md)).
 
 7. **Restore the data**, using the snapshot ID from step 4, not `latest`
    (a backup of the empty new install may have been taken in the meantime):
@@ -146,4 +153,4 @@ the same passwords as the restored data.
 | `restic.password` | The backups cannot be decrypted. There is no recovery. |
 | The repository copy, but you have the old disk | Mount the old disk and use its `/srv/virelo/backups/restic/`. |
 | `master.key` (and no snapshot holds it) | The data restores, but stored secrets cannot be decrypted: every user must set up TOTP again (an administrator resets it, see [administration.md](administration.md#locked-out-administrators)), and email settings must be entered again. |
-| You ran `install.sh` before restoring `config/` (skipped step 4) | `restore.sh` brings back the old `virelo.env`, whose `POSTGRES_PASSWORD` no longer matches the new Postgres. `temporal` and `migrate` fail with "password authentication failed for user virelo". Set the owner password to the restored value as in [TROUBLESHOOTING.md](TROUBLESHOOTING.md#install-and-startup). |
+| "password authentication failed for user virelo" after a restore made with an older `restore.sh` | Older versions did not re-key the database roles, so the restored `virelo.env` no longer matched the new Postgres. Run the restore again with the current `restore.sh`, or set the owner password to the restored value as in [TROUBLESHOOTING.md](TROUBLESHOOTING.md#install-and-startup). |

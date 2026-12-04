@@ -13,6 +13,7 @@ from sqlalchemy import text
 from virelo.api.deps import load_principal, valkey
 from virelo.config import get_settings
 from virelo.db import db_session
+from virelo.services import storage
 from virelo.temporal_client import get_client
 
 router = APIRouter(tags=["system"])
@@ -37,7 +38,11 @@ async def ready() -> JSONResponse:
     async def temporal() -> None:
         await get_client()
 
-    for name, fn in (("database", db), ("cache", cache), ("temporal", temporal)):
+    async def object_storage() -> None:
+        await storage.ping()
+
+    probes = (("database", db), ("cache", cache), ("temporal", temporal), ("storage", object_storage))
+    for name, fn in probes:
         try:
             await asyncio.wait_for(fn(), 5)
             checks[name] = "ok"

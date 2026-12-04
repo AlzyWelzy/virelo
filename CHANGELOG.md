@@ -70,6 +70,38 @@ First public version: milestone 1 (M1).
 - GitHub Actions CI: lint, unit tests, migrations and RLS test, front-end
   builds, shellcheck, compose validation, SPDX header and forbidden-content
   checks, and a source SBOM.
+- Release workflow (`.github/workflows/release.yml`): on a `v*.*.*` tag,
+  images for backend, web, admin, browser, ComfyUI and speech pushed to
+  `ghcr.io`, signed with cosign (keyless), CycloneDX SBOMs (syft) attached
+  and attested, a source tarball with signed `SHA256SUMS`, and release notes
+  from this file. `install.sh`/`update.sh --use-release <version>` verify
+  the signatures and run those images (`compose.release.yaml`).
+- `install.sh`/`update.sh`: a timed `docker pull` with a resumable HTTP/1.1
+  download as fallback; optional, disk-checked download of the image, video
+  and speech models on GPU hosts; the embeddings image chosen from the GPU's
+  compute capability; the language model's GPU share computed for a single
+  shared GPU; GPU settings recomputed on every run.
+
+### Fixed
+
+- `--cpu-only` is remembered, so `update.sh` no longer switches a CPU
+  install on GPU hardware to GPU mode.
+- `update.sh` downloads models a new version needs, and prints exact
+  rollback commands (previous commit, snapshot id, image rebuild or release)
+  whenever it fails after the code changed.
+- `restore.sh` onto a fresh machine: database role passwords are re-keyed to
+  the restored `virelo.env`, and the machine's hardware settings are kept;
+  flags may come in any order.
+- `uninstall.sh --purge-data` keeps the backup password with the backups.
+- CDI: the installer's fallback spec path matches the toolkit's refresh
+  service (or `/etc/cdi` on toolkits without it); `doctor.sh` checks both.
+- Switching between CPU and GPU mode removes the other profile's containers.
+- SeaweedFS and llama.cpp images pinned to versions.
+- Model installs from the admin console no longer stay "queued" when the job
+  cannot start or no worker serves the downloads queue; stale states are
+  reset when the catalog syncs.
+- Readiness (`/api/health/ready`) checks object storage.
+- `VIRELO_MAX_UPLOAD_BYTES` is passed to the backend containers.
 
 ### Removed
 

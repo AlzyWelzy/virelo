@@ -129,10 +129,17 @@ starting with `FAIL:`.
 ## Shell scripts and compose file
 
 ```sh
-shellcheck -S warning -x install.sh doctor.sh backup.sh restore.sh update.sh uninstall.sh \
-  infrastructure/install/*.sh infrastructure/tests/*.sh infrastructure/inference/*.sh \
-  infrastructure/temporal/*.sh infrastructure/postgres/init/*.sh
+git ls-files -z '*.sh' | xargs -0 shellcheck -S warning -x   # every shell script, as CI does
+infrastructure/tests/scripts/run.sh                          # installer helper tests (Linux, bash 4+)
+VIRELO_TEST_NETWORK=1 infrastructure/tests/scripts/run.sh    # ... plus a real resumable image download
+docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:24.04 \
+  bash -c 'apt-get update -qq && apt-get install -y -qq jq curl >/dev/null && infrastructure/tests/scripts/run.sh'
+for p in gpu cpu; do docker compose --env-file /path/to/test.env -f compose.yaml --profile $p config -q; done
 ```
+
+The last `docker run` runs the tests as root, which `test_admin_scripts.sh`
+(restore and uninstall) needs; it uses a scratch directory and fake
+`restic`/`docker`/`systemctl`, never `/srv/virelo`.
 
 ## Database migrations
 

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Use Virelo's signed release images instead of building them locally.
+#
+# Applied on top of compose.yaml by the install scripts when VIRELO_IMAGE_TAG is set in virelo.env
+# (sudo ./install.sh --use-release 1.2.3). The scripts verify each image's cosign signature and pull it by
+# the verified digest before starting anything; `pull_policy: never` makes sure compose itself never
+# fetches an unverified image. See docs/RELEASES.md.
+#
+#   VIRELO_IMAGE_REGISTRY  default ghcr.io/alzywelzy  -> ghcr.io/alzywelzy/virelo-backend:<tag>
+#   VIRELO_IMAGE_TAG       release version without the "v", e.g. 1.2.3
+
+x-release: &release
+  build: !reset null
+  pull_policy: never
+
+services:
+  migrate:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  api:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  worker:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  web:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-web:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  admin:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-admin:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  browser:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-browser:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  comfyui:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-comfyui:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  speech:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-speech:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}

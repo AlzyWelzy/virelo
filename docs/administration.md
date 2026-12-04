@@ -180,7 +180,5 @@ control of the installation.
 
 ## Not available yet
 
-- Creating API keys: the backend accepts `Authorization: Bearer vk_...`
-  keys, but there is no endpoint or page to issue them yet.
 - OIDC single sign-on (planned, M7).
 - Bring-your-own external AI API keys (planned, M7, off by default).

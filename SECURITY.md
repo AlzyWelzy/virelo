@@ -32,7 +32,9 @@ Helpful details:
 
 Virelo has not had a release yet. Security fixes go to the `main` branch.
 Self-hosters update with `sudo ./update.sh`. Once releases start, this
-section will list which are supported.
+section will list which are supported. Release images are signed with
+cosign and verified by the installer before use
+([docs/RELEASES.md](docs/RELEASES.md)).
 
 ## Scope
 

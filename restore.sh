@@ -6,8 +6,24 @@
 #   sudo ./restore.sh --list
 #   sudo ./restore.sh latest
 #   sudo ./restore.sh 1a2b3c4d [--yes]
+#
+# Works on the machine the backup came from and on a fresh one (install.sh first, then restore): the
+# database roles are re-keyed to the restored passwords, and settings that describe this machine's
+# hardware are kept from the current installation.
 source "$(dirname "$0")/infrastructure/install/lib.sh"
 require_root "$@"
+
+usage() { echo "usage: sudo ./restore.sh <snapshot-id|latest> [--yes]   (list snapshots: --list)"; }
+SNAP=""; YES=0; LIST=0
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -y|--yes) YES=1; shift ;;
+    --list) LIST=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage >&2; fail "unknown option: $1" ;;
+    *) [[ -z $SNAP ]] || { usage >&2; fail "only one snapshot, please (got $SNAP and $1)"; }; SNAP=$1; shift ;;
+  esac
+done
 
 REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
@@ -15,9 +31,9 @@ export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
 have restic || fail "restic is not installed (sudo apt install restic)"
 [[ -s $PASSFILE ]] || fail "backup password $PASSFILE missing: put your saved copy there (mode 600)"
 
-SNAP=${1:-}; YES=0; [[ ${2:-} == --yes || ${2:-} == -y ]] && YES=1
-[[ $SNAP == --list ]] && { restic snapshots --tag virelo; exit 0; }
-[[ -n $SNAP ]] || fail "usage: sudo ./restore.sh <snapshot-id|latest> [--yes]   (list: --list)"
+(( LIST )) && { restic snapshots --tag virelo; exit 0; }
+[[ -n $SNAP ]] || { usage >&2; fail "no snapshot given"; }
+[[ -r $VIRELO_ENV_FILE ]] || fail "$VIRELO_ENV_FILE missing: on a new machine, run sudo ./install.sh first, then restore"
 restic snapshots --tag virelo "$SNAP" >/dev/null 2>&1 || fail "snapshot $SNAP not found"
 
 if (( ! YES )); then
@@ -32,6 +48,20 @@ step "Extracting snapshot $SNAP"
 restic restore -q "$SNAP" --target "$WORK"
 SRC=$WORK$VIRELO_DATA_DIR
 [[ -d $SRC/backups/staging ]] || fail "snapshot has no database dumps"
+[[ -f $SRC/config/virelo.env ]] || fail "snapshot has no config/virelo.env"
+
+# Settings that describe this machine rather than the data: keep the current ones. (A snapshot from a GPU
+# server restored on a CPU machine must not switch it to GPU mode.)
+# The image version (VIRELO_IMAGE_TAG) is kept too: it must match the code checked out here. To go back to
+# an older release, check out its code and run install.sh --use-release <old> --skip-stack before restoring.
+HOST_KEYS=(VIRELO_DATA_DIR VIRELO_HTTP_PORT VIRELO_CPU_ONLY VIRELO_PROFILES VIRELO_GPU_COUNT VIRELO_MEDIA_GPU
+  VIRELO_MEDIA_GPU_AUTO TEI_GPU_VERSION TEI_GPU_VERSION_AUTO TEI_CPU_VERSION TEI_CPU_VERSION_AUTO
+  COMFYUI_RESERVE_VRAM COMFYUI_RESERVE_VRAM_AUTO VIRELO_LLM_GPU_MEMORY_AUTO VIRELO_MEDIA_MODELS)
+declare -A HOST=()
+for k in "${HOST_KEYS[@]}"; do HOST[$k]=$(env_get "$k"); done
+OLD_PROFILES=$(env_get VIRELO_PROFILES)
+IMAGE_TAG=$(env_get VIRELO_IMAGE_TAG); IMAGE_REGISTRY=$(env_get VIRELO_IMAGE_REGISTRY)
+cp -a "$VIRELO_DATA_DIR/config/llm.env" "$WORK/llm.env.current" 2>/dev/null || true
 
 step "Stopping application services"
 compose stop web admin api worker temporal-ui temporal grafana seaweedfs >/dev/null
@@ -41,6 +71,16 @@ rsync -a --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
 rsync -a --delete --exclude restic.password "$SRC/secrets/" "$VIRELO_SECRETS_DIR/"
 rsync -a --delete "$SRC/objects/" "$VIRELO_DATA_DIR/objects/"
 [[ -d $SRC/data/grafana ]] && rsync -a --delete "$SRC/data/grafana/" "$VIRELO_DATA_DIR/data/grafana/"
+for k in "${HOST_KEYS[@]}"; do [[ -z ${HOST[$k]} ]] || env_set "$k" "${HOST[$k]}"; done
+env_set VIRELO_IMAGE_TAG "$IMAGE_TAG"; [[ -z $IMAGE_REGISTRY ]] || env_set VIRELO_IMAGE_REGISTRY "$IMAGE_REGISTRY"
+if [[ $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) != "$OLD_PROFILES" && -f $WORK/llm.env.current ]]; then
+  # The snapshot's language model is for the other mode; keep this machine's.
+  cp "$VIRELO_DATA_DIR/config/llm.env" "$VIRELO_DATA_DIR/config/llm.env.from-backup"
+  cp "$WORK/llm.env.current" "$VIRELO_DATA_DIR/config/llm.env"
+  warn "The backup is from a $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) installation; kept this machine's llm.env (the backup's is llm.env.from-backup)"
+fi
+chown root:docker "$VIRELO_ENV_FILE"; chmod 640 "$VIRELO_ENV_FILE"
+chown root:10001 "$VIRELO_SECRETS_DIR"; chmod 750 "$VIRELO_SECRETS_DIR"
 ok "config, secrets, objects"
 
 step "Restoring databases"
@@ -53,7 +93,18 @@ for dump in "$SRC"/backups/staging/*.dump; do
     || fail "restoring $db failed"
   ok "$db"
 done
-# Extensions, grants and the app role's password are re-applied by the migrate job on start.
+
+# Role passwords live in the database cluster, not in the dumps. On a fresh machine the cluster was created
+# with that install's passwords, while virelo.env now holds the backup's: set the roles to match, or the
+# migrate job, Temporal and the API cannot log in. (The local socket inside the container needs no password.)
+# Passwords go through stdin, never the command line.
+sql_literal() { local v=${1//\'/\'\'}; printf "'%s'" "$v"; }
+{
+  printf 'ALTER ROLE virelo WITH PASSWORD %s;\n' "$(sql_literal "$(env_get POSTGRES_PASSWORD)")"
+  printf 'ALTER ROLE virelo_app WITH LOGIN NOBYPASSRLS PASSWORD %s;\n' "$(sql_literal "$(env_get VIRELO_DB_APP_PASSWORD)")"
+} | compose exec -T postgres psql -U virelo -d postgres -q -v ON_ERROR_STOP=1 >/dev/null \
+  || fail "could not set the database role passwords"
+ok "database roles match the restored virelo.env"
 
 step "Starting Virelo"
 "$VIRELO_ROOT/infrastructure/install/stack.sh" up

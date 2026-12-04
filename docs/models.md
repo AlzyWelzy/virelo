@@ -23,6 +23,8 @@ Default `llm.env`:
 # GPU mode: vLLM. Default model: gpt-oss-20b (Apache-2.0), fits one 24 GB GPU with long context.
 VIRELO_LLM_PATH=/models/openai/gpt-oss-20b
 VIRELO_LLM_MAX_LEN=65536
+# VRAM the model needs at this context length (GB): the installer sizes VIRELO_LLM_GPU_MEMORY from it.
+VIRELO_LLM_VRAM_GB=19.5
 VIRELO_LLM_GPU_MEMORY=0.90
 VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss"
 ```
@@ -31,7 +33,8 @@ VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning
 | --- | --- |
 | `VIRELO_LLM_PATH` | Model directory inside the container (`/models` is `/srv/virelo/models`) |
 | `VIRELO_LLM_MAX_LEN` | Maximum context length in tokens |
-| `VIRELO_LLM_GPU_MEMORY` | Share of GPU memory vLLM may use |
+| `VIRELO_LLM_VRAM_GB` | What the model needs at `VIRELO_LLM_MAX_LEN` (GB). On a single shared GPU the installer uses it to size `VIRELO_LLM_GPU_MEMORY` and to warn when the GPU is too small. Update it when you change the model or the context length. |
+| `VIRELO_LLM_GPU_MEMORY` | Share of GPU memory vLLM may use. Set by the installer on every run (0.90 with two or more GPUs, computed on one); a value you change by hand is kept ([GPU_SETUP.md](GPU_SETUP.md#one-gpu)). |
 | `VIRELO_LLM_ARGS` | Extra `vllm serve` arguments for this model, such as tool-call and reasoning parsers |
 | `VIRELO_LLM_NAME` | Served model name. Leave it unset: the backend asks for `virelo-chat`. |
 
@@ -86,6 +89,20 @@ available (it is, in the backend image), and resume after an interruption.
 For gated models, store a Hugging Face token first, either at install time
 with `--hf-token-file`, or by writing it to `/srv/virelo/secrets/hf_token`
 (owner `root:10001`, mode `0640`).
+
+Installs from the admin console (**Models → Install**) run as a
+`models.install` job on the `downloads` queue. The model shows `queued`,
+then `downloading`, then `installed` or `failed`. It never stays stuck:
+
+- If no worker serves the `downloads` queue (the worker is down, or
+  `VIRELO_WORKER_QUEUES` leaves it out), the install is refused with `503`
+  instead of being queued.
+- If the job cannot be started, the model goes back to its previous status.
+- If the job ends without succeeding (cancelled, timed out, worker lost), the
+  model becomes `failed` (or `installed` if the files are complete).
+- Each catalog sync (on every start, and **Refresh** in the console) resets a
+  model that is `queued` or `downloading` with no install job queued or
+  running.
 
 ## Switching the chat model
 

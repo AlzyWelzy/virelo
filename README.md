@@ -43,14 +43,15 @@ What exists today (M1):
 | Outgoing email via SMTP, Amazon SES SMTP, Resend or Brevo, with an outbox and retries | Built |
 | Monitoring: Prometheus, Grafana dashboards, Loki logs, GPU metrics | Built |
 | Operations scripts: `doctor.sh`, `update.sh`, `backup.sh` (restic, local, encrypted), `restore.sh`, `uninstall.sh` | Built |
-| API key authentication (`Authorization: Bearer vk_...`) | Backend only; no UI or endpoint to create keys yet |
+| Personal API keys (`Authorization: Bearer vk_...`): create, list and revoke under **Settings → API keys** or `/api/auth/api-keys` | Built |
 | GPU scheduler, model registry, embeddings, RAG over files, resumable uploads | Planned (M2) |
 | Image generation, speech to text, text to speech | Planned (M3) |
 | Multi-agent system, research agent, web browsing | Planned (M4) |
 | Coding agent in gVisor sandboxes, built-in IDE | Planned (M5) |
 | Video generation, social connectors | Planned (M6) |
 | Community Hub, OIDC single sign-on, bring-your-own API keys | Planned (M7) |
-| Off-site backups; SBOMs of container images attached to releases | Planned |
+| Signed release images (cosign keyless) with CycloneDX SBOMs attached to releases; `install.sh --use-release` verifies them ([docs/RELEASES.md](docs/RELEASES.md)) | Built, no release made yet |
+| Off-site backups | Planned |
 
 ## Architecture
 

@@ -5,10 +5,14 @@
 #   sudo ./install.sh                          # interactive defaults
 #   sudo ./install.sh --install-nvidia-driver  # also install an NVIDIA driver if none is present
 #   sudo ./install.sh --host-only              # only prepare the host (Docker, GPU runtime, gVisor)
+#   sudo ./install.sh --use-release 1.2.3      # run signed release images instead of building them
 #
 # Safe to re-run: every step checks before it changes anything.
 
 source "$(dirname "$0")/infrastructure/install/lib.sh"
+source "$VIRELO_ROOT/infrastructure/install/gpu.sh"
+source "$VIRELO_ROOT/infrastructure/install/images.sh"
+source "$VIRELO_ROOT/infrastructure/install/models.sh"
 
 INSTALL_DRIVER=0
 DRIVER_PACKAGE=""
@@ -18,6 +22,10 @@ SKIP_STACK=0
 PUBLIC_URL=""
 ADMIN_EMAIL=""
 HF_TOKEN_FILE=""
+FORCE_GPU=0
+RELEASE=""
+FROM_SOURCE=0
+MEDIA_MODELS=""
 
 usage() {
   cat <<EOF
@@ -29,7 +37,14 @@ Usage: sudo ./install.sh [options]
   --install-nvidia-driver    Install an NVIDIA driver when a GPU is present and no driver is installed.
                              An existing driver is never replaced. Requires a reboot afterwards.
   --driver-package NAME      Driver package to use (default: newest *-server-open offered by the OS)
-  --cpu-only                 Do not use GPUs even if present (reduced features)
+  --cpu-only                 Do not use GPUs even if present (reduced features). Remembered for later
+                             runs and for update.sh; undo with --gpu
+  --gpu                      Use the GPUs again after an install with --cpu-only
+  --use-release VERSION      Run the signed release images of VERSION (e.g. 1.2.3) instead of building
+                             Virelo's images here; their cosign signatures are verified first. Remembered.
+  --build-from-source        Build the images from this checkout again (undoes --use-release)
+  --media-models             Download the image, video and speech models (~87 GB) even if disk is tight
+  --no-media-models          Never download them (default: only on GPU hosts with enough free disk)
   --host-only                Prepare the host only; do not start Virelo
   --skip-stack               Prepare host and config; do not start containers
   -y, --yes                  Do not ask for confirmation
@@ -45,6 +60,11 @@ while [[ $# -gt 0 ]]; do
     --install-nvidia-driver) INSTALL_DRIVER=1; shift ;;
     --driver-package) DRIVER_PACKAGE=$2; shift 2 ;;
     --cpu-only) CPU_ONLY=1; shift ;;
+    --gpu) FORCE_GPU=1; shift ;;
+    --use-release) [[ -n ${2:-} ]] || fail "--use-release needs a version"; RELEASE=$2; shift 2 ;;
+    --build-from-source) FROM_SOURCE=1; shift ;;
+    --media-models) MEDIA_MODELS=1; shift ;;
+    --no-media-models) MEDIA_MODELS=0; shift ;;
     --host-only) HOST_ONLY=1; shift ;;
     --skip-stack) SKIP_STACK=1; shift ;;
     -y|--yes) shift ;;  # accepted for scripted installs; the installer has no prompts
@@ -55,6 +75,14 @@ done
 
 require_root
 USER_NAME=$(target_user)
+(( CPU_ONLY && FORCE_GPU )) && fail "--cpu-only and --gpu contradict each other"
+[[ -n $RELEASE ]] && (( FROM_SOURCE )) && fail "--use-release and --build-from-source contradict each other"
+[[ -n $RELEASE ]] && RELEASE=$(normalize_version "$RELEASE")
+# --cpu-only is remembered in virelo.env (VIRELO_CPU_ONLY=1), so a re-run or update.sh, which runs this
+# script without the original flags, keeps CPU mode on a machine that has a GPU.
+if (( CPU_ONLY )); then FORCED_CPU=1
+elif (( ! FORCE_GPU )) && [[ $(env_get VIRELO_CPU_ONLY) == 1 ]]; then CPU_ONLY=1; FORCED_CPU=1
+else FORCED_CPU=0; fi
 
 # ---------------------------------------------------------------------------
 preflight() {
@@ -73,8 +101,9 @@ preflight() {
   (( mem_gb >= 15 )) || warn "Less than 16 GB RAM: only CPU mode with small models will work."
   (( disk_gb >= 60 )) || warn "Less than 60 GB free: models will not fit."
   apt-get update -q >/dev/null
-  apt_install ca-certificates curl gnupg jq git pciutils openssl rsync
-  if nvidia_gpu_present; then ok "NVIDIA GPU hardware detected"; else info "No NVIDIA GPU detected: CPU mode"; CPU_ONLY=1; fi
+  apt_install ca-certificates curl gnupg jq git pciutils openssl rsync coreutils tar
+  if (( FORCED_CPU )); then info "CPU mode chosen with --cpu-only (use --gpu to switch back)"
+  elif nvidia_gpu_present; then ok "NVIDIA GPU hardware detected"; else info "No NVIDIA GPU detected: CPU mode"; CPU_ONLY=1; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -158,12 +187,20 @@ install_nvidia_container_toolkit() {
     apt_install nvidia-container-toolkit
   fi
   # GPUs are handed to containers through CDI (Container Device Interface), NVIDIA's current method.
-  # The toolkit's nvidia-cdi-refresh service regenerates /var/run/cdi/nvidia.yaml at boot and on driver changes.
-  systemctl enable --now nvidia-cdi-refresh.path >/dev/null 2>&1 || true
-  systemctl start nvidia-cdi-refresh.service >/dev/null 2>&1 || true
+  # The toolkit's nvidia-cdi-refresh service regenerates $CDI_RUN_SPEC at boot and on driver changes;
+  # older toolkits have no such service, so the spec is written to $CDI_ETC_SPEC, which survives reboots.
+  if cdi_refresh_available; then
+    systemctl enable --now nvidia-cdi-refresh.path >/dev/null 2>&1 || true
+    systemctl start nvidia-cdi-refresh.service >/dev/null 2>&1 || true
+  fi
   if ! docker info 2>/dev/null | grep -q 'cdi: nvidia.com/gpu=all'; then
-    mkdir -p /etc/cdi && nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1
+    local spec=$CDI_ETC_SPEC
+    cdi_refresh_available && spec=$CDI_RUN_SPEC
+    mkdir -p "$(dirname "$spec")" && nvidia-ctk cdi generate --output="$spec" >/dev/null 2>&1
     systemctl restart docker
+  fi
+  if cdi_refresh_available && [[ -f $CDI_ETC_SPEC && -f $CDI_RUN_SPEC ]]; then
+    warn "Both $CDI_ETC_SPEC and $CDI_RUN_SPEC exist; the first is not refreshed after driver updates. Remove it if GPUs disappear after a driver update."
   fi
   ok "nvidia-container-toolkit $(nvidia-ctk --version | head -1 | awk '{print $NF}')"
   info "Testing GPU access from a container…"
@@ -228,12 +265,14 @@ prepare_data_dirs() {
   env_default SEAWEEDFS_SECRET_KEY "$(random_secret)"
   env_default GRAFANA_ADMIN_PASSWORD "$(random_secret 18 24)"
   env_default VIRELO_SIGNUP_MODE approval
+  env_set VIRELO_CPU_ONLY "$FORCED_CPU"
   if (( CPU_ONLY )); then env_set VIRELO_PROFILES cpu; env_set VIRELO_GPU_COUNT 0
-  else
-    env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"
-    # GPU 0 serves the language model; small models and media use GPU 1 when there is one.
-    if (( $(gpu_count) > 1 )); then env_default VIRELO_MEDIA_GPU 1; else env_default VIRELO_MEDIA_GPU 0; fi
-  fi
+  else env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"; fi
+  [[ -z $MEDIA_MODELS ]] || env_set VIRELO_MEDIA_MODELS "$MEDIA_MODELS"
+  env_default VIRELO_MEDIA_MODELS auto
+  # Images: signed release images (--use-release) or local builds.
+  if [[ -n $RELEASE ]]; then use_release "$RELEASE"; ok "Using the signed Virelo $RELEASE release images"
+  elif (( FROM_SOURCE )); then env_set VIRELO_IMAGE_TAG ""; fi
   [[ -z $ADMIN_EMAIL ]] || env_set VIRELO_INITIAL_ADMIN_EMAIL "$ADMIN_EMAIL"
   # Object storage credentials (SeaweedFS S3 gateway, internal only).
   local s3=$VIRELO_DATA_DIR/config/seaweedfs-s3.json
@@ -244,6 +283,12 @@ prepare_data_dirs() {
   fi
   # Language model selection (edit, then: ./infrastructure/install/stack.sh up -d llm).
   local llm=$VIRELO_DATA_DIR/config/llm.env
+  # Switching between CPU and GPU mode: the other mode's llm.env is kept aside, not reused.
+  local mode=gpu key=VIRELO_LLM_PATH; (( CPU_ONLY )) && { mode=cpu; key=VIRELO_LLM_GGUF; }
+  if [[ -f $llm ]] && ! grep -qE "^$key=" "$llm"; then
+    mv "$llm" "$llm.$([[ $mode == cpu ]] && echo gpu || echo cpu).bak"
+    info "llm.env was for the other mode; kept it as $llm.*.bak and wrote a $mode default"
+  fi
   if [[ ! -f $llm ]]; then
     if (( CPU_ONLY )); then
       cat >"$llm" <<'LLM'
@@ -256,53 +301,26 @@ LLM
 # GPU mode: vLLM. Default model: gpt-oss-20b (Apache-2.0), fits one 24 GB GPU with long context.
 VIRELO_LLM_PATH=/models/openai/gpt-oss-20b
 VIRELO_LLM_MAX_LEN=65536
+# VRAM the model needs at this context length (GB): the installer sizes VIRELO_LLM_GPU_MEMORY from it.
+VIRELO_LLM_VRAM_GB=19.5
 VIRELO_LLM_GPU_MEMORY=0.90
 VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss"
 LLM
-      # With a single GPU the embedding and reranking models share it with the language model.
-      (( $(gpu_count) > 1 )) || sed -i 's/^VIRELO_LLM_GPU_MEMORY=.*/VIRELO_LLM_GPU_MEMORY=0.78/' "$llm"
     fi
     chmod 644 "$llm"
   fi
+  # Recomputed on every run, because GPUs can be added or removed: which GPU the media services use, the
+  # embeddings image for its architecture, and the language model's share of a GPU it does not have alone.
+  if (( CPU_ONLY )); then apply_cpu_settings; else apply_gpu_settings "$llm"; fi
   ok "Configuration: $VIRELO_ENV_FILE"
 }
 
 # ---------------------------------------------------------------------------
-pull_default_model() {
-  if (( CPU_ONLY )); then
-    local gguf; gguf=$(grep -E '^VIRELO_LLM_GGUF=' "$VIRELO_DATA_DIR/config/llm.env" | cut -d= -f2)
-    [[ -f $VIRELO_DATA_DIR/models/${gguf#/models/} ]] && { ok "Language model present: $gguf"; return 0; }
-    step "Downloading the CPU language model (ggml-org/Qwen3.5-4B-GGUF, Q4_K_M)"
-    compose build migrate
-    compose run --rm --no-deps migrate virelo-cli models pull ggml-org/Qwen3.5-4B-GGUF --include 'Qwen3.5-4B-Q4_K_M.gguf'
-    return 0
-  fi
-  local path; path=$(grep -E '^VIRELO_LLM_PATH=' "$VIRELO_DATA_DIR/config/llm.env" | cut -d= -f2)
-  [[ -f $path/config.json || -f $VIRELO_DATA_DIR/models/${path#/models/}/config.json ]] && { ok "Language model present: $path"; return 0; }
-  step "Downloading the default language model (openai/gpt-oss-20b, ~14 GB)"
-  compose build migrate
-  compose run --rm --no-deps migrate virelo-cli models pull openai/gpt-oss-20b --exclude 'original/*' --exclude 'metal/*'
-}
-
-# Embedding and reranking models for the knowledge base (BAAI/bge-m3 MIT, bge-reranker-v2-m3 Apache-2.0).
-pull_support_models() {
-  # bge-m3 publishes only PyTorch weights (pytorch_model.bin); the reranker publishes safetensors.
-  local spec repo
-  for spec in "BAAI/bge-m3|*.safetensors" "BAAI/bge-reranker-v2-m3|*.bin"; do
-    repo=${spec%%|*}
-    [[ -f $VIRELO_DATA_DIR/models/$repo/.virelo-model.json && -f $VIRELO_DATA_DIR/models/$repo/config.json ]] &&
-      ls "$VIRELO_DATA_DIR/models/$repo"/*.{bin,safetensors} >/dev/null 2>&1 && { ok "Model present: $repo"; continue; }
-    step "Downloading $repo (~2.3 GB)"
-    compose build migrate
-    compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.jpg' --exclude "${spec#*|}"
-  done
-}
-
 start_stack() {
   step "Starting Virelo"
   [[ -f $VIRELO_ROOT/compose.yaml ]] || fail "compose.yaml missing in $VIRELO_ROOT"
-  compose build --pull
-  compose up -d --wait --wait-timeout 900 || { compose ps; fail "Some services did not become healthy. Run ./doctor.sh"; }
+  remove_inactive_profile_containers
+  compose up -d --remove-orphans --wait --wait-timeout 900 || { compose ps; fail "Some services did not become healthy. Run ./doctor.sh"; }
   install -m 644 /dev/stdin /etc/systemd/system/virelo.service <<EOF
 [Unit]
 Description=Virelo AI stack
@@ -348,8 +366,8 @@ install_gvisor
 prepare_data_dirs
 if (( HOST_ONLY )); then step "Host is ready"; exit 0; fi
 (( SKIP_STACK )) && { step "Configuration ready; stack not started (--skip-stack)"; exit 0; }
-pull_default_model
-pull_support_models
+prepare_images --pull-base
+pull_models
 start_stack
 enable_backups
 create_admin

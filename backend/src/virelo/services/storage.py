@@ -37,6 +37,43 @@ def _bucket() -> str:
     return get_settings().s3_bucket
 
 
+@lru_cache
+def _probe_client() -> Any:
+    """A client for health checks: short timeouts and no retries, so a dead store fails fast."""
+    s = get_settings()
+    return boto3.client(
+        "s3",
+        endpoint_url=s.s3_endpoint,
+        aws_access_key_id=s.s3_access_key or "virelo",
+        aws_secret_access_key=s.s3_secret_key or "virelo",
+        region_name="us-east-1",
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            retries={"max_attempts": 1, "mode": "standard"},
+            connect_timeout=3,
+            read_timeout=3,
+        ),
+    )
+
+
+async def ping() -> None:
+    """Raise unless object storage answers with our credentials. A bucket that does not exist yet (fresh
+    install, nothing uploaded) still proves the store is up; wrong credentials or no answer do not."""
+
+    def run() -> None:
+        try:
+            _probe_client().head_bucket(Bucket=_bucket())
+        except ClientError as e:
+            code = str(e.response.get("Error", {}).get("Code", ""))
+            status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchBucket", "NotFound") or status == 404:
+                return
+            raise
+
+    await asyncio.to_thread(run)
+
+
 _bucket_ready = False
 
 

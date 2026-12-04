@@ -24,6 +24,8 @@ x-backend: &backend
     VIRELO_S3_ENDPOINT: http://seaweedfs:8333
     VIRELO_S3_ACCESS_KEY: ${SEAWEEDFS_ACCESS_KEY:-virelo}
     VIRELO_S3_SECRET_KEY: ${SEAWEEDFS_SECRET_KEY:-}
+    # Largest file one upload may be (bytes, default 5 GiB). Uploads are chunked, so no proxy limit applies.
+    VIRELO_MAX_UPLOAD_BYTES: ${VIRELO_MAX_UPLOAD_BYTES:-5368709120}
     VIRELO_SECRETS_DIR: /run/virelo-secrets
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
@@ -125,7 +127,7 @@ services:
     mem_limit: 1536m
 
   seaweedfs:
-    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-latest}
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.56}
     restart: unless-stopped
     command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=1024", "-volume.max=0"]
     volumes:
@@ -240,7 +242,7 @@ services:
 
   llm-cpu:
     profiles: [cpu]
-    image: ghcr.io/ggml-org/llama.cpp:${LLAMACPP_VERSION:-server}
+    image: ghcr.io/ggml-org/llama.cpp:${LLAMACPP_VERSION:-server-b12973}
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/virelo/llm-cpu-entrypoint.sh"]
     volumes:
