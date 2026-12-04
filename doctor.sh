@@ -104,6 +104,13 @@ if [[ -f $stamp ]]; then
   age=$(( ($(date +%s) - $(stat -c %Y "$stamp")) / 3600 ))
   (( age <= 36 )) && pass_ backup "last successful backup ${age}h ago" || warn_ backup "last successful backup ${age}h ago"
 else warn_ backup "no backup yet: sudo ./backup.sh (and sudo ./backup.sh --install-timer)"; fi
+vstamp=$VIRELO_DATA_DIR/backups/last-verify-success
+if [[ -f $vstamp ]]; then
+  age=$(( ($(date +%s) - $(stat -c %Y "$vstamp")) / 86400 ))
+  (( age <= 8 )) && pass_ restore-test "last restore test ${age} day(s) ago" || warn_ restore-test "last restore test ${age} days ago: sudo ./backup.sh --verify-scheduled, journalctl -u virelo-backup-verify"
+elif [[ -f $stamp ]]; then
+  warn_ restore-test "no weekly restore test has run yet: sudo ./backup.sh --install-timer (adds it), or sudo ./backup.sh --verify-scheduled"
+fi
 # Off-site copy (backup.sh --offsite-setup). Configured: it must be recent. Not configured: a reminder only.
 if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env ]]; then
   ostamp=$VIRELO_DATA_DIR/backups/last-offsite-success

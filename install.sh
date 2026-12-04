@@ -355,7 +355,9 @@ EOF
 
 enable_backups() {
   step "Backups"
-  [[ -f /etc/systemd/system/virelo-backup.timer ]] && { ok "Daily backup timer already enabled"; return 0; }
+  if [[ -f /etc/systemd/system/virelo-backup.timer && -f /etc/systemd/system/virelo-backup-verify.timer ]]; then
+    ok "Daily backup and weekly restore test timers already enabled"; return 0
+  fi
   "$VIRELO_ROOT/backup.sh" --install-timer
 }
 

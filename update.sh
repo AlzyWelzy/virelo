@@ -134,6 +134,10 @@ step "Re-applying host configuration"
 # Keeps the install's mode (--cpu-only is remembered in virelo.env) and recomputes GPU-derived settings.
 "$VIRELO_ROOT/install.sh" --skip-stack -y >/dev/null || fail "install.sh --skip-stack failed; run it to see why"
 ok "host and configuration up to date"
+# Installs from before the weekly restore test have only the daily backup timer: add the weekly one.
+if [[ -f /etc/systemd/system/virelo-backup.timer && ! -f /etc/systemd/system/virelo-backup-verify.timer ]]; then
+  "$VIRELO_ROOT/backup.sh" --install-timer >/dev/null && ok "weekly restore test timer added"
+fi
 CPU_ONLY=0; [[ $(env_get VIRELO_PROFILES) == *cpu* ]] && CPU_ONLY=1
 
 prepare_images --pull-base

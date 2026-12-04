@@ -5,7 +5,7 @@
 #   sudo ./backup.sh                  # back up now
 #   sudo ./backup.sh --list           # list snapshots
 #   sudo ./backup.sh --verify         # restore the latest snapshot into a throwaway database and check it
-#   sudo ./backup.sh --install-timer  # back up daily at ~03:30 (systemd timer)
+#   sudo ./backup.sh --install-timer  # back up daily at ~03:30, test-restore weekly (systemd timers)
 #   sudo ./backup.sh --remove-timer
 #   sudo ./backup.sh --offsite-setup <repo>  # also copy every snapshot to an off-site restic repository
 #   sudo ./backup.sh --offsite-list   # list off-site snapshots
@@ -66,9 +66,45 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
+  # Weekly restore test (decision D-40): restore the latest snapshot into a throwaway database and compare,
+  # and the same from the off-site copy when one is configured.
+  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup-verify.service <<UNIT
+[Unit]
+Description=Virelo weekly restore test
+After=virelo.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$VIRELO_ROOT/backup.sh --verify-scheduled
+Nice=10
+IOSchedulingClass=idle
+UNIT
+  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup-verify.timer <<UNIT
+[Unit]
+Description=Weekly Virelo restore test
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
   systemctl daemon-reload
-  systemctl enable --now virelo-backup.timer >/dev/null
-  ok "Daily backup enabled: systemctl list-timers virelo-backup.timer"
+  systemctl enable --now virelo-backup.timer virelo-backup-verify.timer >/dev/null
+  ok "Daily backup and weekly restore test enabled: systemctl list-timers 'virelo-backup*'"
+}
+
+# The weekly restore test: the local snapshot, then the off-site one if configured. Records success.
+verify_scheduled() {
+  ( verify_latest ) || fail "restore test of the latest local snapshot FAILED"
+  if offsite_configured; then
+    ( verify_latest offsite ) || fail "restore test of the latest off-site snapshot FAILED"
+  fi
+  touch "$VIRELO_DATA_DIR/backups/last-verify-success"
+  ok "Restore test passed"
 }
 
 verify_latest() { # verify_latest [offsite]
@@ -105,6 +141,7 @@ verify_latest() { # verify_latest [offsite]
 
 case ${1:-} in
   --verify) if [[ ${2:-} == --offsite ]]; then verify_latest offsite; else verify_latest; fi; exit 0 ;;
+  --verify-scheduled) verify_scheduled; exit 0 ;;
   --list) ensure_restic; restic snapshots; exit 0 ;;
   --offsite-setup) ensure_restic; offsite_setup "${2:-}" "$REPO" "$PASSFILE"
                    info "The next backup copies all snapshots; to do it now: sudo ./backup.sh"; exit 0 ;;
@@ -112,8 +149,8 @@ case ${1:-} in
   --offsite-remove) rm -f "$OFFSITE_ENV" "$OFFSITE_STAMP"
                     ok "Off-site copying stopped. The remote repository and $OFFSITE_PASSFILE were left as they are."; exit 0 ;;
   --install-timer) install_timer; exit 0 ;;
-  --remove-timer) systemctl disable --now virelo-backup.timer 2>/dev/null || true
-                  rm -f /etc/systemd/system/virelo-backup.{service,timer}; systemctl daemon-reload; ok "Timer removed"; exit 0 ;;
+  --remove-timer) systemctl disable --now virelo-backup.timer virelo-backup-verify.timer 2>/dev/null || true
+                  rm -f /etc/systemd/system/virelo-backup{,-verify}.{service,timer}; systemctl daemon-reload; ok "Timers removed"; exit 0 ;;
   "") ;;
   *) fail "unknown option: $1 (see the header of $0)" ;;
 esac
