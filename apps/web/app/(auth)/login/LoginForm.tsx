@@ -8,9 +8,19 @@ import { AuthCard, AuthLoading } from "@/components/AuthCard";
 import { CodeInput, PasswordInput } from "@/components/PasswordInput";
 import { Alert, Field, SubmitButton } from "@/components/ui";
 import { api, ApiError, errorMessage, isExternalAppPath, safeNext } from "@/lib/api";
+import { DELETION_NOTICE_KEY } from "@/lib/collab";
 import type { Me } from "@/lib/types";
 
 type Step = "checking" | "credentials" | "mfa" | "not_admin";
+
+/** Signing in cancelled a scheduled account deletion: the app shows a one-time notice after redirecting. */
+function rememberDeletionCancelled() {
+  try {
+    window.sessionStorage.setItem(DELETION_NOTICE_KEY, "1");
+  } catch {
+    /* storage unavailable: the notice is a courtesy */
+  }
+}
 
 const STATUS_TITLES: Record<string, { title: string; kind: "warning" | "danger" }> = {
   email_unverified: { title: "Confirm your email first", kind: "warning" },
@@ -80,10 +90,11 @@ export function LoginForm() {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ mfa_required: boolean }>("/auth/login", {
+      const res = await api<{ mfa_required: boolean; deletion_cancelled?: boolean }>("/auth/login", {
         body: { email: email.trim(), password },
         redirectOn401: false,
       });
+      if (res.deletion_cancelled) rememberDeletionCancelled();
       if (res.mfa_required) {
         setCode("");
         setStep("mfa");
@@ -103,7 +114,8 @@ export function LoginForm() {
     setBusy(true);
     setError(null);
     try {
-      await api("/auth/login/mfa", { body: { code }, redirectOn401: false });
+      const res = await api<{ ok: boolean; deletion_cancelled?: boolean }>("/auth/login/mfa", { body: { code }, redirectOn401: false });
+      if (res.deletion_cancelled) rememberDeletionCancelled();
       await afterAuth();
     } catch (err) {
       setCode("");

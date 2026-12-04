@@ -6,7 +6,8 @@ import { api, errorMessage } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import type { KnowledgeChunk, KnowledgeDocument } from "@/lib/types";
 import { IconDownload, IconExternal } from "../icons";
-import { Alert, Dialog, ErrorState, LoadingState } from "../ui";
+import { CommentsPanel } from "../collab/Comments";
+import { Alert, Dialog, ErrorState, LoadingState, Tabs } from "../ui";
 import { DocStatusBadge, isHttpUrl } from "./shared";
 
 const PAGE_SIZE = 50;
@@ -20,7 +21,14 @@ function chunkLocation(meta: KnowledgeChunk["meta"]): string {
 }
 
 /** Read-only view of a document's indexed chunks, loaded 50 at a time. */
-export function ChunkViewer({ documentId, onClose }: { documentId: string | null; onClose: () => void }) {
+export function ChunkViewer({ documentId, workspaceId, highlightComment = null, onClose }: {
+  documentId: string | null;
+  workspaceId: string;
+  highlightComment?: string | null;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<"chunks" | "comments">("chunks");
+  useEffect(() => setTab(highlightComment ? "comments" : "chunks"), [documentId, highlightComment]);
   const [doc, setDoc] = useState<KnowledgeDocument | null>(null);
   const [chunks, setChunks] = useState<KnowledgeChunk[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +116,27 @@ export function ChunkViewer({ documentId, onClose }: { documentId: string | null
         <LoadingState label="Loading chunks…" />
       ) : (
         <div className="flex flex-col gap-3">
+          <Tabs
+            tabs={[
+              { value: "chunks", label: "Chunks" },
+              { value: "comments", label: "Comments" },
+            ]}
+            value={tab}
+            onChange={setTab}
+            label="Document view"
+            idBase="doc-view"
+          />
+          <div id="doc-view-panel" role="tabpanel" aria-labelledby={`doc-view-tab-${tab}`} className="flex flex-col gap-3">
+          {tab === "comments" ? (
+            <CommentsPanel
+              workspaceId={workspaceId}
+              targetType="knowledge_document"
+              targetId={doc.id}
+              highlightId={highlightComment}
+              emptyHint="Start a thread about this document. Mention a member with @ to notify them."
+            />
+          ) : (
+          <>
           {doc.status === "failed" && doc.error ? <Alert kind="danger" title="Indexing failed">{doc.error}</Alert> : null}
           {chunks.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border-strong px-4 py-8 text-center text-sm text-muted">
@@ -138,6 +167,9 @@ export function ChunkViewer({ documentId, onClose }: { documentId: string | null
               </button>
             </div>
           ) : null}
+          </>
+          )}
+          </div>
         </div>
       )}
     </Dialog>

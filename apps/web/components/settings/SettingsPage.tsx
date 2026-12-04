@@ -9,6 +9,7 @@ import { useApp } from "@/lib/app-context";
 import { describeUserAgent, formatDate, formatDateTime, relativeTime } from "@/lib/format";
 import type { SessionInfo } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { DeleteAccount, NotificationPreferences, PersonalExport } from "../collab/AccountData";
 import { IconCheckCircle, IconMonitor, IconShield } from "../icons";
 import { CodeInput, MIN_PASSWORD, PasswordHint, PasswordInput } from "../PasswordInput";
 import { Alert, Avatar, ConfirmDialog, CopyButton, ErrorState, Field, Section, SubmitButton } from "../ui";
@@ -383,7 +384,7 @@ export function SettingsPage({ focus }: { focus?: "security" }) {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Account settings</h1>
-            <p className="mt-1 text-sm text-muted">Manage your profile, password, two-factor authentication and sessions.</p>
+            <p className="mt-1 text-sm text-muted">Manage your profile, password, two-factor authentication, sessions, notifications and your data.</p>
           </div>
 
           {adminFlow ? (
@@ -413,6 +414,9 @@ export function SettingsPage({ focus }: { focus?: "security" }) {
           {adminFlow ? null : <TwoFactor onEnabled={bump} continueHref={null} />}
           <ChangePassword onChanged={bump} />
           <Sessions version={sessionsVersion} />
+          <NotificationPreferences />
+          <PersonalExport />
+          <DeleteAccount />
 
           <p className="pb-4 text-center text-xs text-subtle">Virelo · Free and open-source · self-hosted · AGPL-3.0</p>
         </div>
