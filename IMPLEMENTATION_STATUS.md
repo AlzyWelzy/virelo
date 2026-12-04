@@ -1,6 +1,6 @@
 # Implementation status
 
-Milestone 1 (M1) and milestone 2 (M2) state as of 2026-12-04, measured on the reference server (2× NVIDIA L4 24 GB, 16 vCPU,
+Milestone 1 (M1), milestone 2 (M2) and milestone 3 (M3) state as of 2026-12-04, measured on the reference server (2× NVIDIA L4 24 GB, 16 vCPU,
 60 GB RAM, Ubuntu 26.04).
 
 - **VERIFIED** means it was exercised on that server and the evidence is given.
@@ -38,6 +38,26 @@ Nothing on this page is assumed.
 | Model registry, capacity, usage events | **VERIFIED** | `/api/admin/models` lists catalog entries with on-disk status; `/api/admin/capacity` reports queues and disk; `embedding_chars` and `llm_tokens` usage rows recorded. |
 | Files and Knowledge web pages | PARTLY VERIFIED | Typecheck/build pass; flows exercised against a mock API in headless Chromium. Not yet against the live backend. |
 
+## M3 (media, agents, developer platform, identity, collaboration)
+
+All e2e tests below ran on the reference server through Traefik (`infrastructure/tests/e2e.sh tests/e2e`):
+12 passed, 1 skipped (the durability test, which `durability.sh` drives). Migrations `agents_01`,
+`devplatform_01`, `auth_01` and `collab_01` applied to the live database after a `pg_dump`; every
+`tests/sql/rls_*.sql` file (isolation, agents, devplatform, auth, collab) reports PASS on that database.
+
+| Area | Status | Evidence |
+|------|--------|----------|
+| Image generation (FLUX.1-schnell; Qwen-Image), upscale (Real-ESRGAN) | **VERIFIED** | e2e `test_media.py`: a 768×512 PNG with the requested seed and model files recorded in provenance; a 2× upscale to 1536×1024 whose `parent_id` is the source. Benchmarks on GPU1 (L4): FLUX 7.8 s warm, Qwen-Image 27.9 s, upscale 8.8 s (`services/comfyui/README.md`). |
+| Image editing (FLUX.2 klein), video (Wan 2.2 TI2V-5B) | PARTLY VERIFIED | Both templates ran in the media service's own benchmark on the server (edit 7.8 s; a 2 s 1280×704 clip in about 163 s). The `image.edit` and `video.generate` job kinds have unit tests but no e2e run yet. |
+| Speech: text to speech (Kokoro), transcription and subtitles (Whisper large-v3-turbo) | **VERIFIED** | Same test: a WAV voice-over, then transcribed back to text containing the sentence, with `.txt`, `.srt` and `.vtt` assets linked to the audio. |
+| Media isolation and limits | **VERIFIED** | Another user's job that names Alice's image fails with "does not exist in this workspace"; out-of-range input is refused with 422; GPU kinds are refused (409) in CPU mode (unit test). |
+| Chat creates media | **VERIFIED** | The agent calls `create_image` and its answer links the real asset. The first run showed the model inventing an external URL; answers are now corrected after the turn and remote images are never loaded. |
+| Studio web page | NOT VERIFIED | Typecheck and build pass; not yet used in a browser against the live server. |
+| Custom agents, departments, tool approvals, workforce | **VERIFIED** | e2e `test_agents.py`; `rls_agents.sql` PASS. |
+| Webhooks, event log, MCP endpoint, SDKs | **VERIFIED** (API) | e2e `test_devplatform.py` (signed delivery, roles, isolation, MCP with API keys); SDK unit tests (49 Python, 35 TypeScript). Delivery to a real internet endpoint is not tested. |
+| OIDC/OAuth sign-in, passkeys | **VERIFIED** (against test providers) | e2e `test_auth.py` and `test_auth_sso_flow.py` (6 tests: providers, account resolution, linking, a stolen callback URL, passkeys satisfying admin MFA). A security review found 13 issues; all are fixed and tested. Real Google/Microsoft/GitHub sign-in is not tested. |
+| Comments, notifications, exports, import, account deletion, retention, lineage | **VERIFIED** | e2e `test_collab.py` (including three hostile archives refused) and `rls_collab.sql` PASS. Email delivery of notifications is only checked as far as the outbox. |
+
 ## Components
 
 | Area | Status | Notes |
@@ -74,5 +94,5 @@ Nothing on this page is assumed.
 1. **Egress for `fetch_url`.** The worker shares a network with internal services. Connections are pinned to checked public IPs, but a dedicated egress proxy or network would be defence in depth.
 2. **Single-host backups.** Backups sit on the same disk. Copy `/srv/virelo/backups/restic` and `secrets/restic.password` elsewhere; offsite backups are not built.
 3. **Client IP behind non-Cloudflare proxies.** Rate limits key on `CF-Connecting-IP`; another reverse proxy must strip that header (docs/cloudflare-tunnel.md).
-4. **GPU1** now serves embeddings and reranking (TEI, ~1.4 GB each); image, video and voice come with the media services.
-5. **Not built yet:** OIDC SSO, BYO external API keys, tus uploads, RAG, image/voice/video, multi-agent system, coding sandbox, Community Hub (see ROADMAP.md).
+4. **GPU1** serves embeddings and reranking (TEI, ~1.4 GB each), speech (2.8–3.8 GB) and ComfyUI (up to 15.5 GB, one job at a time). A heavy image or video job and transcription can run together; a second ComfyUI job waits in the `gpu1-media` queue.
+5. **Not built yet:** video editing/rendering and brand kits, social media publishing, Community Hub, coding sandbox, visual automation, self-healing operations, admin console for M3 features (in progress on feature branches; see ROADMAP.md).
