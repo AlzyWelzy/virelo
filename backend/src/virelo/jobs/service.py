@@ -24,6 +24,7 @@ DEFAULT_QUOTAS: dict[str, float] = {
     "video_seconds_per_day": 120,
     "speech_seconds_per_day": 3600,
     "documents_per_day": 500,
+    "renders_per_day": 50,
 }
 
 

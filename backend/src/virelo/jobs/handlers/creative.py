@@ -27,6 +27,7 @@ from virelo.services.assets import create_asset
     timeout_s=3600,
     max_attempts=2,
     about="Render a video timeline (clips, transitions, audio, text, captions, brand) to MP4 with FFmpeg",
+    quota="renders_per_day",
 )
 async def video_render(ctx: JobContext, inp: RenderIn) -> dict:
     return await render(ctx, inp)

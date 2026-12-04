@@ -338,7 +338,8 @@ export type QuotaKey =
   | "images_per_day"
   | "video_seconds_per_day"
   | "speech_seconds_per_day"
-  | "documents_per_day";
+  | "documents_per_day"
+  | "renders_per_day";
 
 export type QuotaValues = Partial<Record<QuotaKey, number | null>>;
 

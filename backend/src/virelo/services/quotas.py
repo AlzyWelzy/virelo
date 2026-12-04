@@ -28,6 +28,7 @@ class QuotaValues(BaseModel):
     video_seconds_per_day: int | None = Field(default=None, ge=0)
     speech_seconds_per_day: int | None = Field(default=None, ge=0)
     documents_per_day: int | None = Field(default=None, ge=0)
+    renders_per_day: int | None = Field(default=None, ge=0)
 
 
 QUOTA_KEYS = tuple(QuotaValues.model_fields)

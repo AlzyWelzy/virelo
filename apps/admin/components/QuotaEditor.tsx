@@ -14,6 +14,7 @@ export const QUOTA_FIELDS: { key: QuotaKey; label: string; hint: string; max?: n
   { key: "documents_per_day", label: "Documents per day", hint: "Knowledge-base documents indexed per rolling 24 hours.", group: "Jobs" },
   { key: "images_per_day", label: "Images per day", hint: "Generated images per rolling 24 hours.", group: "Jobs" },
   { key: "video_seconds_per_day", label: "Video seconds per day", hint: "Seconds of generated video per rolling 24 hours.", group: "Jobs" },
+  { key: "renders_per_day", label: "Video renders per day", hint: "Video editor renders (FFmpeg, on the CPU) per rolling 24 hours.", group: "Jobs" },
   { key: "speech_seconds_per_day", label: "Speech seconds per day", hint: "Seconds of speech synthesised or transcribed per rolling 24 hours.", group: "Jobs" },
   { key: "max_storage_gb", label: "Storage (GB)", hint: "Files and generated media this user may store.", decimal: true, group: "Storage" },
   { key: "max_workspaces", label: "Owned workspaces", hint: "Workspaces this user may own.", max: 1000, group: "Storage" },
