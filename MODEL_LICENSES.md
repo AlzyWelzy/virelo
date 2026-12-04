@@ -14,12 +14,26 @@ Licences below were read from each model's Hugging Face model card
 (the `license` field of the card metadata) when this file was written.
 Publishers can change a card; check it again before you rely on it.
 
-## In use (M1)
+## In use
 
-| Model | Hugging Face repo | Role | Licence | Notes |
+| Model | Hugging Face repo @ commit | Role | Licence | Notes |
 | --- | --- | --- | --- | --- |
 | gpt-oss-20b | `openai/gpt-oss-20b` | Default chat model in GPU mode, served by vLLM as `virelo-chat` | Apache-2.0 | The repo also ships a short `USAGE_POLICY` (comply with applicable law). Not gated. About 14 GB downloaded. |
-| Qwen3.5-4B (GGUF, Q4_K_M) | `ggml-org/Qwen3.5-4B-GGUF` (base model `Qwen/Qwen3.5-4B`) | Default chat model in CPU mode, served by llama.cpp | Apache-2.0 | Only the file `Qwen3.5-4B-Q4_K_M.gguf` is downloaded, by `install.sh --cpu-only`. CPU mode is not yet tested end to end. |
+| Qwen3.5-4B (GGUF, Q4_K_M) | `ggml-org/Qwen3.5-4B-GGUF` (base model `Qwen/Qwen3.5-4B`) | Default chat model in CPU mode, served by llama.cpp | Apache-2.0 | Only `Qwen3.5-4B-Q4_K_M.gguf` is downloaded, by `install.sh --cpu-only`. |
+| BGE-M3 | `BAAI/bge-m3` | Embeddings for the knowledge base (TEI) | MIT | PyTorch weights only. |
+| bge-reranker-v2-m3 | `BAAI/bge-reranker-v2-m3` | Reranking search results (TEI) | Apache-2.0 | |
+| FLUX.1 [schnell] fp8 | `Comfy-Org/flux1-schnell` @ `d31e040` (upstream `black-forest-labs/FLUX.1-schnell`) | Fast text-to-image (ComfyUI) | Apache-2.0 | Comfy-Org's single-file repackaging; not gated. |
+| Qwen-Image-2512 fp8, Qwen2.5-VL-7B text encoder, VAE | `Comfy-Org/Qwen-Image_ComfyUI` @ `1f12b17` (upstream `Qwen/Qwen-Image-2512`) | High-quality text-to-image | Apache-2.0 | |
+| Qwen-Image-2512 Lightning 8-step LoRA | `lightx2v/Qwen-Image-2512-Lightning` @ `4609161` | Speeds Qwen-Image up to 8 steps | Apache-2.0 | |
+| FLUX.2 [klein] 4B, Qwen3-4B text encoder, VAE | `Comfy-Org/flux2-klein` @ `5b3abca` (upstream `black-forest-labs/FLUX.2-klein-4B`) | Image editing | Apache-2.0 | |
+| Wan 2.2 TI2V-5B, UMT5-XXL fp8, VAE | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` @ `5df3a4a` (upstream `Wan-AI/Wan2.2-TI2V-5B`) | Text- and image-to-video | Apache-2.0 | |
+| Real-ESRGAN x4plus | `Comfy-Org/Real-ESRGAN_repackaged` @ `5fd49b7` (upstream `xinntao/Real-ESRGAN`) | Image upscaling | BSD-3-Clause | |
+| Kokoro-82M | `hexgrad/Kokoro-82M` @ `f3ff357` | Text to speech | Apache-2.0 | |
+| faster-whisper large-v3-turbo | `mobiuslabsgmbh/faster-whisper-large-v3-turbo` @ `0a363e9` (upstream `openai/whisper-large-v3-turbo`) | Transcription and subtitles | MIT | CTranslate2 conversion. |
+
+The image, video and speech models are downloaded by `services/comfyui/scripts/pull-models.sh` and
+`services/speech/scripts/pull-models.sh`, or one by one from the admin console (Models → Install), each pinned
+to the commit above.
 
 ## Evaluated and not adopted
 
@@ -29,18 +43,9 @@ Publishers can change a card; check it again before you rely on it.
 
 ## Planned
 
-None of these are downloaded or used yet.
-
-| Model | Hugging Face repo | Milestone | Licence |
-| --- | --- | --- | --- |
-| BGE-M3 (embeddings) | `BAAI/bge-m3` | M2 | MIT |
-| bge-reranker-v2-m3 | `BAAI/bge-reranker-v2-m3` | M2 | Apache-2.0 |
-| FLUX.1-schnell (image) | `black-forest-labs/FLUX.1-schnell` | M3 | Apache-2.0. Gated on Hugging Face (automatic approval): store a token with `install.sh --hf-token-file`. |
-| Qwen-Image (image) | `Qwen/Qwen-Image` | M3 | Apache-2.0 |
-| Whisper large-v3-turbo (speech to text) | `openai/whisper-large-v3-turbo` | M3 | MIT |
-| Kokoro-82M (text to speech) | `hexgrad/Kokoro-82M` | M3 | Apache-2.0 |
-| Qwen3-TTS (text to speech) | `Qwen/Qwen3-TTS-12Hz-*` (0.6B and 1.7B variants) | M3 | Apache-2.0 (all variants checked) |
-| Wan 2.2 TI2V-5B (video) | `Wan-AI/Wan2.2-TI2V-5B` | M6 | Apache-2.0 |
+| Model | Hugging Face repo | Licence |
+| --- | --- | --- |
+| Qwen3-TTS (text to speech, voice design) | `Qwen/Qwen3-TTS-12Hz-*` (0.6B and 1.7B variants) | Apache-2.0 (all variants checked) |
 
 ## Deliberately not used
 

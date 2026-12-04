@@ -1,0 +1,91 @@
+{
+  "$license": "SPDX-License-Identifier: AGPL-3.0-or-later",
+  "$schema_version": 1,
+  "title": "Image edit: FLUX.2 [klein] 4B (instruction editing with a reference image)",
+  "kind": "image",
+  "notes": "The input image is resized to about `megapixels` (sides a multiple of 16) and the output has that size. Distilled: 4 steps, no CFG.",
+  "params": {
+    "prompt": {
+      "type": "string",
+      "targets": [
+        [
+          "7",
+          "text"
+        ]
+      ],
+      "required": true,
+      "max_length": 4000,
+      "description": "The edit instruction, e.g. 'make it night time'"
+    },
+    "image": {
+      "type": "image",
+      "targets": [
+        [
+          "4",
+          "image"
+        ]
+      ],
+      "required": true,
+      "description": "Image to edit (PNG, JPEG or WebP)"
+    },
+    "megapixels": {
+      "type": "float",
+      "targets": [
+        [
+          "5",
+          "megapixels"
+        ]
+      ],
+      "default": 1.0,
+      "min": 0.25,
+      "max": 2.0
+    },
+    "steps": {
+      "type": "int",
+      "targets": [
+        [
+          "11",
+          "steps"
+        ]
+      ],
+      "default": 4,
+      "min": 1,
+      "max": 12
+    },
+    "seed": {
+      "type": "seed",
+      "targets": [
+        [
+          "13",
+          "noise_seed"
+        ]
+      ]
+    }
+  },
+  "outputs": [
+    "17"
+  ],
+  "models": [
+    {
+      "folder": "diffusion_models",
+      "file": "flux-2-klein-4b.safetensors",
+      "repo": "Comfy-Org/flux2-klein",
+      "path": "split_files/diffusion_models/flux-2-klein-4b.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "text_encoders",
+      "file": "qwen_3_4b.safetensors",
+      "repo": "Comfy-Org/flux2-klein",
+      "path": "split_files/text_encoders/qwen_3_4b.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "vae",
+      "file": "flux2-vae.safetensors",
+      "repo": "Comfy-Org/flux2-klein",
+      "path": "split_files/vae/flux2-vae.safetensors",
+      "license": "Apache-2.0"
+    }
+  ]
+}

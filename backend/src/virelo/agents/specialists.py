@@ -137,7 +137,7 @@ async def _delegate(ctx: RunContext[ChatDeps], specialist: str, task: str) -> st
         )
     except Exception as e:  # a failed specialist is reported to the supervisor, not fatal to the turn
         return f"The {spec.title.lower()} could not finish: {type(e).__name__}: {e}"
-    u = result.usage()
+    u = result.usage
     ctx.deps.sub_requests += u.requests
     ctx.deps.sub_input_tokens += u.input_tokens
     ctx.deps.sub_output_tokens += u.output_tokens

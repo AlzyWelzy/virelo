@@ -103,7 +103,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             )
             raise
         new = result.new_messages()
-        u = result.usage()
+        u = result.usage
         title = ""
         if ctx.first_turn:
             title = " ".join(ctx.prompt.split())[:80] or "New conversation"

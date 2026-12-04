@@ -123,6 +123,23 @@ The scheduler works through **resource queues**. Each queue is served by workers
 so one heavy media job runs on the media GPU at a time while CPU work runs in parallel. If a worker dies,
 its job retries automatically after a heartbeat timeout.
 
+### Media job kinds
+
+Image, video and speech generation run as jobs on the media GPU (GPU installs only). Each output is stored as
+a new asset with `source: "generated"`, `provenance` (template, model files, parameters, seed, timings) and,
+for edits, upscales, image-to-video and transcripts, `parent_id` pointing at the input file.
+
+| Kind | Queue | Input (main fields) | Output |
+|------|-------|---------------------|--------|
+| `image.generate` | gpu1-media | `prompt`, `model` (`fast` = FLUX.1-schnell, `quality` = Qwen-Image), `width`, `height` (256–2048), `seed`, `count` (1–4), `negative` | `asset_ids`, `seeds` |
+| `image.edit` | gpu1-media | `image_asset_id`, `prompt` (the instruction), `megapixels`, `seed` | `asset_ids` |
+| `image.upscale` | gpu1-media | `image_asset_id`, `factor` (2 or 4) | `asset_ids` |
+| `video.generate` | gpu1-media | `prompt`, `seconds` (0.5–5), `fps`, `orientation`, `steps`, `seed`; `image_asset_id` to animate an image | `asset_ids` (MP4) |
+| `speech.tts` | gpu1-speech | `text` (≤5000 characters), `voice`, `speed`, `lang`, `name` | `asset_ids` (WAV), `duration_s` |
+| `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles` | `.txt`, `.srt` and `.vtt` assets, `text`, `language` |
+
+Input files must belong to the job's workspace. `GET /jobs/kinds` returns the full JSON schema of each input.
+
 ## Knowledge base
 
 | Method | Path | Purpose |

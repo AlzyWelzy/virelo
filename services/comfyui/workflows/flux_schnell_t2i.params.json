@@ -1,0 +1,80 @@
+{
+  "$license": "SPDX-License-Identifier: AGPL-3.0-or-later",
+  "$schema_version": 1,
+  "title": "Text to image: FLUX.1 [schnell], fp8",
+  "kind": "image",
+  "notes": "Distilled for 1-4 steps at CFG 1, so there is no negative prompt.",
+  "params": {
+    "prompt": {
+      "type": "string",
+      "targets": [
+        [
+          "2",
+          "text"
+        ]
+      ],
+      "required": true,
+      "max_length": 4000,
+      "description": "What to generate"
+    },
+    "width": {
+      "type": "int",
+      "targets": [
+        [
+          "4",
+          "width"
+        ]
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 2048,
+      "multiple_of": 16
+    },
+    "height": {
+      "type": "int",
+      "targets": [
+        [
+          "4",
+          "height"
+        ]
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 2048,
+      "multiple_of": 16
+    },
+    "steps": {
+      "type": "int",
+      "targets": [
+        [
+          "5",
+          "steps"
+        ]
+      ],
+      "default": 4,
+      "min": 1,
+      "max": 8
+    },
+    "seed": {
+      "type": "seed",
+      "targets": [
+        [
+          "5",
+          "seed"
+        ]
+      ]
+    }
+  },
+  "outputs": [
+    "7"
+  ],
+  "models": [
+    {
+      "folder": "checkpoints",
+      "file": "flux1-schnell-fp8.safetensors",
+      "repo": "Comfy-Org/flux1-schnell",
+      "path": "flux1-schnell-fp8.safetensors",
+      "license": "Apache-2.0"
+    }
+  ]
+}

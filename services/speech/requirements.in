@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Top-level dependencies of the speech service. requirements.txt is the full lock generated from this file:
+#   uv pip compile requirements.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     --index-strategy unsafe-best-match --emit-index-url -o requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu126
+# CUDA 12 build: CTranslate2 4.9 wheels link against CUDA 12 cuBLAS and cuDNN 9, which these wheels provide.
+torch==2.14.1+cu126
+kokoro==0.9.4
+misaki[en]==0.9.4
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+fastapi==0.165.1
+uvicorn==0.55.0
+python-multipart==0.0.34
+# spaCy English model used by misaki's English G2P. Installed at build time so nothing is fetched at runtime.
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl

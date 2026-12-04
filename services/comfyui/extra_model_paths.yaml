@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Model folders for ComfyUI. /models is the shared models volume (/srv/virelo/models on the host);
+# services/comfyui/scripts/pull-models.sh links downloaded files into these folders.
+virelo:
+  base_path: /models/comfyui
+  is_default: true
+  checkpoints: checkpoints/
+  diffusion_models: diffusion_models/
+  text_encoders: text_encoders/
+  vae: vae/
+  clip_vision: clip_vision/
+  loras: loras/
+  upscale_models: upscale_models/

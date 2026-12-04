@@ -1,0 +1,130 @@
+{
+  "$license": "SPDX-License-Identifier: AGPL-3.0-or-later",
+  "$schema_version": 1,
+  "title": "Text to video: Wan 2.2 TI2V-5B",
+  "kind": "video",
+  "notes": "Native resolution is 1280x704 (720p) at 24 fps; 704x1280 for portrait. Frames must be 4k+1. MP4/H.264 output.",
+  "params": {
+    "prompt": {
+      "type": "string",
+      "targets": [
+        [
+          "5",
+          "text"
+        ]
+      ],
+      "required": true,
+      "max_length": 4000,
+      "description": "What to generate"
+    },
+    "negative": {
+      "type": "string",
+      "targets": [
+        [
+          "6",
+          "text"
+        ]
+      ],
+      "max_length": 4000,
+      "description": "What to avoid"
+    },
+    "width": {
+      "type": "int",
+      "targets": [
+        [
+          "7",
+          "width"
+        ]
+      ],
+      "default": 1280,
+      "min": 320,
+      "max": 1280,
+      "multiple_of": 32
+    },
+    "height": {
+      "type": "int",
+      "targets": [
+        [
+          "7",
+          "height"
+        ]
+      ],
+      "default": 704,
+      "min": 320,
+      "max": 1280,
+      "multiple_of": 32
+    },
+    "frames": {
+      "type": "int",
+      "targets": [
+        [
+          "7",
+          "length"
+        ]
+      ],
+      "default": 49,
+      "min": 5,
+      "max": 121,
+      "description": "Number of frames; must be 4k+1 (49 = 2 s at 24 fps, 121 = 5 s)"
+    },
+    "fps": {
+      "type": "float",
+      "targets": [
+        [
+          "10",
+          "fps"
+        ]
+      ],
+      "default": 24.0,
+      "min": 8.0,
+      "max": 30.0
+    },
+    "steps": {
+      "type": "int",
+      "targets": [
+        [
+          "8",
+          "steps"
+        ]
+      ],
+      "default": 20,
+      "min": 8,
+      "max": 40
+    },
+    "seed": {
+      "type": "seed",
+      "targets": [
+        [
+          "8",
+          "seed"
+        ]
+      ]
+    }
+  },
+  "outputs": [
+    "11"
+  ],
+  "models": [
+    {
+      "folder": "diffusion_models",
+      "file": "wan2.2_ti2v_5B_fp16.safetensors",
+      "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "path": "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "text_encoders",
+      "file": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "path": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "vae",
+      "file": "wan2.2_vae.safetensors",
+      "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "path": "split_files/vae/wan2.2_vae.safetensors",
+      "license": "Apache-2.0"
+    }
+  ]
+}

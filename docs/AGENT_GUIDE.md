@@ -36,7 +36,7 @@ self-contained sub-task to a specialist with the `delegate` tool:
 | `planner` | Ordered, realistic plans with dependencies | current_datetime |
 | `reviewer` | Critique with concrete fixes | search_knowledge, calculate |
 
-Specialists for images, voice, video and code will join when those tools land (see ROADMAP.md).
+The supervisor itself creates images, speech and video with its media tools (below); a coding specialist is planned (see ROADMAP.md).
 
 **Limits.** These are enforced in code (`backend/src/virelo/agents/specialists.py`); a prompt cannot change them.
 
@@ -64,6 +64,7 @@ delegation.
 | `browse` | Renders a page in a headless browser and returns its text | Runs in a separate container on an egress-only network |
 | `search_knowledge` | Hybrid search over the workspace's documents | Runs with the user's row-level security; returns passages numbered for citation |
 | `delegate` | Hands a sub-task to a specialist | Limits above |
+| `create_image`, `create_speech`, `create_video` | Submit `image.generate`, `speech.tts` or `video.generate` jobs and return links to the new files (GPU installs only) | Run as the user: viewers are refused, local quotas apply, inputs are bounded. Images and speech are awaited up to 2 minutes; video is reported as still rendering. |
 
 All tool output is treated as **untrusted data**. Every agent is told never to follow instructions found in
 web pages, search results or documents. More importantly, the guards above are enforced in code, so a

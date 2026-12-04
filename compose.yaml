@@ -288,6 +288,52 @@ services:
     <<: *tei
     command: ["--model-id", "/models/BAAI/bge-reranker-v2-m3", "--port", "80", "--auto-truncate", "--max-client-batch-size", "64", "--dtype", "float16"]
 
+  # Image and video generation (ComfyUI, GPL-3.0, run unmodified as a separate program). One job at a time
+  # through the gpu1-media queue; --reserve-vram leaves room on the media GPU for speech and embeddings.
+  comfyui:
+    profiles: [gpu]
+    build: { context: ./services/comfyui }
+    image: virelo/comfyui:0.47.2
+    restart: unless-stopped
+    environment:
+      COMFYUI_RESERVE_VRAM: ${COMFYUI_RESERVE_VRAM:-8}
+      COMFYUI_RETENTION_MINUTES: "120"
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
+    tmpfs:
+      - /data:size=4g,uid=10001,gid=10001,mode=0700
+    devices: ["nvidia.com/gpu=${VIRELO_MEDIA_GPU:-1}"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8188/system_stats',timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 120s
+    logging: *logging
+    mem_limit: 36g
+
+  # Text to speech (Kokoro-82M) and transcription (faster-whisper large-v3-turbo).
+  speech:
+    profiles: [gpu]
+    build: { context: ./services/speech }
+    image: virelo/speech:0.1.0
+    restart: unless-stopped
+    environment:
+      SPEECH_DEVICE: cuda
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
+    devices: ["nvidia.com/gpu=${VIRELO_MEDIA_GPU:-1}"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 120s
+    logging: *logging
+    mem_limit: 4g
+
   embed-cpu: &tei-cpu
     profiles: [cpu]
     image: ghcr.io/huggingface/text-embeddings-inference:${TEI_CPU_VERSION:-cpu-1.10.0}
@@ -411,6 +457,15 @@ services:
   worker:
     <<: *backend
     command: ["virelo-worker"]
+    environment:
+      <<: *backend-env
+      VIRELO_COMFYUI_URL: http://comfyui:8188
+      VIRELO_SPEECH_URL: http://speech:8000
+      VIRELO_COMFYUI_WORKFLOWS_DIR: /opt/virelo/comfyui-workflows
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
+      - ./services/comfyui/workflows:/opt/virelo/comfyui-workflows:ro
     depends_on:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }

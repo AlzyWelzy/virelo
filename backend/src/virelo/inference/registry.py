@@ -67,7 +67,7 @@ async def sync_catalog() -> None:
                 "gpu": None,
                 "default_for_task": False,
                 "notes": "",
-                **entry,
+                **{k: v for k, v in entry.items() if k != "comfy_links"},
             }
             m = existing.get(e["id"])
             if m is None:
@@ -96,6 +96,31 @@ async def _set(model_id: str, **values: Any) -> None:
         if m:
             for k, v in values.items():
                 setattr(m, k, v)
+
+
+def link_comfy_files(model_id: str) -> list[str]:
+    """Expose a ComfyUI model's files in /models/comfyui/<folder>/ with relative symlinks (as
+    services/comfyui/scripts/pull-models.sh does), so ComfyUI finds them by file name."""
+    entry = next((e for e in CATALOG if e["id"] == model_id), None)
+    if not entry or not entry.get("comfy_links"):
+        return []
+    root = get_settings().models_dir
+    out = []
+    for folder, rel in entry["comfy_links"]:
+        src = model_dir(entry["repo"]) / rel
+        if not src.is_file():
+            raise JobFailed(f"Downloaded model is missing {rel}")
+        dst = root / "comfyui" / folder / Path(rel).name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        target = os.path.relpath(src, dst.parent)
+        if dst.is_symlink() or dst.exists():
+            if dst.is_symlink() and os.readlink(dst) == target:
+                out.append(str(dst.relative_to(root)))
+                continue
+            dst.unlink()
+        dst.symlink_to(target)
+        out.append(str(dst.relative_to(root)))
+    return out
 
 
 def _bytes_under(p: Path) -> int:
@@ -149,5 +174,6 @@ async def install(ctx: JobContext, inp: InstallIn) -> dict:
     except (Exception, SystemExit) as e:
         await _set(inp.model_id, status="failed", error=str(e)[:2000])
         raise JobFailed(f"Download failed: {e}") from e
+    linked = link_comfy_files(inp.model_id)
     await _set(inp.model_id, status="installed", error="")
-    return {"model_id": inp.model_id, "path": str(target), "bytes": _bytes_under(target)}
+    return {"linked": linked, "model_id": inp.model_id, "path": str(target), "bytes": _bytes_under(target)}

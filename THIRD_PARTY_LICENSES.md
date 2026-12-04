@@ -30,6 +30,10 @@ Python and npm libraries are listed in
 | temporal-ui | `temporalio/ui:2.59.0` | temporalio/ui | MIT |
 | llm (GPU profile) | `vllm/vllm-openai` (`VLLM_VERSION`, default `v0.34.0`) | vllm-project/vllm | Apache-2.0 (see note on CUDA below) |
 | llm-cpu (CPU profile) | `ghcr.io/ggml-org/llama.cpp` (`LLAMACPP_VERSION`, default `server`) | ggml-org/llama.cpp | MIT |
+| embed, rerank (GPU profile); embed-cpu, rerank-cpu (CPU profile) | `ghcr.io/huggingface/text-embeddings-inference` (`TEI_GPU_VERSION`, default `89-1.10.0`; `TEI_CPU_VERSION`, default `cpu-1.10.0`) | huggingface/text-embeddings-inference | Apache-2.0 (GPU image: see note on CUDA below) |
+| searxng | `searxng/searxng` (`SEARXNG_VERSION`, default `2026.12.3-44427d4a8`) | searxng/searxng | **AGPL-3.0-or-later** |
+| comfyui (GPU profile) | `virelo/comfyui:0.47.2`, built from `services/comfyui` | Comfy-Org/ComfyUI v0.47.2 | **GPL-3.0** (see note below) |
+| speech (GPU profile) | `virelo/speech:0.1.0`, built from `services/speech` | hexgrad/kokoro, SYSTRAN/faster-whisper, OpenNMT/CTranslate2 | Apache-2.0 (kokoro), MIT (faster-whisper, CTranslate2, misaki); the image also contains espeak-ng (**GPL-3.0-or-later**) |
 | prometheus | `prom/prometheus:v3.16.0` | prometheus/prometheus | Apache-2.0 |
 | node-exporter | `prom/node-exporter:v1.13.1` | prometheus/node_exporter | Apache-2.0 |
 | dcgm-exporter (GPU profile) | `nvidia/dcgm-exporter` (`DCGM_EXPORTER_VERSION`, default `4.10.0`) | NVIDIA/dcgm-exporter, NVIDIA/DCGM | Apache-2.0 (see note on CUDA below) |
@@ -43,6 +47,19 @@ Notes:
   supplies configuration files (`infrastructure/monitoring/`). If you modify
   Grafana or Loki themselves and let others use them over a network, the AGPL
   obliges you to offer your modified source, as it does for Virelo.
+- **ComfyUI is GPL-3.0.** Virelo builds it unmodified from the pinned v0.47.2
+  release tarball (SHA-256 checked in `services/comfyui/Dockerfile`) and runs it
+  as a separate program that the worker talks to over HTTP; Virelo does not
+  link to or import ComfyUI code. Its Comfy-Org pip packages (`comfy-aimdo`,
+  `comfyui-frontend-package`, `comfyui-embedded-docs`) are GPL-3.0 as well; its
+  other dependencies are MIT, BSD or Apache-2.0. If you redistribute the built
+  image, the GPL obliges you to offer ComfyUI's source (the upstream tarball).
+- **espeak-ng** (GPL-3.0-or-later) is bundled in the speech image through the
+  `espeakng-loader` package; Kokoro's phonemizer loads it as a fallback for
+  words its English dictionary lacks and for non-English text. The speech
+  service's own code is AGPL-3.0-or-later, which is compatible.
+- **SearXNG is AGPL-3.0-or-later** and runs unmodified with Virelo's settings
+  file (`services/searxng/`).
 - **Grafana Alloy is Apache-2.0, not AGPL.** Its upstream repository's
   `LICENSE` file is the Apache License 2.0.
 - **pgvector and PostgreSQL** both use the PostgreSQL License, a permissive

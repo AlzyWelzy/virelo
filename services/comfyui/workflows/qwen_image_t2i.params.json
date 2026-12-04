@@ -1,0 +1,113 @@
+{
+  "$license": "SPDX-License-Identifier: AGPL-3.0-or-later",
+  "$schema_version": 1,
+  "title": "Text to image: Qwen-Image-2512, fp8, Lightning 8-step LoRA",
+  "kind": "image",
+  "notes": "Best text rendering of the bundled models. The 20 GB fp8 transformer does not fit next to other services on a 24 GB card, so ComfyUI streams part of it from system RAM each step. Native sizes: 1328x1328, 1664x928, 928x1664, 1472x1104, 1104x1472.",
+  "params": {
+    "prompt": {
+      "type": "string",
+      "targets": [
+        [
+          "6",
+          "text"
+        ]
+      ],
+      "required": true,
+      "max_length": 4000,
+      "description": "What to generate"
+    },
+    "negative": {
+      "type": "string",
+      "targets": [
+        [
+          "7",
+          "text"
+        ]
+      ],
+      "max_length": 4000,
+      "description": "What to avoid"
+    },
+    "width": {
+      "type": "int",
+      "targets": [
+        [
+          "8",
+          "width"
+        ]
+      ],
+      "default": 1328,
+      "min": 512,
+      "max": 1664,
+      "multiple_of": 16
+    },
+    "height": {
+      "type": "int",
+      "targets": [
+        [
+          "8",
+          "height"
+        ]
+      ],
+      "default": 1328,
+      "min": 512,
+      "max": 1664,
+      "multiple_of": 16
+    },
+    "steps": {
+      "type": "int",
+      "targets": [
+        [
+          "9",
+          "steps"
+        ]
+      ],
+      "default": 8,
+      "min": 4,
+      "max": 12,
+      "description": "The Lightning LoRA is trained for 8 steps"
+    },
+    "seed": {
+      "type": "seed",
+      "targets": [
+        [
+          "9",
+          "seed"
+        ]
+      ]
+    }
+  },
+  "outputs": [
+    "11"
+  ],
+  "models": [
+    {
+      "folder": "diffusion_models",
+      "file": "qwen_image_2512_fp8_e4m3fn.safetensors",
+      "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+      "path": "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "loras",
+      "file": "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors",
+      "repo": "lightx2v/Qwen-Image-2512-Lightning",
+      "path": "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "text_encoders",
+      "file": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+      "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "license": "Apache-2.0"
+    },
+    {
+      "folder": "vae",
+      "file": "qwen_image_vae.safetensors",
+      "repo": "Comfy-Org/Qwen-Image_ComfyUI",
+      "path": "split_files/vae/qwen_image_vae.safetensors",
+      "license": "Apache-2.0"
+    }
+  ]
+}
