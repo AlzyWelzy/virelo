@@ -25,3 +25,4 @@ backend/tests/.run-started
 .idea/
 .vscode/
 *.swp
+backend/tests/.reboot-run
