@@ -39,12 +39,15 @@ Format answers in Markdown. If you are unsure, say so instead of guessing.
 
 _s = get_settings()
 
+# Also used by the API to subscribe to a run's event stream (api/routers/chat.py).
+durability = make_durability(EVENT_TOPIC)
+
 chat_agent: Agent[ChatDeps, str] = Agent(
     build_model(),
     name="virelo_chat",
     deps_type=ChatDeps,
     instructions=INSTRUCTIONS,
     tools=[*ALL_TOOLS, *RESEARCH_TOOLS, search_knowledge, delegate],
-    capabilities=[make_durability(EVENT_TOPIC)],
+    capabilities=[durability],
     model_settings={"max_tokens": _s.agent_max_output_tokens, "temperature": 0.6},
 )

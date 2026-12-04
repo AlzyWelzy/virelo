@@ -159,13 +159,15 @@ async def deliver_email(outbox_id: str) -> str:
                 .values(status="not_configured", error="No email provider configured")
             )
         return "not_configured"
-    except Exception as e:  # recorded, then retried by Temporal
+    except Exception as e:  # recorded, then retried by Temporal unless the failure is permanent
         async with db_session(is_admin=True) as s:
             await s.execute(
                 update(EmailOutbox)
                 .where(EmailOutbox.id == uuid.UUID(outbox_id))
                 .values(status="failed", error=f"{type(e).__name__}: {e}"[:2000])
             )
+        if email_service.is_permanent(e):
+            raise ApplicationError(f"permanent delivery failure: {e}", non_retryable=True) from e
         raise
     async with db_session(is_admin=True) as s:
         await s.execute(

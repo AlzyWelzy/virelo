@@ -88,3 +88,20 @@ def test_totp():
     assert not totp.verify(secret, wrong)
     assert not totp.verify(secret, "abc")
     assert "issuer=Virelo" in totp.provisioning_uri(secret, "a@example.com")
+
+
+def test_chat_event_stream_capability_is_importable():
+    # The API subscribes to run events through the chat agent's durability capability.
+    from virelo.agents.chat import EVENT_TOPIC, durability
+
+    assert EVENT_TOPIC == "chat-events" and durability is not None
+
+
+def test_permanent_email_failures_are_not_retried():
+    import smtplib
+
+    from virelo.services.email import is_permanent
+
+    assert is_permanent(smtplib.SMTPRecipientsRefused({"a@example.com": (501, b"5.1.5 reserved")}))
+    assert not is_permanent(smtplib.SMTPRecipientsRefused({"a@example.org": (451, b"try later")}))
+    assert not is_permanent(TimeoutError())

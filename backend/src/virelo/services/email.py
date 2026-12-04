@@ -60,6 +60,17 @@ def _smtp_send(cfg: dict[str, Any], secret: dict[str, Any], msg: EmailMessage) -
             pass
 
 
+def is_permanent(e: BaseException) -> bool:
+    """A 5xx SMTP reply for every recipient (or a 4xx API rejection) will not succeed on retry."""
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        return all(int(code) >= 500 for code, _msg in e.recipients.values())
+    if isinstance(e, smtplib.SMTPResponseException):
+        return e.smtp_code >= 500
+    if isinstance(e, httpx.HTTPStatusError):
+        return 400 <= e.response.status_code < 500 and e.response.status_code not in (408, 429)
+    return False
+
+
 async def deliver(cfg: dict[str, Any], secret: dict[str, Any], to: str, subject: str, body: str) -> str:
     """Send one message. Returns the provider name. Raises on failure."""
     provider = cfg.get("provider")
