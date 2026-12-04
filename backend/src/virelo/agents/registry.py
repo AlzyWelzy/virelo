@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from virelo.agents.attachment_tools import read_attachment
 from virelo.agents.coding_tools import READ_TOOLS as CODE_READ_TOOLS
 from virelo.agents.coding_tools import WRITE_TOOLS as CODE_WRITE_TOOLS
 from virelo.agents.http_tool import http_request
@@ -79,6 +80,14 @@ TOOLS: list[ToolInfo] = [
         "low",
         "knowledge",
         search_knowledge,
+    ),
+    ToolInfo(
+        "read_attachment",
+        "Read attachments",
+        "Reads the text of files attached to a chat message (as the user; same workspace only).",
+        "low",
+        "knowledge",
+        read_attachment,
     ),
     ToolInfo(
         "web_search",

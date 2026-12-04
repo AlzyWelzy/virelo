@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from temporalio.client import WorkflowExecutionStatus
 
+from virelo.agents.attachment_tools import MAX_ATTACHMENTS, AttachmentError, attachment_parts
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.config import get_settings
@@ -51,6 +52,7 @@ def msg_out(m: Message) -> dict:
         "content": m.content,
         "parts": m.parts,
         "run_id": str(m.run_id) if m.run_id else None,
+        "created_by": str(m.created_by) if m.created_by else None,
         "created_at": m.created_at.isoformat(),
     }
 
@@ -167,6 +169,8 @@ async def delete_conversation(conv_id: uuid.UUID, p: Principal = Depends(current
 
 class MessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
+    # Files uploaded to the workspace first (assets); the agent reads them with read_attachment.
+    attachments: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
 
 
 async def _admit(s, p: Principal) -> None:
@@ -217,6 +221,10 @@ async def send_message(
             raise HTTPException(
                 409, "Wait for the current answer to finish (or stop it) before sending another message."
             )
+        try:
+            parts = await attachment_parts(s, c.workspace_id, body.attachments)
+        except AttachmentError as e:
+            raise HTTPException(422, str(e)) from e
         await _admit(s, p)
         run = Run(
             workspace_id=c.workspace_id,
@@ -233,6 +241,7 @@ async def send_message(
             conversation_id=c.id,
             role="user",
             content=body.content,
+            parts=parts,
             run_id=run.id,
             created_by=p.user.id,
         )

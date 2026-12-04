@@ -21,6 +21,7 @@ with workflow.unsafe.imports_passed_through():
     )
 
     from virelo.agents.activities import load_turn_agents, record_invocation
+    from virelo.agents.attachment_tools import ATTACHMENT_MARKER
     from virelo.agents.chat import chat_agent
     from virelo.agents.custom import CUSTOM_AGENTS, apply_spec, custom_chat_agent, model_settings_for
     from virelo.agents.deps import ChatDeps
@@ -156,7 +157,9 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             output = ensure_media_links(output, tool_media_links(new))
         title = ""
         if ctx.first_turn:
-            title = " ".join(ctx.prompt.split())[:80] or "New conversation"
+            # The title comes from the user's own words, not the note listing attached files.
+            words = ctx.prompt.split(ATTACHMENT_MARKER, 1)[0]
+            title = " ".join(words.split())[:80] or "New conversation"
         await workflow.execute_activity(
             save_chat_turn,
             TurnResult(

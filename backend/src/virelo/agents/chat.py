@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pydantic_ai import Agent, RunContext
 
+from virelo.agents.attachment_tools import ATTACHMENT_TOOLS
 from virelo.agents.common import build_model, make_durability
 from virelo.agents.deps import ChatDeps
 from virelo.agents.knowledge_tools import search_knowledge
@@ -30,6 +31,7 @@ Be accurate and direct. Use tools when they help:
 - web_search for current or factual information you are not sure of, then browse (JavaScript pages) or
   fetch_url (plain pages) to read the best results before answering,
 - search_knowledge for questions about the user's own documents and knowledge base,
+- read_attachment to read files the user attached to their message,
 - delegate to hand a substantial, self-contained sub-task to a specialist (research brief, analysis,
   long draft, plan, review). Answer simple questions yourself.
 - create_video_edit when the user asks to cut, combine, subtitle or resize existing clips, images and audio
@@ -76,6 +78,7 @@ chat_agent: Agent[ChatDeps, str] = Agent(
         *ALL_TOOLS,
         *RESEARCH_TOOLS,
         search_knowledge,
+        *ATTACHMENT_TOOLS,
         delegate,
         *CREATIVE_TOOLS,
         *(MEDIA_TOOLS if _HAS_MEDIA else []),
