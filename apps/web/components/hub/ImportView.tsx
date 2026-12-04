@@ -469,6 +469,13 @@ function ImportDetail({ ws, importId, onClose, onInstalled }: { ws: Workspace; i
         </ul>
       </Section>
 
+      {writable && blocked ? (
+        <div className="card flex justify-end p-4">
+          <button type="button" className="btn btn-secondary" onClick={() => setDiscarding(true)}>
+            Discard
+          </button>
+        </div>
+      ) : null}
       {writable && !blocked ? (
         <div className="card flex flex-col gap-3 p-4">
           {analysis.requires.acknowledge_unverified ? (

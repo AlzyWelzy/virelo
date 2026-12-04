@@ -270,10 +270,17 @@ function SourcesSection({ defaultUrl, refreshHours }: { defaultUrl: string; refr
     setRowError(null);
     try {
       await fn();
-      reload(true);
+      await reload(true);
     } catch (err) {
       setRowError(errorMessage(err));
     }
+  };
+  // Show the new switch position at once; it reverts if the request fails.
+  const [toggling, setToggling] = useState<Record<string, boolean>>({});
+  const toggle = async (s: Source, enabled: boolean) => {
+    setToggling((t) => ({ ...t, [s.id]: enabled }));
+    await act(() => api(`/admin/hub/sources/${s.id}`, { method: "PATCH", body: { enabled } }));
+    setToggling(({ [s.id]: _, ...rest }) => rest);
   };
 
   return (
@@ -336,15 +343,16 @@ function SourcesSection({ defaultUrl, refreshHours }: { defaultUrl: string; refr
                       type="checkbox"
                       className="h-4 w-4 accent-[var(--accent)]"
                       aria-label={`Enable ${s.name}`}
-                      checked={s.enabled}
-                      onChange={(e) => act(() => api(`/admin/hub/sources/${s.id}`, { method: "PATCH", body: { enabled: e.target.checked } }))}
+                      checked={toggling[s.id] ?? s.enabled}
+                      disabled={s.id in toggling}
+                      onChange={(e) => toggle(s, e.target.checked)}
                     />
                   </td>
                   <td className="whitespace-nowrap text-right">
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      disabled={!s.enabled}
+                      disabled={!(toggling[s.id] ?? s.enabled)}
                       onClick={() => act(() => api(`/admin/hub/sources/${s.id}/refresh`, { method: "POST" }))}
                     >
                       <IconRefresh size={14} /> Refresh

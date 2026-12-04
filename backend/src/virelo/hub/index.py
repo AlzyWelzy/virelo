@@ -39,6 +39,21 @@ class FetchError(Exception):
     pass
 
 
+def _reason(e: BaseException) -> str:
+    """A short, readable cause for a failed download (no internal details)."""
+    import socket
+
+    if isinstance(e, socket.gaierror) or "gaierror" in type(e).__name__.lower():
+        return "the host name could not be resolved"
+    if isinstance(e, (httpx.TimeoutException, TimeoutError)):
+        return "the server did not answer in time"
+    if isinstance(e, (httpx.ConnectError, httpcore.ConnectError, ConnectionError)):
+        return "could not connect to the server"
+    if isinstance(e, httpx.HTTPError):
+        return "the connection failed"
+    return type(e).__name__
+
+
 def check_index_url(url: str) -> str | None:
     """A reason the URL can't be a Hub index (or package) location, or None."""
     p = urlparse(url)
@@ -215,7 +230,7 @@ async def fetch(
     except ValueError as e:  # refused address
         raise FetchError(f"{urlparse(current).hostname}: {e}") from None
     except (httpx.HTTPError, httpcore.ConnectError, OSError) as e:
-        raise FetchError(f"Could not fetch {current}: {type(e).__name__}") from None
+        raise FetchError(f"Could not fetch {current}: {_reason(e)}") from None
 
 
 async def fetch_package(
