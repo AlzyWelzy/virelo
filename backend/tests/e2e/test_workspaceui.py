@@ -49,7 +49,10 @@ def wait_done(c, run_id: str) -> dict:
 
 def signup_with_email(db, admin, email: str):
     c = client()
-    assert c.post("/api/auth/signup", json={"email": email, "password": PW, "name": "Invitee"}).status_code == 201
+    assert (
+        c.post("/api/auth/signup", json={"email": email, "password": PW, "name": "Invitee"}).status_code
+        == 201
+    )
     r = c.post("/api/auth/verify-email", json={"token": outbox_token(db, email, "/verify-email")})
     assert r.json()["status"] == "pending_approval", r.text
     users = admin.get("/api/admin/users", params={"status": "pending_approval", "q": email}).json()
@@ -77,7 +80,9 @@ def test_workspace_experience(owner_db):
     assert usage["max_workspaces"]["used"] == 1
 
     # --- attach a file to a message; the agent reads it with read_attachment
-    r = alice.post(f"/api/workspaces/{ws}/assets", files={"file": ("launch-notes.md", NOTES, "text/markdown")})
+    r = alice.post(
+        f"/api/workspaces/{ws}/assets", files={"file": ("launch-notes.md", NOTES, "text/markdown")}
+    )
     assert r.status_code == 201, r.text
     asset = r.json()
     assert alice.get("/api/me/onboarding").json()["upload"] is True
@@ -103,7 +108,9 @@ def test_workspace_experience(owner_db):
     full = alice.get(f"/api/conversations/{conv['id']}").json()
     answer = full["messages"][-1]
     assert answer["role"] == "assistant"
-    assert any(p["type"] == "tool_call" and p["name"] == "read_attachment" for p in answer["parts"]), answer["parts"]
+    assert any(p["type"] == "tool_call" and p["name"] == "read_attachment" for p in answer["parts"]), answer[
+        "parts"
+    ]
     assert "tuesday" in answer["content"].lower(), answer["content"]
     assert "attached" not in full["title"].lower()  # the title comes from the user's words only
 
@@ -119,10 +126,15 @@ def test_workspace_experience(owner_db):
     # --- edit and resend: new text, attachments removed
     r = alice.post(
         f"/api/conversations/{conv['id']}/retry",
-        json={"content": "Use the calculate tool: what is 12 * 12? Reply with just the number.", "attachments": []},
+        json={
+            "content": "Use the calculate tool: what is 12 * 12? Reply with just the number.",
+            "attachments": [],
+        },
     )
     assert r.status_code == 201, r.text
-    assert r.json()["message"]["parts"] == [] and r.json()["message"]["content"].startswith("Use the calculate")
+    assert r.json()["message"]["parts"] == [] and r.json()["message"]["content"].startswith(
+        "Use the calculate"
+    )
     assert wait_done(alice, r.json()["run"]["id"])["status"] == "succeeded"
     msgs = alice.get(f"/api/conversations/{conv['id']}").json()["messages"]
     assert len(msgs) == 2 and "144" in msgs[1]["content"], msgs
@@ -130,7 +142,9 @@ def test_workspace_experience(owner_db):
     # --- search: conversation title and message text, file names; wildcards are literal
     found = alice.get(f"/api/workspaces/{ws}/search", params={"q": "launch-notes"}).json()["results"]
     assert [f["id"] for f in found["files"]] == [asset["id"]]
-    found = alice.get(f"/api/workspaces/{ws}/search", params={"q": "12 * 12", "types": "conversations"}).json()
+    found = alice.get(
+        f"/api/workspaces/{ws}/search", params={"q": "12 * 12", "types": "conversations"}
+    ).json()
     assert [c["id"] for c in found["results"]["conversations"]] == [conv["id"]]
     assert set(found["results"]) == {"conversations"}
     assert alice.get(f"/api/workspaces/{ws}/search", params={"q": "%"}).json()["results"]["files"] == []
@@ -139,11 +153,15 @@ def test_workspace_experience(owner_db):
     # --- isolation: bob (another workspace) sees none of it
     assert bob.get(f"/api/workspaces/{ws}/home").status_code == 404
     assert bob.get(f"/api/workspaces/{ws}/search", params={"q": "launch"}).status_code == 404
-    assert bob.get(f"/api/workspaces/{bob_ws}/search", params={"q": "launch"}).json()["results"]["files"] == []
+    assert (
+        bob.get(f"/api/workspaces/{bob_ws}/search", params={"q": "launch"}).json()["results"]["files"] == []
+    )
     assert bob.post(f"/api/conversations/{conv['id']}/retry", json={}).status_code == 404
     assert bob.get(f"/api/workspaces/{ws}/invitations").status_code == 404
     bob_conv = bob.post(f"/api/workspaces/{bob_ws}/conversations", json={}).json()
-    r = bob.post(f"/api/conversations/{bob_conv['id']}/messages", json={"content": "x", "attachments": [asset["id"]]})
+    r = bob.post(
+        f"/api/conversations/{bob_conv['id']}/messages", json={"content": "x", "attachments": [asset["id"]]}
+    )
     assert r.status_code == 422, r.text  # another workspace's file cannot be attached
     assert alice.get(f"/api/workspaces/{bob_ws}/invitations").status_code == 404
 
@@ -169,15 +187,23 @@ def test_workspace_experience(owner_db):
     assert bob.post(f"/api/conversations/{conv['id']}/retry", json={}).status_code == 403
     assert bob.get(f"/api/workspaces/{ws}/invitations").status_code == 403
     assert bob.post(f"/api/workspaces/{ws}/invitations", json={"email": "x@example.com"}).status_code == 403
-    assert alice.post(f"/api/workspaces/{ws}/invitations", json={"email": bob_email}).status_code == 409  # member
+    assert (
+        alice.post(f"/api/workspaces/{ws}/invitations", json={"email": bob_email}).status_code == 409
+    )  # member
 
     # --- a new address: invited before the account exists, accepted after approval; revoke works
     new_email = f"e2e-invitee-{uuid.uuid4().hex[:8]}@{DOMAIN}"
     inv2 = alice.post(f"/api/workspaces/{ws}/invitations", json={"email": new_email, "role": "member"}).json()
-    gone = alice.post(f"/api/workspaces/{ws}/invitations", json={"email": f"e2e-x-{uuid.uuid4().hex[:6]}@{DOMAIN}"}).json()
+    gone = alice.post(
+        f"/api/workspaces/{ws}/invitations", json={"email": f"e2e-x-{uuid.uuid4().hex[:6]}@{DOMAIN}"}
+    ).json()
     assert alice.delete(f"/api/invitations/{gone['id']}").status_code == 204
     listed = {i["id"]: i["status"] for i in alice.get(f"/api/workspaces/{ws}/invitations").json()}
-    assert listed[inv2["id"]] == "pending" and listed[gone["id"]] == "revoked" and listed[inv["id"]] == "accepted"
+    assert (
+        listed[inv2["id"]] == "pending"
+        and listed[gone["id"]] == "revoked"
+        and listed[inv["id"]] == "accepted"
+    )
     newbie = signup_with_email(owner_db, admin, new_email)
     assert [i["id"] for i in newbie.get("/api/me/invitations").json()] == [inv2["id"]]
     r = newbie.post(f"/api/invitations/{inv2['id']}/decline")

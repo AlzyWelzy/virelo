@@ -245,14 +245,11 @@ async def my_usage(p: Principal = Depends(current_principal)) -> dict:
         ),
         item("max_workspaces", int(owned or 0), q.get("max_workspaces"), "workspaces"),
     ]
-    for key, unit in (
-        ("images_per_day", "images"),
-        ("documents_per_day", "documents"),
-        ("speech_seconds_per_day", "seconds"),
-        ("video_seconds_per_day", "seconds"),
-    ):
-        if key in q:
-            items.append(item(key, allowances.get(key, 0.0), q.get(key), unit))
+    # Daily job allowances: every quota key that a job kind counts against (images, renders, speech, ...).
+    units = {"images_per_day": "images", "documents_per_day": "documents", "renders_per_day": "renders"}
+    for key in sorted(k for k in q if k.endswith("_per_day")):
+        unit = units.get(key, "seconds" if "seconds" in key else "items")
+        items.append(item(key, allowances.get(key, 0.0), q.get(key), unit))
     return {"items": items}
 
 

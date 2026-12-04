@@ -15,7 +15,8 @@ SELECT set_config('virelo.user_id', '11111111-1111-1111-1111-111111111111', true
 INSERT INTO workspaces (id, name, created_by, settings)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'A', '11111111-1111-1111-1111-111111111111', '{}');
 INSERT INTO workspace_members (workspace_id, user_id, role) VALUES
-  ('aaaaaaaa-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'owner'),
+  ('aaaaaaaa-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'owner');
+INSERT INTO workspace_members (workspace_id, user_id, role) VALUES
   ('aaaaaaaa-0000-0000-0000-000000000001', '44444444-4444-4444-4444-444444444444', 'admin');
 INSERT INTO workspace_invitations (id, workspace_id, workspace_name, email, role, status, invited_by, expires_at) VALUES
   ('eeeeeeee-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001', 'A', 'rlsw-invitee@TEST.invalid',

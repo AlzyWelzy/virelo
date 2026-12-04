@@ -60,6 +60,7 @@ export const QUOTA_LABELS: Record<string, string> = {
   documents_per_day: "Documents indexed (24 h)",
   speech_seconds_per_day: "Speech seconds (24 h)",
   video_seconds_per_day: "Video seconds (24 h)",
+  renders_per_day: "Video renders (24 h)",
 };
 
 /* ------------------------------------------------------------------ keyboard */

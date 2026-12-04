@@ -51,7 +51,11 @@ def upgrade() -> None:
         postgresql_where=sa.text("status = 'pending'"),
     )
     op.execute(RLS_SQL)
-    op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_invitations TO virelo_app")
+    # Answering or revoking only ever changes the status: no one (invitee or manager) can rewrite the address,
+    # role or workspace of an existing invitation. Policies cannot compare old and new rows; column grants can.
+    op.execute("REVOKE ALL ON workspace_invitations FROM virelo_app")
+    op.execute("GRANT SELECT, INSERT, DELETE ON workspace_invitations TO virelo_app")
+    op.execute("GRANT UPDATE (status, responded_at) ON workspace_invitations TO virelo_app")
 
 
 RLS_SQL = """

@@ -63,9 +63,21 @@ def store(monkeypatch):
 
 def test_note_lists_files_and_marks_them_untrusted():
     parts = [
-        {"type": "attachment", "id": "a1", "name": "report.pdf", "mime": "application/pdf", "size_bytes": 2048},
+        {
+            "type": "attachment",
+            "id": "a1",
+            "name": "report.pdf",
+            "mime": "application/pdf",
+            "size_bytes": 2048,
+        },
         {"type": "tool_call", "id": "x", "name": "y"},  # ignored
-        {"type": "attachment", "id": "a2", "name": "evil\nname.txt", "mime": "text/plain", "size_bytes": 3 * 1024**2},
+        {
+            "type": "attachment",
+            "id": "a2",
+            "name": "evil\nname.txt",
+            "mime": "text/plain",
+            "size_bytes": 3 * 1024**2,
+        },
     ]
     note = at.attachment_note(parts)
     assert note.startswith(at.ATTACHMENT_MARKER)
@@ -76,7 +88,9 @@ def test_note_lists_files_and_marks_them_untrusted():
 
 
 def test_title_is_cut_before_the_note():
-    prompt = "Summarise this" + at.attachment_note([{"type": "attachment", "id": "a", "name": "f.txt", "size_bytes": 1}])
+    prompt = "Summarise this" + at.attachment_note(
+        [{"type": "attachment", "id": "a", "name": "f.txt", "size_bytes": 1}]
+    )
     assert prompt.split(at.ATTACHMENT_MARKER, 1)[0] == "Summarise this"
 
 
@@ -169,7 +183,9 @@ async def test_agent_calls_read_attachment_as_a_tool():
     """With pydantic-ai's TestModel the agent calls the tool; a made-up id is refused before any database access."""
     agent = Agent(TestModel(call_tools=["read_attachment"]), deps_type=ChatDeps, tools=[at.read_attachment])
     res = await agent.run("read it", deps=ChatDeps(user_id=str(U), workspace_id=str(W)))
-    returns = [p.content for m in res.all_messages() for p in m.parts if getattr(p, "part_kind", "") == "tool-return"]
+    returns = [
+        p.content for m in res.all_messages() for p in m.parts if getattr(p, "part_kind", "") == "tool-return"
+    ]
     assert returns and "not a valid attachment id" in returns[0]
 
 

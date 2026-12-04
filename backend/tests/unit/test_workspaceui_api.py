@@ -50,7 +50,10 @@ def test_invitation_out_marks_expired_and_hides_nothing_secret():
     assert out["status"] == "pending" and out["role"] == "member" and out["workspace_name"] == "Finance"
     assert out["invited_by"] == {"id": str(who.id), "name": "Bo", "email": "bo@example.com"}
     assert wu.invitation_out(_inv(expires_at=datetime.now(UTC) - timedelta(seconds=1)))["status"] == "expired"
-    assert wu.invitation_out(_inv(status="accepted", expires_at=datetime.now(UTC) - timedelta(days=9)))["status"] == "accepted"
+    assert (
+        wu.invitation_out(_inv(status="accepted", expires_at=datetime.now(UTC) - timedelta(days=9)))["status"]
+        == "accepted"
+    )
 
 
 def test_invite_email_tells_how_to_join():
@@ -127,11 +130,23 @@ def test_migration_enables_rls_and_chains_correctly():
     src = path.read_text()
     assert 'revision = "workspaceui_01"' in src
     assert "ENABLE ROW LEVEL SECURITY" in src and "TO virelo_app" in src
-    for policy in ("wsinv_read", "wsinv_insert", "wsinv_update_manager", "wsinv_update_invitee", "wsinv_delete"):
+    assert "GRANT UPDATE (status, responded_at) ON workspace_invitations" in src
+    for policy in (
+        "wsinv_read",
+        "wsinv_insert",
+        "wsinv_update_manager",
+        "wsinv_update_invitee",
+        "wsinv_delete",
+    ):
         assert f"CREATE POLICY {policy} ON workspace_invitations" in src
     # Accepting is allowed only for the caller's own row, with the invited role, while the invitation is open.
     accept = src[src.index("CREATE POLICY wm_insert_invited") :]
-    for clause in ("user_id = app_user_id()", "i.role = workspace_members.role", "i.status = 'pending'", "i.expires_at > now()"):
+    for clause in (
+        "user_id = app_user_id()",
+        "i.role = workspace_members.role",
+        "i.status = 'pending'",
+        "i.expires_at > now()",
+    ):
         assert clause in accept
     assert "DROP POLICY IF EXISTS wm_insert_invited" in src
     assert WorkspaceInvitation.__tablename__ == "workspace_invitations"
