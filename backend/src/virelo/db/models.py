@@ -446,3 +446,5 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
