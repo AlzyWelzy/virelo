@@ -4,26 +4,30 @@ What to do when the server, or the disk under `/srv/virelo`, is gone, and
 what you must prepare **before** that happens. How backups work in detail:
 [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md).
 
-> **Status: not verified.** The pieces are built and the database restore is
-> exercised by `backup.sh --verify`, but a rebuild of a lost host from an
-> off-site copy has not been tested end to end. Rehearse it on a spare
-> machine or VM before you rely on it.
+> **Status: partly verified.** Off-site copying, and restoring the latest
+> off-site snapshot's databases into a throwaway Postgres
+> (`backup.sh --verify --offsite`), were tested on the development server. A
+> rebuild of a lost host from an off-site copy has not been tested end to
+> end. Rehearse it on a spare machine or VM before you rely on it.
 
 ## Prepare now
 
-Virelo's backups are local. If the machine is lost, so are they, unless you
-copied them. Have these somewhere other than the server:
+Virelo's backups are local. If the machine is lost, so are they, unless they
+were copied: set up an off-site copy with `sudo ./backup.sh --offsite-setup`
+([how](BACKUP_AND_RESTORE.md#off-site-copies)) or copy the repository
+yourself. Have these somewhere other than the server:
 
 | Item | Where it lives on the server | Why |
 | --- | --- | --- |
-| A recent copy of the restic repository | `/srv/virelo/backups/restic/` | Your data |
+| A recent copy of the restic repository: the off-site repository, or your own copy | off-site, or `/srv/virelo/backups/restic/` | Your data |
+| `backup-offsite.env` and `restic-offsite.password` (with an off-site repository) | `/srv/virelo/secrets/` | Where the off-site repository is, its credentials and its password. Not inside the snapshots. |
 | `restic.password` | `/srv/virelo/secrets/restic.password` | Without it the repository cannot be read. Not inside the snapshots. |
 | `master.key` (recommended) | `/srv/virelo/secrets/master.key` | Inside every snapshot; a separate copy guards against a damaged repository |
 | `virelo.env` (recommended) | `/srv/virelo/config/virelo.env` | Same |
 | The `install.sh` flags you used | | `--public-url`, `--admin-email`, `--cpu-only`, `--hf-token-file` |
 | Your tunnel or reverse-proxy setup | for example `/etc/cloudflared/` | Not part of Virelo or its backups |
 
-Copying: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md#copy-backups-off-the-machine).
+Copying: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md#off-site-copies).
 
 ## What to expect
 
@@ -83,6 +87,23 @@ differences between the two machines:
 
 3. **Put the repository and password back.** If you used a data directory
    other than `/srv/virelo`, use that path throughout.
+
+   *With an off-site repository* (`backup.sh --offsite-setup`), you only need
+   its two files; the data stays where it is until step 7:
+
+   ```sh
+   sudo mkdir -p /srv/virelo/secrets
+   sudo install -m 600 -o root -g root /path/to/saved/backup-offsite.env /srv/virelo/secrets/backup-offsite.env
+   sudo install -m 600 -o root -g root /path/to/saved/restic-offsite.password /srv/virelo/secrets/restic-offsite.password
+   sudo apt install restic
+   ```
+
+   Then use `sudo ./restore.sh --offsite --list` in step 4 to find the
+   snapshot (`dump` the manifest with the repository and password from those
+   files), and `sudo ./restore.sh --offsite <snapshot-id>` in step 7. The
+   installer in step 5 leaves both files in place.
+
+   *With your own copy of the repository*:
 
    ```sh
    sudo mkdir -p /srv/virelo/backups /srv/virelo/secrets

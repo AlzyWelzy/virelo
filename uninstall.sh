@@ -43,11 +43,15 @@ if (( PURGE )); then
     # The backups are kept, so the password that decrypts them must be kept too.
     find "$VIRELO_DATA_DIR" -mindepth 1 -maxdepth 1 ! -name backups ! -name models ! -name secrets -exec rm -rf --one-file-system {} +
     if [[ -d $VIRELO_SECRETS_DIR ]]; then
-      find "$VIRELO_SECRETS_DIR" -mindepth 1 -maxdepth 1 ! -name restic.password -exec rm -rf --one-file-system {} +
+      find "$VIRELO_SECRETS_DIR" -mindepth 1 -maxdepth 1 ! -name restic.password ! -name restic-offsite.password \
+        ! -name backup-offsite.env -exec rm -rf --one-file-system {} +
     fi
     info "Kept $VIRELO_DATA_DIR/backups and $VIRELO_DATA_DIR/models"
     if [[ -s $PASSFILE ]]; then
       warn "Kept the backup password $PASSFILE: without it the backups are unreadable. Copy it off this machine; delete it only together with the backups (--purge-everything)."
+    fi
+    if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env ]]; then
+      warn "Kept the off-site backup settings and password in $VIRELO_SECRETS_DIR (backup-offsite.env, restic-offsite.password). The off-site repository itself is not touched."
     fi
   fi
   ok "Data deleted"

@@ -6,19 +6,23 @@
 #   sudo ./restore.sh --list
 #   sudo ./restore.sh latest
 #   sudo ./restore.sh 1a2b3c4d [--yes]
+#   sudo ./restore.sh --offsite --list       # the same, from the off-site copy (backup.sh --offsite-setup)
+#   sudo ./restore.sh --offsite latest       # e.g. on a new machine after losing the old one
 #
 # Works on the machine the backup came from and on a fresh one (install.sh first, then restore): the
 # database roles are re-keyed to the restored passwords, and settings that describe this machine's
 # hardware are kept from the current installation.
 source "$(dirname "$0")/infrastructure/install/lib.sh"
+source "$(dirname "$0")/infrastructure/install/offsite.sh"
 require_root "$@"
 
-usage() { echo "usage: sudo ./restore.sh <snapshot-id|latest> [--yes]   (list snapshots: --list)"; }
-SNAP=""; YES=0; LIST=0
+usage() { echo "usage: sudo ./restore.sh [--offsite] <snapshot-id|latest> [--yes]   (list snapshots: --list)"; }
+SNAP=""; YES=0; LIST=0; OFFSITE=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     -y|--yes) YES=1; shift ;;
     --list) LIST=1; shift ;;
+    --offsite) OFFSITE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; fail "unknown option: $1" ;;
     *) [[ -z $SNAP ]] || { usage >&2; fail "only one snapshot, please (got $SNAP and $1)"; }; SNAP=$1; shift ;;
@@ -29,7 +33,14 @@ REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
 have restic || fail "restic is not installed (sudo apt install restic)"
-[[ -s $PASSFILE ]] || fail "backup password $PASSFILE missing: put your saved copy there (mode 600)"
+if (( OFFSITE )); then
+  # Restore from the off-site repository: put your saved backup-offsite.env and restic-offsite.password in
+  # the secrets directory first (root, mode 600).
+  offsite_configured || fail "$OFFSITE_ENV missing: put your saved copy there (root, mode 600), and $OFFSITE_PASSFILE too"
+  restic() { offsite_restic "$@"; }
+else
+  [[ -s $PASSFILE ]] || fail "backup password $PASSFILE missing: put your saved copy there (mode 600)"
+fi
 
 (( LIST )) && { restic snapshots --tag virelo; exit 0; }
 [[ -n $SNAP ]] || { usage >&2; fail "no snapshot given"; }
@@ -68,7 +79,9 @@ compose stop web admin api worker temporal-ui temporal grafana seaweedfs >/dev/n
 
 step "Restoring files"
 rsync -a --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
-rsync -a --delete --exclude restic.password "$SRC/secrets/" "$VIRELO_SECRETS_DIR/"
+# The backup passwords and off-site settings are not in snapshots: keep this machine's.
+rsync -a --delete --exclude restic.password --exclude backup-offsite.env --exclude restic-offsite.password \
+  "$SRC/secrets/" "$VIRELO_SECRETS_DIR/"
 rsync -a --delete "$SRC/objects/" "$VIRELO_DATA_DIR/objects/"
 [[ -d $SRC/data/grafana ]] && rsync -a --delete "$SRC/data/grafana/" "$VIRELO_DATA_DIR/data/grafana/"
 for k in "${HOST_KEYS[@]}"; do [[ -z ${HOST[$k]} ]] || env_set "$k" "${HOST[$k]}"; done

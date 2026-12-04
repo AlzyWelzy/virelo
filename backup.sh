@@ -7,13 +7,20 @@
 #   sudo ./backup.sh --verify         # restore the latest snapshot into a throwaway database and check it
 #   sudo ./backup.sh --install-timer  # back up daily at ~03:30 (systemd timer)
 #   sudo ./backup.sh --remove-timer
+#   sudo ./backup.sh --offsite-setup <repo>  # also copy every snapshot to an off-site restic repository
+#   sudo ./backup.sh --offsite-list   # list off-site snapshots
+#   sudo ./backup.sh --verify --offsite      # check the latest OFF-SITE snapshot restores cleanly
+#   sudo ./backup.sh --offsite-remove # stop copying off-site (the remote repository is left untouched)
 #
 # What is backed up: all databases (consistent pg_dump), configuration, secrets (incl. the master
 # encryption key) and object storage. Not backed up: model weights (re-downloadable), metrics and logs.
 #
-# Backups live on this machine under $VIRELO_DATA_DIR/backups/restic. They protect against mistakes and
-# bad updates, NOT against losing the disk: copy that directory and the restic password elsewhere.
+# Backups live on this machine under $VIRELO_DATA_DIR/backups/restic. On their own they protect against
+# mistakes and bad updates, NOT against losing the disk. With --offsite-setup, every backup run also copies its
+# snapshots to a second repository elsewhere (SFTP, S3-compatible, B2, REST server, rclone); see
+# infrastructure/install/offsite.sh and docs/BACKUP_AND_RESTORE.md.
 source "$(dirname "$0")/infrastructure/install/lib.sh"
+source "$(dirname "$0")/infrastructure/install/offsite.sh"
 require_root "$@"
 
 REPO=$VIRELO_DATA_DIR/backups/restic
@@ -64,16 +71,20 @@ UNIT
   ok "Daily backup enabled: systemctl list-timers virelo-backup.timer"
 }
 
-verify_latest() {
+verify_latest() { # verify_latest [offsite]
   ensure_restic
-  local img counts live
+  local img counts live run=restic where="latest snapshot"
+  if [[ ${1:-} == offsite ]]; then
+    offsite_configured || fail "no off-site repository configured (sudo ./backup.sh --offsite-setup <repo>)"
+    run=offsite_restic; where="latest OFF-SITE snapshot"
+  fi
   VERIFY_WORK=$(mktemp -d "$VIRELO_DATA_DIR/backups/verify.XXXXXX"); chmod 700 "$VERIFY_WORK"
   VERIFY_PG="virelo-restore-verify-$$"
   img=$(compose config --images 2>/dev/null | grep -m1 pgvector)
   trap 'docker rm -f "$VERIFY_PG" >/dev/null 2>&1; rm -rf "$VERIFY_WORK"' EXIT
   local work=$VERIFY_WORK pg=$VERIFY_PG
-  step "Verifying the latest snapshot"
-  restic restore -q latest --tag virelo --target "$work" --include "$STAGING"
+  step "Verifying the $where"
+  "$run" restore -q latest --tag virelo --target "$work" --include "$STAGING"
   docker run -d --name "$pg" --network none -e POSTGRES_USER=virelo -e POSTGRES_PASSWORD=verify \
     -v "$work$STAGING:/dumps:ro" "$img" >/dev/null
   for _ in $(seq 1 60); do docker exec "$pg" pg_isready -U virelo -q 2>/dev/null && break; sleep 1; done
@@ -93,8 +104,13 @@ verify_latest() {
 }
 
 case ${1:-} in
-  --verify) verify_latest; exit 0 ;;
+  --verify) if [[ ${2:-} == --offsite ]]; then verify_latest offsite; else verify_latest; fi; exit 0 ;;
   --list) ensure_restic; restic snapshots; exit 0 ;;
+  --offsite-setup) ensure_restic; offsite_setup "${2:-}" "$REPO" "$PASSFILE"
+                   info "The next backup copies all snapshots; to do it now: sudo ./backup.sh"; exit 0 ;;
+  --offsite-list) offsite_configured || fail "no off-site repository configured"; offsite_restic snapshots --tag virelo; exit 0 ;;
+  --offsite-remove) rm -f "$OFFSITE_ENV" "$OFFSITE_STAMP"
+                    ok "Off-site copying stopped. The remote repository and $OFFSITE_PASSFILE were left as they are."; exit 0 ;;
   --install-timer) install_timer; exit 0 ;;
   --remove-timer) systemctl disable --now virelo-backup.timer 2>/dev/null || true
                   rm -f /etc/systemd/system/virelo-backup.{service,timer}; systemctl daemon-reload; ok "Timer removed"; exit 0 ;;
@@ -119,7 +135,9 @@ JSON
 step "Writing snapshot"
 paths=("$STAGING" "$VIRELO_DATA_DIR/config" "$VIRELO_SECRETS_DIR" "$VIRELO_DATA_DIR/objects")
 [[ -d $VIRELO_DATA_DIR/data/grafana ]] && paths+=("$VIRELO_DATA_DIR/data/grafana")
-restic backup -q --tag virelo --exclude "$PASSFILE" "${paths[@]}"
+excludes=(--exclude "$PASSFILE")
+for f in "${OFFSITE_FILES[@]}"; do excludes+=(--exclude "$VIRELO_SECRETS_DIR/$f"); done
+restic backup -q --tag virelo "${excludes[@]}" "${paths[@]}"
 restic forget -q --tag virelo --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
 restic check -q >/dev/null || warn "restic check reported problems: restic -r $REPO check"
 touch "$VIRELO_DATA_DIR/backups/last-success"
@@ -127,4 +145,12 @@ touch "$VIRELO_DATA_DIR/backups/last-success"
 restic snapshots -q --tag virelo --json | jq -r 'sort_by(.time) | last | .short_id // empty' \
   >"$VIRELO_DATA_DIR/backups/last-snapshot" || true
 ok "Backup complete: $(restic snapshots --tag virelo --latest 1 --compact | sed -n 3p | awk '{print $1, $2, $3}')"
-info "Repository: $REPO ($(du -sh "$REPO" | cut -f1)). Copy it and $PASSFILE off this machine for disaster recovery."
+if offsite_configured; then
+  if ! offsite_copy "$REPO" "$PASSFILE"; then
+    warn "The local backup succeeded but the off-site copy FAILED; it is retried on the next run."
+    exit 3 # the timer unit shows as failed, so it gets noticed
+  fi
+else
+  info "Repository: $REPO ($(du -sh "$REPO" | cut -f1)). It is on this machine only: set up an off-site copy"
+  info "with sudo ./backup.sh --offsite-setup <repo>, or copy it and $PASSFILE elsewhere yourself."
+fi

@@ -112,7 +112,7 @@ report PASS on the live database.
 ## Known gaps and risks (to fix next)
 
 1. **Egress for `fetch_url`.** The worker shares a network with internal services. Connections are pinned to checked public IPs, but a dedicated egress proxy or network would be defence in depth.
-2. **Single-host backups.** Backups sit on the same disk. Copy `/srv/virelo/backups/restic` and `secrets/restic.password` elsewhere; offsite backups are not built.
+2. **Off-site backups are opt-in.** Backups sit on the same disk until an administrator runs `sudo ./backup.sh --offsite-setup <repo>`; `doctor.sh` warns while there is no off-site copy. Off-site copy, `--verify --offsite` and the failure path were tested on the server against a local stand-in repository; real SFTP/S3/B2 backends and a full rebuild from an off-site copy are NOT VERIFIED.
 3. **Client IP behind non-Cloudflare proxies.** Rate limits key on `CF-Connecting-IP`; another reverse proxy must strip that header (docs/cloudflare-tunnel.md).
 4. **GPU1** serves embeddings and reranking (TEI, ~1.4 GB each), speech (2.8–3.8 GB) and ComfyUI (up to 15.5 GB, one job at a time). A heavy image or video job and transcription can run together; a second ComfyUI job waits in the `gpu1-media` queue.
 5. **Not built yet:** social media publishing, Community Hub (in progress on feature branches; see ROADMAP.md). Visual automation, operations, the admin console and coding are merged and verified through the API; their web pages have not yet been checked in a browser against the live stack.
