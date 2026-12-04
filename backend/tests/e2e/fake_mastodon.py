@@ -158,8 +158,10 @@ def build(state: State) -> FastAPI:
     return app
 
 
-def own_ip(peer: str = "traefik", port: int = 8000) -> str:
-    """This container's address on the network it shares with Virelo."""
+def own_ip(peer: str = "postgres", port: int = 5432) -> str:
+    """This container's address on the backend network, which the API and the worker are both on (Traefik is
+    only on the edge network, which the worker cannot reach). No packet is sent: a UDP connect only picks the
+    route."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect((socket.gethostbyname(peer), port))
         return s.getsockname()[0]
