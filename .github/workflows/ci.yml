@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (lint, unit tests)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - run: uv sync --locked --group dev
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - name: Unit tests
+        run: uv run pytest -q tests/unit
+
+  database:
+    name: Database (migrations, row-level security)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg19
+        env:
+          POSTGRES_USER: virelo
+          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_DB: virelo
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U virelo" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: virelo
+      PGPASSWORD: ci-owner
+      VIRELO_DATABASE_OWNER_URL: postgresql+psycopg://virelo:ci-owner@localhost:5432/virelo
+      VIRELO_DATABASE_URL: postgresql+psycopg://virelo_app:ci-app@localhost:5432/virelo
+      VIRELO_DB_APP_PASSWORD: ci-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - name: Initialise the database like a fresh install
+        run: |
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          # The same script the postgres container runs on first start (PGHOST points psql at the service).
+          POSTGRES_USER=virelo POSTGRES_DB=virelo bash infrastructure/postgres/init/01-virelo.sh
+      - name: Apply migrations
+        working-directory: backend
+        run: uv sync --locked && uv run virelo-cli db upgrade
+      - name: Row-level security isolation
+        run: psql -d virelo -v ON_ERROR_STOP=1 -tA < tests/sql/rls_isolation.sql | grep -q "PASS"
+
+  frontend:
+    name: Frontend (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: { app: [web, admin] }
+    defaults: { run: { working-directory: "apps/${{ matrix.app }}" } }
+    env: { NEXT_TELEMETRY_DISABLED: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/${{ matrix.app }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+
+  scripts:
+    name: Shell scripts and compose file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          shellcheck -S warning -x install.sh doctor.sh backup.sh restore.sh update.sh uninstall.sh \
+            infrastructure/install/*.sh infrastructure/tests/*.sh infrastructure/inference/*.sh \
+            infrastructure/temporal/*.sh infrastructure/postgres/init/*.sh
+      - name: compose file is valid
+        run: |
+          printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\n' > /tmp/ci.env
+          VIRELO_ENV_FILE=/tmp/ci.env docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu config -q
+
+  licensing:
+    name: Licence headers and forbidden content
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every source file has an SPDX header
+        run: |
+          missing=$(git ls-files '*.py' '*.ts' '*.tsx' '*.sh' '*.sql' '*.yml' '*.yaml' '*.css' '*.alloy' \
+            ':!:**/package-lock.json' ':!:**/next-env.d.ts' ':!:.github/ISSUE_TEMPLATE/*' \
+            | xargs grep -L 'SPDX-License-Identifier' || true)
+          if [ -n "$missing" ]; then echo "Missing SPDX-License-Identifier:"; echo "$missing"; exit 1; fi
+      - name: No billing or telemetry code
+        run: |
+          if git grep -nIiE '\b(stripe|razorpay|paddle)\b|posthog|segment\.io|google-analytics|mixpanel' \
+               -- ':!*.md' ':!.github/workflows/ci.yml' ':!**/package-lock.json'; then
+            echo "Billing/telemetry references found; Virelo has neither (see FOSS_POLICY.md)"; exit 1
+          fi
+
+  sbom:
+    name: SBOM
+    if: github.event_name == 'push'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          artifact-name: virelo-source-sbom.cdx.json
