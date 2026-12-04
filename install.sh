@@ -286,12 +286,15 @@ pull_default_model() {
 
 # Embedding and reranking models for the knowledge base (BAAI/bge-m3 MIT, bge-reranker-v2-m3 Apache-2.0).
 pull_support_models() {
-  local repo
-  for repo in BAAI/bge-m3 BAAI/bge-reranker-v2-m3; do
-    [[ -f $VIRELO_DATA_DIR/models/$repo/.virelo-model.json ]] && { ok "Model present: $repo"; continue; }
+  # bge-m3 publishes only PyTorch weights (pytorch_model.bin); the reranker publishes safetensors.
+  local spec repo
+  for spec in "BAAI/bge-m3|*.safetensors" "BAAI/bge-reranker-v2-m3|*.bin"; do
+    repo=${spec%%|*}
+    [[ -f $VIRELO_DATA_DIR/models/$repo/.virelo-model.json && -f $VIRELO_DATA_DIR/models/$repo/config.json ]] &&
+      ls "$VIRELO_DATA_DIR/models/$repo"/*.{bin,safetensors} >/dev/null 2>&1 && { ok "Model present: $repo"; continue; }
     step "Downloading $repo (~2.3 GB)"
     compose build migrate
-    compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.bin'
+    compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.jpg' --exclude "${spec#*|}"
   done
 }
 

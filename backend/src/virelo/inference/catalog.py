@@ -47,7 +47,7 @@ CATALOG: list[dict[str, Any]] = [
         vram_gb=1.5,
         gpu=1,
         default_for_task=True,
-        exclude=["onnx/*", "imgs/*", "*.bin"],
+        exclude=["onnx/*", "imgs/*", "*.jpg", "*.safetensors"],  # only PyTorch weights are published
         notes="Multilingual dense embeddings, 1024 dimensions, 8k tokens.",
     ),
     dict(
