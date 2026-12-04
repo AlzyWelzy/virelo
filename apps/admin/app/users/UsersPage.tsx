@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useMe } from "@/components/AdminShell";
 import { UserStatusBadge } from "@/components/badges";
+import { formatQuota, QUOTA_FIELDS, UserQuotaDialog } from "@/components/QuotaEditor";
 import { IconCheck, IconDots, IconSearch, IconShield, IconUserPlus, IconUsers } from "@/components/icons";
 import {
   Alert,
@@ -19,9 +20,9 @@ import {
   SubmitButton,
 } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
-import { formatDate, formatNumber, relativeTime } from "@/lib/format";
+import { formatDate, relativeTime } from "@/lib/format";
 import { useApi, useDebounced } from "@/lib/hooks";
-import type { AdminUser, Quotas, UserAction, UserStatus } from "@/lib/types";
+import type { AdminUser, QuotaDefaults, Quotas, UserAction, UserStatus } from "@/lib/types";
 
 type Tab = "pending_approval" | "active" | "suspended" | "rejected" | "all";
 
@@ -193,95 +194,10 @@ function RowActions({ u, selfId, busy, onAction, onQuotas }: {
 
 function quotaSummary(q: Quotas | undefined): string | null {
   if (!q) return null;
-  const parts: string[] = [];
-  if (q.max_concurrent_runs !== undefined) parts.push(`${q.max_concurrent_runs} concurrent`);
-  if (q.daily_tokens !== undefined) parts.push(`${formatNumber(q.daily_tokens)} tokens/day`);
-  if (q.max_workspaces !== undefined) parts.push(`${q.max_workspaces} workspaces`);
-  return parts.length ? parts.join(" · ") : null;
-}
-
-/* ------------------------------------------------------------------ quotas dialog */
-
-function QuotasDialog({ user, onClose, onSaved }: { user: AdminUser | null; onClose: () => void; onSaved: () => void }) {
-  const [runs, setRuns] = useState("");
-  const [tokens, setTokens] = useState("");
-  const [ws, setWs] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!user) return;
-    const q = user.quotas ?? {};
-    setRuns(q.max_concurrent_runs !== undefined ? String(q.max_concurrent_runs) : "");
-    setTokens(q.daily_tokens !== undefined ? String(q.daily_tokens) : "");
-    setWs(q.max_workspaces !== undefined ? String(q.max_workspaces) : "");
-    setError(null);
-    setBusy(false);
-  }, [user]);
-
-  const parse = (v: string, label: string, max?: number): number | null => {
-    const t = v.trim().replace(/[,_\s]/g, "");
-    if (!t) return null;
-    if (!/^\d+$/.test(t)) throw new Error(`${label} must be a whole number.`);
-    const n = Number(t);
-    if (max !== undefined && n > max) throw new Error(`${label} can be at most ${max}.`);
-    return n;
-  };
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    setError(null);
-    let body: Record<string, number | null>;
-    try {
-      body = {
-        max_concurrent_runs: parse(runs, "Concurrent answers", 100),
-        daily_tokens: parse(tokens, "Daily tokens"),
-        max_workspaces: parse(ws, "Owned workspaces", 1000),
-      };
-    } catch (err) {
-      setError(errorMessage(err));
-      return;
-    }
-    setBusy(true);
-    try {
-      await api(`/api/admin/users/${user.id}/quotas`, { method: "PUT", body });
-      onSaved();
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={user !== null}
-      onClose={onClose}
-      title="Resource quotas"
-      description={user ? <>Limits for {user.name ? `${user.name} (${user.email})` : user.email}. Leave a field blank to use the default.</> : null}
-    >
-      <form onSubmit={submit} className="flex flex-col gap-4 pb-1" noValidate>
-        <Field label="Concurrent answers" htmlFor="q-runs" hint="Answers this user can have in progress at once. Default 3; 0 blocks new answers.">
-          <input id="q-runs" className="input" inputMode="numeric" placeholder="Default (3)" value={runs} onChange={(e) => setRuns(e.target.value)} />
-        </Field>
-        <Field label="Daily tokens" htmlFor="q-tokens" hint="Input plus output tokens over a rolling 24 hours. Default unlimited.">
-          <input id="q-tokens" className="input" inputMode="numeric" placeholder="Unlimited" value={tokens} onChange={(e) => setTokens(e.target.value)} />
-        </Field>
-        <Field label="Owned workspaces" htmlFor="q-ws" hint="How many workspaces this user may own. Default 20.">
-          <input id="q-ws" className="input" inputMode="numeric" placeholder="Default (20)" value={ws} onChange={(e) => setWs(e.target.value)} />
-        </Field>
-        {error ? <Alert kind="danger">{error}</Alert> : null}
-        <div className="-mx-5 mt-1 flex justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3.5">
-          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <SubmitButton busy={busy}>Save quotas</SubmitButton>
-        </div>
-      </form>
-    </Dialog>
+  const parts = QUOTA_FIELDS.filter((f) => q[f.key] !== undefined && q[f.key] !== null).map(
+    (f) => `${f.label.toLowerCase()} ${formatQuota(f.key, q[f.key] as number)}`,
   );
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /* ------------------------------------------------------------------ invite dialog */
@@ -394,6 +310,7 @@ export function UsersPage() {
   const [rowBusy, setRowBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ user: AdminUser; action: UserAction } | null>(null);
   const [quotasFor, setQuotasFor] = useState<AdminUser | null>(null);
+  const { data: quotaDefaults } = useApi<QuotaDefaults>("/api/admin/quotas/defaults");
   const [inviteOpen, setInviteOpen] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "danger"; text: string } | null>(null);
 
@@ -612,8 +529,9 @@ export function UsersPage() {
         {confirmInfo?.body}
       </ConfirmDialog>
 
-      <QuotasDialog
+      <UserQuotaDialog
         user={quotasFor}
+        defaults={quotaDefaults?.effective ?? {}}
         onClose={() => setQuotasFor(null)}
         onSaved={() => {
           setNotice({ kind: "success", text: `Quotas saved for ${quotasFor?.email ?? "user"}` });
