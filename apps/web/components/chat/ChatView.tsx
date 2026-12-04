@@ -26,6 +26,7 @@ import { IconComment } from "../collab/icons";
 import { ProjectAttach } from "../code/ProjectAttach";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconPencil, IconRefresh, IconSparkle } from "../icons";
 import { AgentAvatar } from "../agents/shared";
+import { Invitations } from "../home/Invitations";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
 import { AgentPicker } from "./AgentPicker";
 import { RunApprovals } from "./Approvals";
@@ -646,6 +647,16 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     }
   };
 
+  // "/?prompt=..." (onboarding) pre-fills the message box of a new chat; nothing is sent until the user does.
+  useEffect(() => {
+    if (conversationId) return;
+    const prompt = new URLSearchParams(window.location.search).get("prompt");
+    if (!prompt) return;
+    setInput(prompt.slice(0, 2000));
+    router.replace("/");
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [conversationId, router]);
+
   // A new chat's chosen agent belongs to the workspace it was chosen in.
   useEffect(() => {
     if (!conversationId && agent && agent.workspace_id !== workspaceId) setAgent(null);
@@ -674,9 +685,13 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     return (
       <>
         <TopBar title="Virelo" border={false} />
-        <div className="flex flex-1 items-center justify-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-5 px-4">
+          <div className="w-full max-w-2xl">
+            <Invitations />
+          </div>
           <EmptyState icon={<IconChat size={22} />} title="No workspace yet">
-            Use the workspace menu in the sidebar to create one. Conversations and members live inside a workspace.
+            Use the workspace menu in the sidebar to create one, or accept an invitation. Conversations and members live inside a
+            workspace.
           </EmptyState>
         </div>
       </>

@@ -9,6 +9,7 @@ import { useApp } from "@/lib/app-context";
 import { formatDate } from "@/lib/format";
 import { canManage, ROLE_DESCRIPTIONS, ROLE_LABELS, type Member, type Role, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { InvitationsSection } from "./InvitationsSection";
 import { WebhooksSection } from "./WebhooksSection";
 import { WorkspaceData } from "../collab/WorkspaceData";
 import { BrandKitsSection } from "../creative/BrandKitsPage";
@@ -104,24 +105,27 @@ function General({ ws, onRenamed }: { ws: Workspace; onRenamed: (w: Workspace) =
   );
 }
 
-function AddMember({ ws, onAdded }: { ws: Workspace; onAdded: () => void }) {
+function AddMember({ ws, onAdded, onInvite }: { ws: Workspace; onAdded: () => void; onInvite: (email: string) => void }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
+  const [noAccount, setNoAccount] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     setAdded(null);
+    setNoAccount(null);
     try {
       const m = await api<Member>(`/workspaces/${ws.id}/members`, { body: { email: email.trim(), role } });
       setAdded(`${m.name || m.email} was added as ${ROLE_LABELS[m.role].toLowerCase()}.`);
       setEmail("");
       onAdded();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setNoAccount(email.trim());
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -133,7 +137,28 @@ function AddMember({ ws, onAdded }: { ws: Workspace; onAdded: () => void }) {
       <div className="flex items-center gap-2 text-sm font-semibold">
         <IconUserPlus size={16} /> Add a member
       </div>
-      {error ? <Alert kind="danger">{error}</Alert> : null}
+      {error ? (
+        <Alert
+          kind="danger"
+          action={
+            noAccount ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  onInvite(noAccount);
+                  setError(null);
+                  setNoAccount(null);
+                }}
+              >
+                Invite by email instead
+              </button>
+            ) : undefined
+          }
+        >
+          {error}
+        </Alert>
+      ) : null}
       {added ? <Alert kind="success">{added}</Alert> : null}
       <div className="flex flex-col gap-2 sm:flex-row">
         <label htmlFor="member-email" className="sr-only">
@@ -162,13 +187,14 @@ function AddMember({ ws, onAdded }: { ws: Workspace; onAdded: () => void }) {
   );
 }
 
-function Members({ ws, onChanged, onLeft }: { ws: Workspace; onChanged: () => void; onLeft: () => void }) {
+function Members({ ws, onChanged, onLeft, onInvite }: { ws: Workspace; onChanged: () => void; onLeft: () => void; onInvite: (email: string) => void }) {
   const { me } = useApp();
   const [members, setMembers] = useState<Member[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
+  const [filter, setFilter] = useState("");
   const manager = canManage(ws.role);
 
   const load = useCallback(async () => {
@@ -202,9 +228,24 @@ function Members({ ws, onChanged, onLeft }: { ws: Workspace; onChanged: () => vo
   const isSelf = (m: Member) => m.user_id === me.user.id;
 
   return (
-    <Section title="Members" description="People who can see this workspace's conversations.">
+    <Section id="members" title="Members" description="People who can see this workspace's conversations.">
       <div className="flex flex-col gap-4">
-        {manager ? <AddMember ws={ws} onAdded={() => { load(); onChanged(); }} /> : null}
+        {manager ? <AddMember ws={ws} onAdded={() => { load(); onChanged(); }} onInvite={onInvite} /> : null}
+        {members && members.length > 8 ? (
+          <div>
+            <label htmlFor="member-filter" className="sr-only">
+              Filter members
+            </label>
+            <input
+              id="member-filter"
+              type="search"
+              className="input"
+              placeholder={`Filter ${members.length} members by name, email or role`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          </div>
+        ) : null}
         {rowError ? <Alert kind="danger">{rowError}</Alert> : null}
         {error ? (
           <ErrorState title="Couldn't load members" message={error} onRetry={load} className="py-6" />
@@ -218,7 +259,12 @@ function Members({ ws, onChanged, onLeft }: { ws: Workspace; onChanged: () => vo
           <EmptyState icon={<IconUsers size={22} />} title="No members" />
         ) : (
           <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-            {members.map((m) => (
+            {members
+              .filter((m) => {
+                const f = filter.trim().toLowerCase();
+                return !f || `${m.name} ${m.email} ${ROLE_LABELS[m.role]}`.toLowerCase().includes(f);
+              })
+              .map((m) => (
               <li key={m.user_id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
                 <div className="flex min-w-0 flex-1 items-center gap-3">
                   <Avatar name={m.name} email={m.email} size={36} />
@@ -285,6 +331,41 @@ function Members({ ws, onChanged, onLeft }: { ws: Workspace; onChanged: () => vo
         )}
       </ConfirmDialog>
     </Section>
+  );
+}
+
+function LeaveWorkspace({ ws, onLeft }: { ws: Workspace; onLeft: () => void }) {
+  const { me } = useApp();
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="card">
+      <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-base font-semibold">Leave workspace</h2>
+          <p className="mt-0.5 text-sm text-muted">
+            {ws.role === "owner"
+              ? "You can leave once another member is an owner; a workspace always keeps at least one."
+              : "You lose access to its conversations, files and knowledge until someone adds you again."}
+          </p>
+        </div>
+        <button type="button" className="btn btn-danger-ghost shrink-0" onClick={() => setOpen(true)}>
+          Leave workspace
+        </button>
+      </div>
+      <ConfirmDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        danger
+        title="Leave this workspace?"
+        confirmLabel="Leave workspace"
+        onConfirm={async () => {
+          await api(`/workspaces/${ws.id}/members/${me.user.id}`, { method: "DELETE" });
+          onLeft();
+        }}
+      >
+        You&apos;ll lose access to <span className="font-semibold text-fg">{ws.name}</span> until someone adds you again.
+      </ConfirmDialog>
+    </section>
   );
 }
 
@@ -363,6 +444,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
   const [ws, setWs] = useState<Workspace | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "notfound" | "error">("loading");
   const [error, setError] = useState("");
+  const [inviteEmail, setInviteEmail] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setState((s) => (s === "ready" ? s : "loading"));
@@ -429,10 +511,12 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
                 refreshWorkspaces();
               }}
             />
-            <Members ws={ws} onChanged={() => { load(); refreshWorkspaces(); }} onLeft={goneFromWorkspace} />
+            <Members ws={ws} onChanged={() => { load(); refreshWorkspaces(); }} onLeft={goneFromWorkspace} onInvite={(e) => setInviteEmail(e)} />
+            {canManage(ws.role) ? <InvitationsSection ws={ws} prefill={inviteEmail} onPrefillUsed={() => setInviteEmail(null)} /> : null}
             {canManage(ws.role) ? <WebhooksSection ws={ws} /> : null}
             <BrandKitsSection workspaceId={ws.id} />
             <WorkspaceData ws={ws} />
+            <LeaveWorkspace ws={ws} onLeft={goneFromWorkspace} />
             {ws.role === "owner" ? <DangerZone ws={ws} onDeleted={goneFromWorkspace} /> : null}
           </div>
         )}
