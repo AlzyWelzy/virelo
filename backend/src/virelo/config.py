@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     # Comma-separated resource queues this worker serves; empty = all.
     worker_queues: str = ""
 
+    # Community Hub (docs/COMMUNITY_HUB.md). No index is configured by default: there is no central service.
+    hub_default_index_url: str = ""
+    hub_publisher_name: str = (
+        ""  # name shown on packages this installation signs (default "Virelo at <host>")
+    )
+    hub_max_package_bytes: int = 50 * 1024**2
+    hub_max_index_bytes: int = 5 * 1024**2
+    hub_refresh_hours: int = 6  # how often enabled Hub indexes are re-fetched; 0 = only on request
+
     signup_mode: Literal["approval", "open", "invite"] = "approval"
     session_days: int = 14
     session_secret: str = ""

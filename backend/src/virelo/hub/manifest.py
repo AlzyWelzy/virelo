@@ -21,12 +21,24 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 FORMAT = "virelo-package/1"
 SIGNATURE_FORMAT = "virelo-signature/1"
 
-KINDS = ("agent", "automation", "studio_template", "prompt_library", "knowledge")
-Kind = Literal["agent", "automation", "studio_template", "prompt_library", "knowledge"]
+KINDS = (
+    "agent",
+    "automation",
+    "studio_template",
+    "video_template",
+    "brand_kit",
+    "prompt_library",
+    "knowledge",
+)
+Kind = Literal[
+    "agent", "automation", "studio_template", "video_template", "brand_kit", "prompt_library", "knowledge"
+]
 KIND_DIRS = {
     "agent": "agents",
     "automation": "automations",
     "studio_template": "studio_templates",
+    "video_template": "video_templates",
+    "brand_kit": "brand_kits",
     "prompt_library": "prompt_libraries",
     "knowledge": "knowledge",
 }
@@ -34,6 +46,8 @@ KIND_LABELS = {
     "agent": "Agent",
     "automation": "Automation",
     "studio_template": "Studio template",
+    "video_template": "Video template",
+    "brand_kit": "Brand kit",
     "prompt_library": "Prompt library",
     "knowledge": "Knowledge collection",
 }
@@ -47,7 +61,19 @@ SEMVER_RE = re.compile(
     r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-DOC_EXTENSIONS = (".md", ".markdown", ".txt", ".rst", ".pdf", ".docx", ".pptx", ".xlsx", ".html", ".csv", ".json")
+DOC_EXTENSIONS = (
+    ".md",
+    ".markdown",
+    ".txt",
+    ".rst",
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".html",
+    ".csv",
+    ".json",
+)
 
 # ---------------------------------------------------------------------------- licences
 
@@ -135,9 +161,7 @@ def licence_problem(expr: str) -> str | None:
 
 def licence_warnings(expr: str) -> list[str]:
     if any(tag in expr for tag in NON_FREE_CC):
-        return [
-            f"The licence {expr} restricts commercial use or changes; it is not a free-culture licence."
-        ]
+        return [f"The licence {expr} restricts commercial use or changes; it is not a free-culture licence."]
     return []
 
 
@@ -235,6 +259,42 @@ class StudioTemplateItem(_Strict):
         return v
 
 
+class VideoTemplateItem(_Strict):
+    """A creative timeline template. Its clips, audio and captions name placeholders, never files."""
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    preset: str = Field(default="landscape", max_length=40)
+    timeline: dict[str, Any]
+
+
+PackagedFile = Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class BrandFontItem(_Strict):
+    file: PackagedFile
+    family: str = Field(min_length=1, max_length=100)
+    role: Literal["heading", "body", "caption"] = "body"
+    format: Literal["ttf", "otf"] = "ttf"
+
+
+class BrandKitItem(_Strict):
+    """A brand kit: style (palette, tone of voice, captions, watermark), fonts, logos, intro and outro.
+
+    Files live under files/brand_kits/<key>/. Files the exporter could not include (too large, deleted) are
+    named in `missing_files`; the importer adds them by hand.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    style: dict[str, Any] = Field(default_factory=dict)
+    fonts: list[BrandFontItem] = Field(default_factory=list, max_length=8)
+    logo_light: PackagedFile | None = None
+    logo_dark: PackagedFile | None = None
+    intro: PackagedFile | None = None
+    outro: PackagedFile | None = None
+    missing_files: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=20)
+
+
 class Prompt(_Strict):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=20_000)
@@ -276,6 +336,8 @@ ITEM_MODELS: dict[str, type[_Strict]] = {
     "agent": AgentItem,
     "automation": AutomationItem,
     "studio_template": StudioTemplateItem,
+    "video_template": VideoTemplateItem,
+    "brand_kit": BrandKitItem,
     "prompt_library": PromptLibraryItem,
     "knowledge": KnowledgeItem,
 }
@@ -338,7 +400,9 @@ class Manifest(BaseModel):
     @classmethod
     def _name(cls, v: str) -> str:
         if not NAME_RE.match(v):
-            raise ValueError("use 1-64 lower-case letters, digits and '-', starting and ending with a letter or digit")
+            raise ValueError(
+                "use 1-64 lower-case letters, digits and '-', starting and ending with a letter or digit"
+            )
         return v
 
     @field_validator("version", "min_virelo_version")
@@ -378,7 +442,7 @@ class Manifest(BaseModel):
             if c.path not in listed:
                 raise ValueError(f"item {c.kind}:{c.key} has no entry in 'files'")
         for p in paths:
-            if not (p.startswith("items/") or p.startswith("files/")):
+            if not (p.startswith(("items/", "files/"))):
                 raise ValueError(f"unexpected file {p!r}: package files live under items/ or files/")
         return self
 

@@ -13,6 +13,7 @@ from virelo import __version__
 from virelo.api import mcp_server
 from virelo.api.routers import (
     admin,
+    admin_hub,
     admin_identity,
     admin_models,
     admin_ops,
@@ -28,6 +29,7 @@ from virelo.api.routers import (
     creative,
     evals,
     hooks,
+    hub,
     jobs,
     knowledge,
     media,
@@ -83,6 +85,8 @@ def create_app() -> FastAPI:
         admin_ops.router,
         evals.router,
         coding_router.router,
+        hub.router,
+        admin_hub.router,
         creative.router,
         social.router,
         admin_social.router,

@@ -39,6 +39,7 @@ EVENT_TYPES: dict[str, str] = {
     "asset.created": "A file was uploaded or generated",
     "knowledge.document.ready": "A knowledge document was indexed and is searchable",
     "knowledge.document.failed": "Indexing a knowledge document failed",
+    "hub.package.installed": "A Community Hub package was installed or updated in the workspace",
     "webhook.ping": "A test event sent from the webhook settings (only to that webhook)",
 }
 
