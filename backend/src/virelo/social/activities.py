@@ -525,6 +525,10 @@ async def social_finish(post_id: str) -> str:
         if post.status != "publishing":
             return post.status
         targets = await service.targets_of(s, post.id)
+        if not targets:  # every account was removed while it waited
+            post.status, post.error, post.updated_at = "draft", "Its accounts were removed.", func.now()
+            post.version += 1
+            return "draft"
         if any(t.status in ("pending", "publishing") for t in targets):
             return "publishing"
         failed = [t for t in targets if t.status == "failed"]

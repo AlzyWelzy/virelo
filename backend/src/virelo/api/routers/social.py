@@ -504,17 +504,20 @@ async def delete_account(
         await s.delete(a)
         await audit(s, "social.account_remove", actor=p.user.id, target_type="social_account", target_id=account_id,
                     workspace_id=ws_id, ip=client_ip(request), platform=platform, handle=handle)  # fmt: skip
-    # Scheduled posts left without any account go back to draft.
+    # Posts left without any account go back to draft (a post waiting to publish, for example held by a rate
+    # limit, included); their schedulers are told so they stop. Posts with other accounts carry on without it.
     async with db_session(is_admin=True) as s:
         for pid in set(affected):
             post = await s.get(SocialPost, pid, with_for_update=True)
             if (
                 post
-                and post.status in ("scheduled", "pending_approval")
+                and post.status in ("scheduled", "pending_approval", "publishing")
                 and not await service.targets_of(s, pid)
             ):
                 post.status, post.error = "draft", "Its accounts were removed."
                 post.version += 1
+    for pid in set(affected):
+        await service.wake(pid)
     if blob:
         background.add_task(_revoke, platform, account_id, blob)
 
