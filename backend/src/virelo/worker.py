@@ -11,6 +11,7 @@ import signal
 
 from temporalio.worker import Worker
 
+from virelo.agents.activities import AGENT_ACTIVITIES
 from virelo.config import get_settings
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 from virelo.jobs.base import QUEUES
@@ -38,7 +39,7 @@ async def run() -> None:
             client,
             task_queue=s.temporal_task_queue,
             workflows=[*ALL_WORKFLOWS, JobWorkflow],
-            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES],
+            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES, *AGENT_ACTIVITIES],
             max_concurrent_activities=64,
         )
     ]

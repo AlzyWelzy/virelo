@@ -20,8 +20,11 @@ with workflow.unsafe.imports_passed_through():
         ToolReturnPart,
     )
 
+    from virelo.agents.activities import load_turn_agents, record_invocation
     from virelo.agents.chat import chat_agent
+    from virelo.agents.custom import CUSTOM_AGENTS, apply_spec, custom_chat_agent, model_settings_for
     from virelo.agents.deps import ChatDeps
+    from virelo.agents.spec import InvocationRecord, TurnAgentsInput
     from virelo.agents.specialists import SPECIALIST_AGENTS
     from virelo.config import get_settings
     from virelo.workflows.activities import (
@@ -33,6 +36,10 @@ with workflow.unsafe.imports_passed_through():
         load_chat_turn,
         save_chat_turn,
     )
+
+# Turns started after the agents feature shipped load the bound custom agent and the delegation roster first.
+# Older in-flight histories replay without that activity.
+AGENTS_PATCH = "virelo-custom-agents-1"
 
 DB_ACTIVITY = dict(
     start_to_close_timeout=timedelta(seconds=60),
@@ -68,7 +75,7 @@ def _display_parts(messages) -> list[dict]:
 
 @workflow.defn(name="ChatTurn")
 class ChatTurnWorkflow(PydanticAIWorkflow):
-    __pydantic_ai_agents__ = [chat_agent, *SPECIALIST_AGENTS.values()]
+    __pydantic_ai_agents__ = [chat_agent, *SPECIALIST_AGENTS.values(), *CUSTOM_AGENTS]
 
     @workflow.init
     def __init__(self, inp: ChatTurnInput) -> None:
@@ -80,22 +87,56 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
         ctx = await workflow.execute_activity(load_chat_turn, inp, **DB_ACTIVITY)
         s = get_settings()
         deps = ChatDeps(user_id=inp.user_id, workspace_id=inp.workspace_id)
+        agent, run_kwargs, rec = chat_agent, {}, None
+        if workflow.patched(AGENTS_PATCH):
+            turn = await workflow.execute_activity(
+                load_turn_agents,
+                TurnAgentsInput(inp.run_id, inp.user_id, inp.workspace_id, inp.conversation_id),
+                **DB_ACTIVITY,
+            )
+            if turn.error:
+                await workflow.execute_activity(
+                    fail_run, RunFailure(inp.run_id, inp.user_id, "failed", turn.error), **DB_ACTIVITY
+                )
+                return inp.run_id
+            deps.run_id, deps.roster = inp.run_id, turn.roster
+            rec = InvocationRecord(
+                workspace_id=inp.workspace_id,
+                user_id=inp.user_id,
+                agent_key="supervisor",
+                agent_name="Supervisor",
+                mode="chat",
+                status="failed",
+                run_id=inp.run_id,
+                end_of_turn=True,
+            )
+            if turn.bound is not None:
+                # The conversation is bound to a custom agent: it answers instead of the supervisor.
+                apply_spec(deps, turn.bound)
+                deps.roster = []
+                agent, run_kwargs = custom_chat_agent, {"model_settings": model_settings_for(turn.bound)}
+                rec.agent_key, rec.agent_name = turn.bound.key, turn.bound.name
+                rec.agent_id, rec.agent_version = turn.bound.id, turn.bound.version
+        started = workflow.now()
         try:
             async with self.events:
-                result = await chat_agent.run(
+                result = await agent.run(
                     ctx.prompt,
                     message_history=ModelMessagesTypeAdapter.validate_python(ctx.history),
                     deps=deps,
                     usage_limits=UsageLimits(
                         request_limit=s.agent_request_limit, tool_calls_limit=s.agent_max_tool_calls
                     ),
+                    **run_kwargs,
                 )
         except CancelledError:
+            await self._record(rec, started, "cancelled", "Cancelled by user", deps)
             await workflow.execute_activity(
                 fail_run, RunFailure(inp.run_id, inp.user_id, "cancelled", "Cancelled by user"), **DB_ACTIVITY
             )
             raise
         except Exception as e:
+            await self._record(rec, started, "failed", f"{type(e).__name__}: {e}", deps)
             await workflow.execute_activity(
                 fail_run,
                 RunFailure(inp.run_id, inp.user_id, "failed", f"{type(e).__name__}: {e}"),
@@ -103,7 +144,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             )
             raise
         new = result.new_messages()
-        u = result.usage()
+        u = result.usage
         title = ""
         if ctx.first_turn:
             title = " ".join(ctx.prompt.split())[:80] or "New conversation"
@@ -126,7 +167,22 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             ),
             **DB_ACTIVITY,
         )
+        if rec is not None:
+            rec.requests, rec.tool_calls = u.requests, u.tool_calls
+            rec.input_tokens, rec.output_tokens = u.input_tokens, u.output_tokens
+        await self._record(rec, started, "succeeded", "", deps)
         return inp.run_id
+
+    async def _record(self, rec, started, status: str, error: str, deps: ChatDeps) -> None:
+        """Workforce history for this turn; also expires approvals the turn left pending. Best effort."""
+        if rec is None:
+            return
+        rec.status, rec.error = status, error[:2000]
+        rec.latency_ms = int((workflow.now() - started).total_seconds() * 1000)
+        try:
+            await workflow.execute_activity(record_invocation, rec, **DB_ACTIVITY)
+        except Exception:
+            workflow.logger.warning("could not record the agent invocation for run %s", rec.run_id)
 
 
 @workflow.defn(name="SendEmail")

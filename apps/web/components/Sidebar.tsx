@@ -13,11 +13,13 @@ import {
   IconChevronDown,
   IconDots,
   IconFolder,
+  IconGauge,
   IconLogout,
   IconPencil,
   IconPlus,
   IconSettings,
   IconShield,
+  IconSparkle,
   IconTrash,
   IconUsers,
   IconX,
@@ -357,6 +359,9 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
   const links = [
     { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
     { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
+    { href: `/w/${workspaceId}/agents`, label: "Agents", Icon: IconSparkle },
+    { href: `/w/${workspaceId}/departments`, label: "Departments", Icon: IconUsers },
+    { href: `/w/${workspaceId}/workforce`, label: "Workforce", Icon: IconGauge },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">

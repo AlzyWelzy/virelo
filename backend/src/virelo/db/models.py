@@ -446,3 +446,5 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+from virelo.db import models_agents as _models_agents  # noqa: F401  (registers agent tables)

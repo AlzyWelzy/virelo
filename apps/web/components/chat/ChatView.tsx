@@ -9,6 +9,7 @@ import { useApp } from "@/lib/app-context";
 import {
   canWrite,
   isActiveRun,
+  type Agent,
   type Conversation,
   type ConversationDetail,
   type Message,
@@ -17,7 +18,10 @@ import {
 } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
+import { AgentAvatar } from "../agents/shared";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
+import { AgentPicker } from "./AgentPicker";
+import { RunApprovals } from "./Approvals";
 import { Composer } from "./Composer";
 import { AssistantMessage, RunNotice, segmentsFromMessage, UserMessage, type Segment } from "./Messages";
 
@@ -39,7 +43,7 @@ function summary(c: ConversationDetail): Conversation {
   return { id: c.id, workspace_id: c.workspace_id, title: c.title, created_at: c.created_at, updated_at: c.updated_at };
 }
 
-function applyEvent(d: Draft, ev: Exclude<RunEvent, { type: "done" }>): Draft {
+function applyEvent(d: Draft, ev: Exclude<RunEvent, { type: "done" | "approval_required" }>): Draft {
   const segs = d.segments.slice();
   const last = segs[segs.length - 1];
   let phase: Draft["phase"] = d.phase === "waiting" ? "streaming" : d.phase;
@@ -81,7 +85,20 @@ const EXAMPLES: { icon: ReactNode; title: string; prompt: string }[] = [
   { icon: <IconSparkle size={18} />, title: "Explain & compare", prompt: "Compare TCP and UDP in a short table, then give one real-world use for each." },
 ];
 
-function Welcome({ onPick, disabled, viewer }: { onPick: (p: string) => void; disabled: boolean; viewer: boolean }) {
+function Welcome({ onPick, disabled, viewer, agent }: { onPick: (p: string) => void; disabled: boolean; viewer: boolean; agent: Agent | null }) {
+  if (agent && !viewer)
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-10">
+        <AgentAvatar agent={agent} size={52} />
+        <h1 className="mt-5 text-center text-2xl font-bold tracking-tight sm:text-3xl">Chat with {agent.name}</h1>
+        <p className="mt-2 max-w-lg text-center text-sm text-muted">{agent.config.description || "A custom agent in this workspace."}</p>
+        {agent.config.approval_tools?.length ? (
+          <p className="mt-3 max-w-lg text-center text-xs text-muted">
+            It asks for your approval before using {agent.config.approval_tools.join(", ")}.
+          </p>
+        ) : null}
+      </div>
+    );
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-10">
       <LogoMark size={52} />
@@ -157,6 +174,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const [stopping, setStopping] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+  const [agent, setAgent] = useState<Agent | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [approvalNudge, setApprovalNudge] = useState(0);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
 
   const convIdRef = useRef<string | null>(conversationId);
   const esRef = useRef<EventSource | null>(null);
@@ -251,6 +272,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         finalize(run.id);
         return;
       }
+      if (ev.type === "approval_required") {
+        setApprovalNudge((n) => n + 1);
+        return;
+      }
       setActiveRun((r) => (r && r.status === "queued" ? { ...r, status: "running" } : r));
       setDraft((d) => applyEvent(d ?? emptyDraft(), ev));
     };
@@ -277,11 +302,19 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     setSendError(null);
     setStopping(false);
     stickRef.current = true;
+    setAgent(null);
     if (!conversationId) {
       setConv(null);
       setLoadState("ready");
       return;
     }
+    api<{ agent: Agent | null }>(`/conversations/${conversationId}/agent`)
+      .then((b) => {
+        if (convIdRef.current === conversationId) setAgent(b.agent);
+      })
+      .catch(() => {
+        /* the conversation load reports errors */
+      });
     const seeded = seedCache.get(conversationId);
     if (seeded) {
       seedCache.delete(conversationId);
@@ -370,6 +403,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       let created: Conversation | null = null;
       try {
         created = await api<Conversation>(`/workspaces/${ws.id}/conversations`, { body: {} });
+        if (agent && agent.workspace_id === ws.id) await api(`/conversations/${created.id}/agent`, { method: "PUT", body: { agent_id: agent.id } });
         const res = await api<{ message: Message; run: Run }>(`/conversations/${created.id}/messages`, { body: { content } });
         seedCache.set(created.id, { ...created, messages: [res.message], active_runs: [res.run], failed_runs: [] });
         app.upsertConversation(created);
@@ -418,6 +452,28 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     } catch (e) {
       setStopping(false);
       setSendError(errorMessage(e));
+    }
+  };
+
+  // A new chat's chosen agent belongs to the workspace it was chosen in.
+  useEffect(() => {
+    if (!conversationId && agent && agent.workspace_id !== workspaceId) setAgent(null);
+  }, [conversationId, agent, workspaceId]);
+
+  const chooseAgent = async (a: Agent | null) => {
+    if (!conversationId) {
+      setAgent(a); // bound when the first message creates the conversation
+      return;
+    }
+    setAgentBusy(true);
+    setSendError(null);
+    try {
+      const b = await api<{ agent: Agent | null }>(`/conversations/${conversationId}/agent`, { method: "PUT", body: { agent_id: a?.id ?? null } });
+      setAgent(b.agent);
+    } catch (e) {
+      setSendError(errorMessage(e));
+    } finally {
+      setAgentBusy(false);
     }
   };
 
@@ -496,6 +552,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   if (draft) {
     const last = draft.segments[draft.segments.length - 1];
     if (stopping) status = "Stopping…";
+    else if (pendingApprovals > 0) status = "Waiting for your approval…";
     else if (draft.polling) status = "Live updates unavailable. Checking progress…";
     else if (draft.reconnecting) status = "Connection lost. Reconnecting…";
     else if (draft.phase === "saving") status = "Finishing up…";
@@ -509,6 +566,9 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   return (
     <>
       <TopBar title={conversationId ? (conv?.title ?? "") : "New chat"} border={!showWelcome}>
+        {workspaceId && loadState === "ready" ? (
+          <AgentPicker workspaceId={workspaceId} value={agent} onChange={chooseAgent} disabled={!writable || running || sending} busy={agentBusy} />
+        ) : null}
         {!writable ? (
           <span className="badge">
             <IconLock size={12} /> View only
@@ -521,11 +581,12 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
           {loadState === "loading" ? (
             <ThreadSkeleton />
           ) : showWelcome ? (
-            <Welcome onPick={(p) => send(p)} disabled={sending || !writable} viewer={!writable} />
+            <Welcome onPick={(p) => send(p)} disabled={sending || !writable} viewer={!writable} agent={agent} />
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-6 pt-6 sm:px-6">
               {items}
               {draft ? <AssistantMessage segments={draft.segments} streaming status={status} /> : null}
+              {activeRun ? <RunApprovals key={activeRun.id} runId={activeRun.id} nudge={approvalNudge} onPendingChange={setPendingApprovals} /> : null}
             </div>
           )}
         </div>
