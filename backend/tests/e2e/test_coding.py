@@ -14,6 +14,7 @@ GitHub being off by default, and deletion. `test_coder_agent` asks the chat agen
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -72,13 +73,19 @@ async def terminal(c, pid: str, send: str, expect: str, origin: str | None = Non
         open_timeout=120,
     ) as ws:
         out = ""
-        await ws.send(send.encode())
+        # A refused connection is accepted, sent one error message and closed: keep reading after a failed
+        # send so the error is still collected, and stop at the close.
+        with contextlib.suppress(websockets.exceptions.ConnectionClosed):
+            await ws.send(send.encode())
         deadline = time.time() + 90
         while time.time() < deadline and expect not in out:
             try:
                 msg = await asyncio.wait_for(ws.recv(), 10)
             except TimeoutError:
                 continue
+            except websockets.exceptions.ConnectionClosed as e:
+                out += f"[closed {e.rcvd.code if e.rcvd else ''}]"
+                break
             out += msg.decode("utf-8", "replace") if isinstance(msg, bytes) else msg
             if isinstance(msg, str) and '"type": "error"' in msg:
                 break
@@ -152,8 +159,11 @@ def test_files_and_traversal(setup):
     )
     r = alice.put(f"/api/code/projects/{pid}/file", json={"path": "rootlink/tmp/x", "content": "x"})
     assert r.status_code == 400, r.text
-    alice.delete(f"/api/code/projects/{pid}/file", params={"path": "leak"})
-    alice.delete(f"/api/code/projects/{pid}/file", params={"path": "rootlink"})
+    # The links themselves can be deleted (only the link is removed, never what it points to).
+    for link in ("leak", "rootlink"):
+        r = alice.delete(f"/api/code/projects/{pid}/file", params={"path": link})
+        assert r.status_code == 200 and r.json()["deleted"], r.text
+    assert run(alice, pid, "test -e /etc/passwd && echo kept")["stdout"].strip() == "kept"
     hits = alice.post(f"/api/code/projects/{pid}/search", json={"query": "def greet"}).json()
     assert any(h["path"] == "app/__init__.py" for h in hits["results"])
 
@@ -170,7 +180,8 @@ def test_sandbox_isolation(setup):
     )
     text = out["stdout"] + out["stderr"]
     assert text.splitlines()[0] == "10001", text
-    assert "Read-only file system" in text
+    # A non-root user is refused by permissions first; the root filesystem is also mounted read-only.
+    assert "Read-only file system" in text or "Permission denied" in text, text
     assert "No such file" in text and "NET-BLOCKED" in text and "NET-OPEN" not in text
     assert "CapEff:\t0000000000000000" in text and "NoNewPrivs:\t1" in text
     # Tests run offline in the sandbox.

@@ -84,7 +84,7 @@ def _inside(real: str) -> bool:
     return real == root or real.startswith(root + os.sep)
 
 
-def abs_path(rel: str, *, for_write: bool = False) -> str:
+def abs_path(rel: str, *, for_write: bool = False, link_itself: bool = False) -> str:
     full = os.path.join(ROOT, rel) if rel else ROOT
     if for_write:
         if rel.split("/", 1)[0] == ".git":
@@ -96,7 +96,8 @@ def abs_path(rel: str, *, for_write: bool = False) -> str:
             probe = os.path.dirname(probe)
         if not _inside(os.path.realpath(probe)):
             raise Fail("Path is outside the project.", "bad_path")
-        if os.path.islink(full) and not _inside(os.path.realpath(full)):
+        # Removing a link only touches the link, never its target, so it is allowed wherever the link points.
+        if os.path.islink(full) and not link_itself and not _inside(os.path.realpath(full)):
             raise Fail("Path is a link to outside the project.", "bad_path")
         return full
     if not _inside(os.path.realpath(full)):
@@ -242,7 +243,7 @@ def cmd_write(a: argparse.Namespace) -> None:
 
 def cmd_rm(a: argparse.Namespace) -> None:
     rel = rel_path(a.path, allow_root=False)
-    full = abs_path(rel, for_write=True)
+    full = abs_path(rel, for_write=True, link_itself=True)
     if not os.path.lexists(full):
         raise Fail("Not found.", "not_found")
     if os.path.isdir(full) and not os.path.islink(full):

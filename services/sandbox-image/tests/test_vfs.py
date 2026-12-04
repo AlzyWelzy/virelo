@@ -66,6 +66,13 @@ def test_symlink_escape_refused(root, tmp_path):
     os.symlink(outside, root / "link")
     assert vfs(root, "read", "--path", "link/secret")[1]["code"] == "bad_path"
     assert vfs(root, "write", "--path", "link/new", "--size", "1", stdin=b"x")[1]["code"] == "bad_path"
+    # Writing through the link (replacing its target) is refused, and so is removing a file behind it.
+    assert vfs(root, "write", "--path", "link", "--size", "1", stdin=b"x")[1]["code"] == "bad_path"
+    assert vfs(root, "rm", "--path", "link/secret")[1]["code"] == "bad_path"
+    # Removing the link itself is allowed and leaves its target alone.
+    code, out = vfs(root, "rm", "--path", "link")
+    assert code == 0 and out["deleted"], out
+    assert not os.path.lexists(root / "link") and (outside / "secret").read_text() == "s"
 
 
 def test_tree_collapses_heavy_dirs(root):
