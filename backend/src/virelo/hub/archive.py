@@ -22,6 +22,7 @@ import json
 import re
 import stat
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,14 +87,19 @@ def _is_symlink(info: zipfile.ZipInfo) -> bool:
 def _read_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
     """Decompress one entry, counting real bytes (a lying header cannot make us read more than `cap`)."""
     out = bytearray()
-    with zf.open(info) as f:
-        while True:
-            chunk = f.read(64 * 1024)
-            if not chunk:
-                break
-            out += chunk
-            if len(out) > cap or len(out) > info.file_size:
-                raise PackageError(f"{info.filename} expands beyond its declared or allowed size")
+    try:
+        with zf.open(info) as f:
+            while True:
+                chunk = f.read(64 * 1024)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > cap or len(out) > info.file_size:
+                    raise PackageError(f"{info.filename} expands beyond its declared or allowed size")
+    except PackageError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, ValueError, NotImplementedError) as e:
+        raise PackageError(f"{info.filename} is damaged ({type(e).__name__})") from None
     return bytes(out)
 
 
