@@ -14,8 +14,8 @@ Nothing on this page is assumed.
 |---|-----------|--------|----------|
 | 1 | `install.sh` prepares the host and stack | **VERIFIED** | `sudo ./install.sh --public-url … --admin-email … -y` exits 0 on the reference server. Docker 29.10.1, existing driver 620.70.06 kept, NVIDIA Container Toolkit 1.20.2 with CDI, gVisor runsc, data dirs, secrets, model present, stack started, `virelo.service` enabled. |
 | 2 | Both GPUs usable from containers | **VERIFIED** | `docker run --device nvidia.com/gpu=all … nvidia-smi -L` lists both L4s. GPU0 runs vLLM; GPU1 ran the Qwen benchmark container. |
-| 3 | Stack starts at boot | **PARTLY VERIFIED** | `systemctl restart virelo` performs a full stop and start, with every service healthy in about 70 s, and e2e passes afterwards. **An actual host reboot has NOT been tested**: it needs the operator's go-ahead. |
-| 4 | Public URL live | **NOT VERIFIED** | The tunnel ingress for the public hostname is configured and validated, and cloudflared reconnected. The DNS record still points at an old tunnel (Cloudflare error 1033), and the admin machine's `cert.pem` is no longer authorised to change it. Needs `cloudflared tunnel login` and then `cloudflared tunnel route dns --overwrite-dns <tunnel> <host>`, or a CNAME edit in the dashboard. |
+| 3 | Stack starts at boot; jobs survive a reboot | **VERIFIED** | Host rebooted 3× on 2026-12-04: `virelo.service` brings every service up in dependency order (~90 s), `doctor.sh` 0 failures, all tests pass afterwards. `infrastructure/tests/reboot.sh`: a chat run in flight during a host reboot resumes and finishes `succeeded` with exactly one answer. (The first attempt failed because the worker gave up on the model server while vLLM was still loading. Model calls now retry with backoff for up to 20 min.) |
+| 4 | Public URL live | **VERIFIED** | `https://<public host>/api/health/ready` → ready, `/login` 200, `/admin` → 302 to login, through Cloudflare Tunnel → Traefik. |
 | 5 | Sign-up requires approval | **VERIFIED** | e2e `test_full_flow`: sign-up, email verify, `pending_approval` (login refused with a reason), admin approve, login. |
 | 6 | Chat streams from the local LLM with real tools | **VERIFIED** | e2e: SSE delivers `thinking`/`text`/`tool_call`/`tool_result`/`done`; `calculate` gives the exact 1234.5 × 987.25 = 1218760.125; the follow-up turn keeps context (÷5 = 243752.025); usage recorded. |
 | 7 | Jobs survive restarts | **VERIFIED** | `infrastructure/tests/durability.sh` runs `docker kill` on the worker mid-run. The run resumes, ends `succeeded`, and exactly one assistant message is saved. |
@@ -45,7 +45,6 @@ Nothing on this page is assumed.
 | `uninstall.sh` | NOT VERIFIED | Destructive; shellcheck-clean only. |
 | CPU mode (llama.cpp) | NOT VERIFIED | Compose profile and entrypoint exist; the default GGUF path is a placeholder and has not been run. |
 | CI (GitHub Actions) | VERIFIED | All jobs green on GitHub: backend lint + unit tests, migrations + RLS on a fresh Postgres 19, web/admin typecheck + build, shellcheck + compose validation, SPDX/forbidden-content checks, source SBOM. |
-| Reboot survival | NOT VERIFIED | See criterion 3. |
 
 ## Language models
 
