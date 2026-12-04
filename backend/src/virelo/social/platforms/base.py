@@ -161,6 +161,8 @@ class Platform:
     notes: ClassVar[str] = ""
     # The platform's own word for one publication, for the UI.
     noun: ClassVar[str] = "post"
+    # The platform builds link cards itself from the URL in the text, so Virelo never fetches the page.
+    builds_own_card: ClassVar[bool] = False
 
     # ------------------------------------------------------------------ text
 

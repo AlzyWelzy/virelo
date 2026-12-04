@@ -55,6 +55,7 @@ class Mastodon(Platform):
         link_card=True,
     )
     notes = "Any Mastodon-compatible server. The server's own character limit is used."
+    builds_own_card = True
     noun = "post"
 
     def char_limit(self, meta: dict[str, Any] | None = None) -> int:

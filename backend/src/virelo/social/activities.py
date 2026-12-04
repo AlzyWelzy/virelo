@@ -409,6 +409,8 @@ async def _derived(job: _Job, parent: Asset, data: bytes, mime: str) -> tuple[uu
 async def _link(job: _Job, p: platforms.Platform) -> LinkCard | None:
     if not job.link_url or not p.caps.link_card:
         return None
+    if p.builds_own_card:
+        return LinkCard(url=job.link_url)
     try:
         prev = await links.fetch_preview(job.link_url)
     except ValueError:

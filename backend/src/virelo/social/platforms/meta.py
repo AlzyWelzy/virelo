@@ -168,6 +168,7 @@ class Facebook(_Meta):
         video_max_bytes=200 * 1024 * 1024,
         link_card=True,
     )
+    builds_own_card = True
 
     async def _photo(
         self, http, creds, m: MediaItem, *, published: bool, caption: str = ""

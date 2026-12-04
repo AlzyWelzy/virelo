@@ -103,6 +103,8 @@ INSERT INTO workspace_members (workspace_id, user_id, role)
   VALUES ('bbbbbbbb-0000-0000-0000-00000000000b', '22222222-2222-2222-2222-222222222222', 'owner');
 INSERT INTO social_posts (id, workspace_id, body, status)
   VALUES ('b0000000-0000-0000-0000-000000000003', 'bbbbbbbb-0000-0000-0000-00000000000b', 'mine', 'draft');
+INSERT INTO social_accounts (id, workspace_id, platform, external_id)
+  VALUES ('b0000000-0000-0000-0000-000000000004', 'bbbbbbbb-0000-0000-0000-00000000000b', 'bluesky', 'did:b');
 DO $$ BEGIN
   BEGIN
     INSERT INTO social_post_targets (id, workspace_id, post_id, account_id)
@@ -114,11 +116,12 @@ DO $$ BEGIN
   BEGIN
     INSERT INTO social_post_targets (id, workspace_id, post_id, account_id)
       VALUES (gen_random_uuid(), 'bbbbbbbb-0000-0000-0000-00000000000b', 'a0000000-0000-0000-0000-000000000002',
-              'a0000000-0000-0000-0000-000000000001');
+              'b0000000-0000-0000-0000-000000000004');
     RAISE EXCEPTION 'FAIL: B attached a target to A post';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
   IF (SELECT count(*) FROM social_posts) <> 1 THEN RAISE EXCEPTION 'FAIL: B cannot see own post'; END IF;
+  IF (SELECT count(*) FROM social_accounts) <> 1 THEN RAISE EXCEPTION 'FAIL: B sees accounts not their own'; END IF;
 END $$;
 
 -- no user context: sees nothing

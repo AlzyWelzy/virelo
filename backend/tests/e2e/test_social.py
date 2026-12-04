@@ -27,6 +27,7 @@ from sqlalchemy import text
 
 from tests.e2e.fake_mastodon import FakeMastodon
 from tests.e2e.test_m1_flow import (  # noqa: F401  (fixtures)
+    BASE,
     PW,
     client,
     make_admin,
@@ -34,6 +35,7 @@ from tests.e2e.test_m1_flow import (  # noqa: F401  (fixtures)
     reset_rate_limits,
     signup_and_activate,
 )
+from virelo.config import get_settings
 
 
 def admin_client(db):
@@ -151,16 +153,34 @@ def test_social(owner_db, fake, admin):  # noqa: F811  (fixture imported above)
     callback = urlsplit(back.headers["location"])
     assert callback.path == "/api/social/oauth/callback"
     query = callback.query
-    # Without the binding cookie (another browser) the callback does nothing.
-    r = alice.get(f"/api/social/oauth/callback?{query}", follow_redirects=False)
+    # The browser comes back with its cookies (sent explicitly: the session and binding cookies are Secure
+    # when the public URL is https, and this test talks plain http to the stack).
+    session = alice.cookies["virelo_session"]
+
+    def browser(cookies: str) -> httpx.Response:
+        return httpx.get(f"{BASE}/api/social/oauth/callback?{query}", headers={"cookie": cookies,
+                         "origin": get_settings().public_url}, follow_redirects=False)  # fmt: skip
+
+    # Another browser (no binding cookie), even with the same person's session, achieves nothing.
+    r = browser(f"virelo_session={session}")
     assert r.status_code == 303 and "connect_error=expired" in r.headers["location"]
-    r = alice.get(f"/api/social/oauth/callback?{query}", headers={"cookie": f"{bind_name}={morsel.value}; "
-                  f"virelo_session={alice.cookies['virelo_session']}"}, follow_redirects=False)  # fmt: skip
+    # Someone else's session with the right binding cookie is refused too (and uses the state up).
+    r = browser(f"{bind_name}={morsel.value}; virelo_session={bob.cookies['virelo_session']}")
+    assert r.status_code == 303 and "connect_error=signed_out" in r.headers["location"], r.headers["location"]
+    assert alice.get(f"/api/workspaces/{ws}/social/accounts").json() == []
+    # So start again, and come back properly.
+    r = alice.post(f"/api/workspaces/{ws}/social/accounts/connect",
+                   json={"platform": "mastodon", "instance_url": fake.base})  # fmt: skip
+    bind = SimpleCookie()
+    for h in r.headers.get_list("set-cookie"):
+        bind.load(h)
+    [(bind_name, morsel)] = [(k, m) for k, m in bind.items() if k.startswith("virelo_social_")]
+    query = urlsplit(httpx.get(r.json()["authorize_url"], follow_redirects=False).headers["location"]).query
+    r = browser(f"{bind_name}={morsel.value}; virelo_session={session}")
     assert r.status_code == 303 and f"/w/{ws}/social" in r.headers["location"], r.headers.get("location")
     assert "connected=1" in r.headers["location"], r.headers["location"]
     # The code and state are single-use.
-    r = alice.get(f"/api/social/oauth/callback?{query}", headers={"cookie": f"{bind_name}={morsel.value}; "
-                  f"virelo_session={alice.cookies['virelo_session']}"}, follow_redirects=False)  # fmt: skip
+    r = browser(f"{bind_name}={morsel.value}; virelo_session={session}")
     assert "connect_error" in r.headers["location"]
 
     accounts = alice.get(f"/api/workspaces/{ws}/social/accounts").json()

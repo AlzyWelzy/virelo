@@ -99,3 +99,7 @@ def test_platform_limits_and_media_rules():
     # Instagram and TikTok captions do not carry the link (it is not clickable there).
     assert "https://a.example" not in P["instagram"].render("Hi", [], "https://a.example")
     assert "https://a.example" in P["linkedin"].render("Hi", [], "https://a.example")
+    # Mastodon and Facebook build link cards themselves: Virelo does not fetch the page for them.
+    assert (
+        P["mastodon"].builds_own_card and P["facebook"].builds_own_card and not P["bluesky"].builds_own_card
+    )
