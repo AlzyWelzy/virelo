@@ -58,6 +58,19 @@ All e2e tests below ran on the reference server through Traefik (`infrastructure
 | OIDC/OAuth sign-in, passkeys | **VERIFIED** (against test providers) | e2e `test_auth.py` and `test_auth_sso_flow.py` (6 tests: providers, account resolution, linking, a stolen callback URL, passkeys satisfying admin MFA). A security review found 13 issues; all are fixed and tested. Real Google/Microsoft/GitHub sign-in is not tested. |
 | Comments, notifications, exports, import, account deletion, retention, lineage | **VERIFIED** | e2e `test_collab.py` (including three hostile archives refused) and `rls_collab.sql` PASS. Email delivery of notifications is only checked as far as the outbox. |
 
+### Second integration round (automation, operations, admin console)
+
+Migrations `automation_01`, `ops_01` and `admin_01` applied to the live database after a `pg_dump`. The
+full e2e suite then ran on the server: **16 passed** (M1, M2, media, research, agents, identity ×6,
+collaboration, developer platform, automation, operations, admin). All eight `tests/sql/rls_*.sql` files
+report PASS on the live database.
+
+| Area | Status | Evidence |
+|------|--------|----------|
+| Visual automations (engine, editor, triggers, approvals, secrets) | **VERIFIED** (API) | e2e `test_automation.py`; `rls_automation.sql` PASS; 8 Temporal replay tests. A hang found while merging (a delay timer racing the run deadline) is fixed. The editor has not been used in a browser. |
+| Operations: health checks, incidents, guarded restarts, alert webhook, tracing | **VERIFIED** (API) | e2e `test_ops.py` (it restarts `node-exporter` once through the recovery proxy); `rls_ops.sql` PASS. The recovery service starts with its allowlist; `cloudflared` and the data services are never restarted. Traces in Tempo are not checked by eye. |
+| Admin console: models, capacity, jobs, usage, quotas; evaluation lab | **VERIFIED** (API) | e2e `test_admin.py`; `rls_evals.sql` PASS; a unit test checks that all `/api/admin` routes need a superadmin with MFA. Pages not checked in a browser. |
+
 ## Components
 
 | Area | Status | Notes |
