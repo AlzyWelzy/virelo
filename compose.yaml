@@ -27,6 +27,10 @@ x-backend: &backend
     VIRELO_SECRETS_DIR: /run/virelo-secrets
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
+    # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
+    VIRELO_OTEL_ENABLED: ${VIRELO_OTEL_ENABLED:-true}
+    VIRELO_OTEL_SAMPLE_RATIO: ${VIRELO_OTEL_SAMPLE_RATIO:-0.2}
+    PYDANTIC_AI_NO_BANNER: "1"
   volumes:
     - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
     - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
@@ -45,6 +49,56 @@ services:
     networks: [socket]
     logging: *logging
     mem_limit: 64m
+
+  # Recovery controller: the only component that may restart containers (allowlist, rate limits, audit).
+  # It reaches Docker through its own filtering proxy that permits listing containers and restarting one,
+  # nothing else (services/recovery/haproxy.cfg). Only the worker can call it (internal `ops` network).
+  recovery-proxy:
+    image: haproxy:3.2.28-alpine
+    restart: unless-stopped
+    # Unprivileged haproxy user; the docker socket's group (VIRELO_DOCKER_GID, set by install.sh/update.sh)
+    # is its only extra right. Read-only, no capabilities, no privilege escalation.
+    user: "99:99"
+    group_add: ["${VIRELO_DOCKER_GID:-0}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./services/recovery/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [recovery-socket]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
+
+  recovery:
+    build: { context: ./services/recovery }
+    image: virelo/recovery:local
+    restart: unless-stopped
+    depends_on: [recovery-proxy]
+    user: "10001:10001"
+    environment:
+      RECOVERY_TOKEN: ${VIRELO_RECOVERY_TOKEN:-}
+      RECOVERY_DOCKER_HOST: recovery-proxy
+      RECOVERY_PROJECT: virelo
+      RECOVERY_MAX_PER_HOUR: ${VIRELO_RECOVERY_MAX_PER_HOUR:-3}
+      RECOVERY_MAX_TOTAL_PER_HOUR: ${VIRELO_RECOVERY_MAX_TOTAL_PER_HOUR:-10}
+    volumes:
+      - recovery-state:/state
+      # Read-only: disk usage of the data filesystem and the last-success stamp of backup.sh.
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/backups:/srv-data/backups:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [ops, recovery-socket]
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
 
   traefik:
     image: traefik:v3.8.0
@@ -462,6 +516,10 @@ services:
       VIRELO_COMFYUI_URL: http://comfyui:8188
       VIRELO_SPEECH_URL: http://speech:8000
       VIRELO_COMFYUI_WORKFLOWS_DIR: /opt/virelo/comfyui-workflows
+      # Shared secret for the recovery controller (the only service allowed to restart containers).
+      VIRELO_RECOVERY_TOKEN: ${VIRELO_RECOVERY_TOKEN:-}
+      VIRELO_OPS_METRICS_PORT: "9464"
+      VIRELO_TEMPORAL_METRICS_BIND: 0.0.0.0:9465
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
@@ -470,7 +528,7 @@ services:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
-    networks: [backend, research]
+    networks: [backend, research, ops]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -530,6 +588,7 @@ services:
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
     volumes:
       - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/prometheus:/prometheus
     networks: [backend, edge]
     healthcheck:
@@ -573,6 +632,24 @@ services:
     networks: [backend]
     logging: *logging
     mem_limit: 1g
+
+  # Traces from the API and the worker (OTLP/HTTP on the backend network only; never exported elsewhere).
+  tempo:
+    image: grafana/tempo:3.1.1
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infrastructure/monitoring/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/tempo:/var/tempo
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+    logging: *logging
+    mem_limit: 1g
+    pids_limit: 512
 
   alloy:
     image: grafana/alloy:v1.22.0
@@ -630,3 +707,11 @@ networks:
   egress:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }
+  # worker <-> recovery controller only
+  ops: { name: virelo_ops, internal: true }
+  # recovery controller <-> its restart-only Docker socket proxy
+  recovery-socket: { name: virelo_recovery_socket, internal: true }
+
+volumes:
+  # Restart history of the recovery controller, so its rate limits survive a restart.
+  recovery-state: { name: virelo_recovery_state }

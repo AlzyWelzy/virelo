@@ -46,6 +46,9 @@ def job_out(j: Job) -> dict[str, Any]:
 
 
 async def admit(s, user, kind_name: str, inp: Any) -> None:
+    from virelo.ops.admission import check_admission
+
+    await check_admission(s)  # paused while the data disk is nearly full (D-11) or by an administrator
     kind = KINDS[kind_name]
     q = {**DEFAULT_QUOTAS, **{k: v for k, v in (user.quotas or {}).items() if v is not None}}
     active = await s.scalar(

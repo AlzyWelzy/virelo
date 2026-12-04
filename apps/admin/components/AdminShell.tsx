@@ -8,6 +8,7 @@ import { api, ApiError, errorMessage, redirectToMfaSetup } from "@/lib/api";
 import { hasMfa, type Me } from "@/lib/types";
 import {
   IconActivity,
+  IconAlert,
   IconArrowLeft,
   IconGauge,
   IconKey,
@@ -16,10 +17,12 @@ import {
   IconMail,
   IconMenu,
   IconTrash,
+  IconMonitor,
   IconUserPlus,
   IconUsers,
   IconX,
 } from "./icons";
+import { OpsBanner } from "./ops";
 import { Avatar, ErrorState, LoadingState, Logo } from "./ui";
 
 const MeContext = createContext<Me | null>(null);
@@ -33,6 +36,8 @@ const NAV = [
   { href: "/", label: "Overview", icon: IconGauge },
   { href: "/users", label: "Users", icon: IconUsers },
   { href: "/runs", label: "Runs", icon: IconActivity },
+  { href: "/incidents", label: "Incidents", icon: IconAlert },
+  { href: "/status", label: "Service status", icon: IconMonitor },
   { href: "/audit", label: "Audit log", icon: IconList },
   { href: "/email", label: "Email", icon: IconMail },
   { href: "/signup", label: "Sign-up", icon: IconUserPlus },
@@ -220,6 +225,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </button>
           </header>
           <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+            <OpsBanner />
             {children}
           </main>
         </div>

@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Prometheus alert rules for critical conditions. Shown in Prometheus and Grafana. Rules labelled
+# ops_ingest: "true" are also turned into incidents by the ops monitor (admin console, e-mail to superadmins);
+# the others duplicate checks the monitor already does natively, or watch the monitor itself.
+groups:
+  - name: virelo-host
+    rules:
+      - alert: VireloDiskAlmostFull
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs"}) * 100 > 90
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} is {{ $value | printf \"%.0f\" }}% full; new jobs pause at 90% on the data disk"
+      - alert: VireloHostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.05
+        for: 5m
+        labels: { severity: critical, ops_ingest: "true" }
+        annotations:
+          summary: "Less than 5% of host memory is available"
+      - alert: VireloScrapeTargetDown
+        expr: up{job=~"virelo-api|virelo-worker|temporal|node"} == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }}"
+  - name: virelo-gpu
+    rules:
+      - alert: VireloGpuHot
+        expr: DCGM_FI_DEV_GPU_TEMP > 88
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "GPU {{ $labels.gpu }} has been above 88 °C for 5 minutes ({{ $value }} °C)"
+      - alert: VireloGpuXidError
+        expr: DCGM_FI_DEV_XID_ERRORS > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "GPU {{ $labels.gpu }} reported XID error {{ $value }}"
+  - name: virelo-app
+    rules:
+      - alert: VireloApiErrorRate
+        expr: |
+          sum(rate(virelo_http_requests_total{status=~"5.."}[5m])) / sum(rate(virelo_http_requests_total[5m])) > 0.05
+          and sum(rate(virelo_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: critical, ops_ingest: "true" }
+        annotations:
+          summary: "More than 5% of API requests fail with a server error"
+      - alert: VireloApiSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(virelo_http_request_seconds_bucket{route!~".*/events|.*/stream.*|/api/uploads.*"}[5m]))) > 5
+          and sum(rate(virelo_http_request_seconds_count[5m])) > 0.1
+        for: 10m
+        labels: { severity: warning, ops_ingest: "true" }
+        annotations:
+          summary: "95th percentile API latency is above 5 s"
+      - alert: VireloLlmBacklog
+        expr: sum(vllm:num_requests_waiting) > 16
+        for: 5m
+        labels: { severity: warning, ops_ingest: "true" }
+        annotations:
+          summary: "More than 16 requests are waiting for the language model"
+      - alert: VireloActivityFailures
+        expr: sum by (task_queue) (increase(temporal_activity_execution_failed[15m])) > 10
+        labels: { severity: warning, ops_ingest: "true" }
+        annotations:
+          summary: "Many failed activities on task queue {{ $labels.task_queue }} in 15 minutes"
+  - name: virelo-ops
+    rules:
+      - alert: VireloOpsMonitorStale
+        expr: time() - virelo_ops_last_cycle_timestamp_seconds > 300 or absent(virelo_ops_last_cycle_timestamp_seconds)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "The ops monitor has not completed a check for more than 5 minutes (worker or Temporal down?)"
+      - alert: VireloOpsCriticalIncident
+        expr: virelo_ops_incidents_open{severity="critical"} > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} critical incident(s) open; see /admin/incidents"
+      - alert: VireloJobsPaused
+        expr: virelo_ops_jobs_admission_paused == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Admission of new jobs is paused (disk nearly full or paused by an administrator)"

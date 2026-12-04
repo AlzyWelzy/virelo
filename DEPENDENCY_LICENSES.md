@@ -42,6 +42,8 @@ where that field is missing).
 | webauthn (py_webauthn, passkeys) | ==3.0.1 | 3.0.1 | BSD-3-Clause |
 | pyjwt (OIDC ID-token verification) | ==2.15.1 | 2.15.1 | MIT |
 | jinja2 (automation templates, sandboxed) | ==3.1.6 | 3.1.6 | BSD-3-Clause (its dependency markupsafe is BSD-3-Clause) |
+| opentelemetry-api, opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http | ==1.45.3 | 1.45.3 | Apache-2.0 |
+| opentelemetry-instrumentation-fastapi, -httpx, -sqlalchemy | ==0.66b3 | 0.66b3 | Apache-2.0 |
 
 Notes:
 
