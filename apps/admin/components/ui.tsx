@@ -456,3 +456,83 @@ export function Section({ title, description, children, id, className = "" }: {
     </section>
   );
 }
+
+/* ------------------------------------------------------------------ progress and tabs */
+
+/** Thin progress bar. `value` is 0..1, or null for an indeterminate bar. */
+export function ProgressBar({ value, label, className = "" }: { value: number | null; label: string; className?: string }) {
+  const pct = value === null ? null : Math.round(Math.max(0, Math.min(1, value)) * 100);
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct ?? undefined}
+      className={`h-1.5 w-full overflow-hidden rounded-full bg-surface-3 ${className}`}
+    >
+      <div
+        className={`h-full rounded-full bg-accent transition-[width] duration-200 ${pct === null ? "w-1/3 animate-pulse" : ""}`}
+        style={pct === null ? undefined : { width: `${pct}%` }}
+      />
+    </div>
+  );
+}
+
+/**
+ * ARIA tab list using the `.tabs` / `.tab` styles. Arrow keys, Home and End move between tabs. Render the panel with
+ * `role="tabpanel" id={`${idBase}-panel`} aria-labelledby={`${idBase}-tab-${value}`}`.
+ */
+export function Tabs<T extends string>({ tabs, value, onChange, label, idBase, className = "" }: {
+  tabs: { value: T; label: ReactNode }[];
+  value: T;
+  onChange: (v: T) => void;
+  label: string;
+  idBase: string;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onKey = (e: React.KeyboardEvent) => {
+    const i = tabs.findIndex((t) => t.value === value);
+    let next = -1;
+    if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    onChange(tabs[next].value);
+    ref.current?.querySelectorAll<HTMLElement>("[role=tab]")[next]?.focus();
+  };
+  return (
+    <div ref={ref} className={`tabs ${className}`} role="tablist" aria-label={label} onKeyDown={onKey}>
+      {tabs.map((t) => (
+        <button
+          key={t.value}
+          type="button"
+          role="tab"
+          id={`${idBase}-tab-${t.value}`}
+          className="tab"
+          aria-selected={t.value === value}
+          aria-controls={`${idBase}-panel`}
+          tabIndex={t.value === value ? 0 : -1}
+          onClick={() => onChange(t.value)}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Small label/value tile used across the console. */
+export function Stat({ label, value, children, tone }: { label: string; value: ReactNode; children?: ReactNode; tone?: "warning" | "danger" }) {
+  const ring = tone === "warning" ? "var(--warning)" : tone === "danger" ? "var(--danger)" : undefined;
+  return (
+    <div className="card p-4" style={ring ? { borderColor: `color-mix(in srgb, ${ring} 45%, var(--border))` } : undefined}>
+      <div className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</div>
+      <div className="mt-1.5 text-2xl font-bold tracking-tight text-fg tabular-nums">{value}</div>
+      {children ? <div className="mt-2 text-sm text-muted">{children}</div> : null}
+    </div>
+  );
+}

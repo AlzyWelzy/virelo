@@ -45,7 +45,7 @@ export type Gpu = {
 
 export type Service = { name: string; ok: boolean; latency_ms: number | null; detail: string };
 
-export type Quotas = { max_concurrent_runs?: number; daily_tokens?: number; max_workspaces?: number };
+export type Quotas = { max_concurrent_runs?: number; daily_tokens?: number; max_workspaces?: number } & Record<string, number | undefined>;
 
 export type AdminUser = {
   id: string;
@@ -150,4 +150,206 @@ export type IdentityProvider = {
   linked_users: number;
   created_at: string | null;
   updated_at: string | null;
+};
+
+/* ------------------------------------------------------------------ models and capacity (admin_models.py, admin_ops.py) */
+
+export type ModelStatus = "available" | "queued" | "downloading" | "installed" | "failed";
+
+export type BenchmarkRecord = {
+  task: string;
+  measured_at: string;
+  job_id: string;
+  served: string;
+  gpu: number | null;
+  results: Record<string, unknown>;
+};
+
+export type AdminModel = {
+  id: string;
+  task: string;
+  repo: string;
+  revision: string;
+  backend: string;
+  license: string;
+  commercial_use: boolean;
+  size_gb: number;
+  vram_gb: number;
+  gpu: number | null;
+  status: ModelStatus;
+  default_for_task: boolean;
+  notes: string;
+  benchmark: { latest?: BenchmarkRecord; history?: BenchmarkRecord[] } & Record<string, unknown>;
+  error: string;
+  updated_at: string | null;
+};
+
+export type CapacityGpu = {
+  index: number | string;
+  name?: string;
+  memory_used_mb?: number;
+  memory_free_mb?: number;
+  utilization_pct?: number;
+  temperature_c?: number;
+  power_w?: number;
+};
+
+export type QueueInfo = {
+  concurrency: number;
+  resource: string;
+  about: string;
+  queued: number;
+  running: number;
+  /** Seconds the oldest queued job has waited (null when nothing is queued). */
+  oldest_queued_s: number | null;
+  kinds: string[];
+  /** GPU queues have no backing service on CPU-only installations. */
+  available: boolean;
+};
+
+export type Capacity = {
+  gpu_mode: boolean;
+  gpus: CapacityGpu[];
+  gpu_metrics_available: boolean;
+  disk: { models_free_gb: number; models_total_gb: number };
+  queues: Record<string, QueueInfo>;
+  installed_models: { id: string; task: string; gpu: number | null; vram_gb: number }[];
+};
+
+export type ServiceProbe = {
+  service: "llm" | "embed" | "rerank" | "comfyui" | "speech";
+  name: string;
+  ok: boolean;
+  /** False for the GPU services (ComfyUI, speech) on CPU-only installations. */
+  expected: boolean;
+  latency_ms: number | null;
+  detail: string;
+  served?: string[];
+  devices?: { name: string; vram_total_mb: number; vram_free_mb: number }[];
+  models?: Record<string, boolean>;
+};
+
+export type CapacityServices = { gpu_mode: boolean; services: ServiceProbe[] };
+
+export type ObservedUsage = {
+  kind: string;
+  unit: string;
+  events: number;
+  quantity: number;
+  gpu_seconds: number;
+  gpu_seconds_per_unit: number | null;
+};
+
+export type JobTimings = {
+  jobs: number;
+  succeeded: number;
+  failed: number;
+  median_run_s: number | null;
+  p95_run_s: number | null;
+  mean_wait_s: number | null;
+};
+
+export type ModelRuntime = {
+  service: string;
+  kinds: string[];
+  queues: string[];
+  available: boolean;
+  observed: ObservedUsage[];
+  job_timings: Record<string, JobTimings>;
+};
+
+export type ModelsRuntime = { days: number; since: string; models: Record<string, ModelRuntime> };
+
+export type StorageInfo = { total_bytes: number; assets: number; by_kind: Record<string, { assets: number; bytes: number }> };
+
+/* ------------------------------------------------------------------ jobs */
+
+export type JobStatus = RunStatus;
+
+export type AdminJob = {
+  id: string;
+  workspace_id: string;
+  kind: string;
+  status: JobStatus;
+  priority: number;
+  queue: string;
+  input: Record<string, unknown> | null;
+  output: ({ note?: string } & Record<string, unknown>) | null;
+  progress: number;
+  error: string;
+  created_by: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  user_email: string | null;
+  workspace_name: string | null;
+  workflow_id: string;
+  usage: Record<string, unknown> | null;
+  wait_s: number | null;
+  run_s: number | null;
+};
+
+export type JobList = {
+  items: AdminJob[];
+  total: number;
+  counts: Partial<Record<JobStatus, number>>;
+  kinds: string[];
+  queues: string[];
+  kind_info: { kind: string; queue: string; about: string; available: boolean }[];
+};
+
+/* ------------------------------------------------------------------ usage (for local quotas, not billing) */
+
+export type UsageGroup = "user" | "workspace";
+
+export type UsageEntity = {
+  id: string | null;
+  label: string;
+  name: string;
+  usage: Record<string, { quantity: number; unit: string }>;
+  gpu_seconds: number;
+  storage_bytes: number;
+  assets: number;
+};
+
+export type UsageReport = {
+  note: string;
+  group: UsageGroup;
+  days: number;
+  since: string;
+  entity: string | null;
+  kinds: { kind: string; unit: string }[];
+  series: { day: string; kind: string; unit: string; quantity: number; gpu_seconds: number; events: number }[];
+  storage_added: { day: string; bytes: number }[];
+  jobs: { day: string; queue: string; count: number; run_seconds: number; mean_wait_seconds: number }[];
+  entities: UsageEntity[];
+  storage_total_bytes: number;
+  models: { model: string; kind: string; unit: string; events: number; quantity: number; gpu_seconds: number }[];
+};
+
+/* ------------------------------------------------------------------ quotas */
+
+export type QuotaKey =
+  | "max_concurrent_runs"
+  | "daily_tokens"
+  | "max_workspaces"
+  | "max_storage_gb"
+  | "max_concurrent_jobs"
+  | "images_per_day"
+  | "video_seconds_per_day"
+  | "speech_seconds_per_day"
+  | "documents_per_day";
+
+export type QuotaValues = Partial<Record<QuotaKey, number | null>>;
+
+export type QuotaDefaults = { builtin: QuotaValues; installation: QuotaValues; effective: QuotaValues };
+
+export type QuotaUser = {
+  id: string;
+  email: string;
+  name: string;
+  status: UserStatus;
+  quotas: QuotaValues;
+  effective: QuotaValues;
+  used: { storage_gb: number; active_jobs: number; active_runs: number; tokens_24h: number; owned_workspaces: number };
 };

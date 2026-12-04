@@ -72,6 +72,9 @@ class JobKind:
     # ended: handler error, retries exhausted, timeout, worker loss or cancellation. Keeps related rows
     # (for example a knowledge document) from being stuck in a "processing" state.
     on_unsuccessful: Callable[[Any, str, str], Awaitable[None]] | None = None
+    # False: only the feature's own endpoint starts these jobs (it checks permissions and creates related rows);
+    # the generic POST /workspaces/{id}/jobs refuses them.
+    direct: bool = True
 
 
 KINDS: dict[str, JobKind] = {}
@@ -88,6 +91,7 @@ def job_kind(
     quota: str = "",
     cost: Callable[[Any], float] | None = None,
     on_unsuccessful: Callable[[Any, str, str], Awaitable[None]] | None = None,
+    direct: bool = True,
 ) -> Callable[[Handler], Handler]:
     assert queue in QUEUES, queue
 
@@ -103,6 +107,7 @@ def job_kind(
             quota,
             cost or (lambda _i: 1.0),
             on_unsuccessful,
+            direct,
         )
         return fn
 

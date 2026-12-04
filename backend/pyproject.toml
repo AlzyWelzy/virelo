@@ -43,6 +43,8 @@ dependencies = [
   "opentelemetry-instrumentation-fastapi==0.66b3",
   "opentelemetry-instrumentation-httpx==0.66b3",
   "opentelemetry-instrumentation-sqlalchemy==0.66b3",
+  "jsonschema==4.26.0",
+  "regex==2026.12.2",
 ]
 
 [project.scripts]

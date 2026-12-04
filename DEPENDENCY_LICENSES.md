@@ -44,6 +44,8 @@ where that field is missing).
 | jinja2 (automation templates, sandboxed) | ==3.1.6 | 3.1.6 | BSD-3-Clause (its dependency markupsafe is BSD-3-Clause) |
 | opentelemetry-api, opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http | ==1.45.3 | 1.45.3 | Apache-2.0 |
 | opentelemetry-instrumentation-fastapi, -httpx, -sqlalchemy | ==0.66b3 | 0.66b3 | Apache-2.0 |
+| jsonschema | ==4.26.0 | 4.26.0 | MIT |
+| regex | ==2026.12.2 | 2026.12.2 | Apache-2.0 AND CNRI-Python |
 
 Notes:
 
@@ -65,6 +67,11 @@ Notes:
   (BSD-3-Clause) and `typer` (MIT), see `sdk/python/uv.lock`. `sdk/typescript`
   has no runtime dependencies; it builds with `typescript` (Apache-2.0) and
   `@types/node` (MIT).
+- **jsonschema** is also a direct dependency (JSON schema checks in the
+  evaluation lab), pinned to the version `mcp` already brings in, so it adds
+  no new package. **regex** (regular-expression checks, used for its
+  match timeout) is Apache-2.0 for the module, with parts derived from
+  CPython's `re` under the CNRI Python licence; both are AGPL-compatible.
 
 ### Python development only (not shipped in the image)
 

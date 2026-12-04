@@ -67,3 +67,20 @@ export function describeUserAgent(ua: string | null | undefined): string {
   else if (/Linux/.test(ua)) os = "Linux";
   return os ? `${browser} on ${os}` : browser;
 }
+
+export function formatBytes(n: number | null | undefined): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i += 1;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+export function formatPercent(fraction: number | null | undefined, digits = 0): string {
+  if (fraction === null || fraction === undefined || Number.isNaN(fraction)) return "—";
+  return `${(fraction * 100).toFixed(digits)}%`;
+}

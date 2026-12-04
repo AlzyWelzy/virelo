@@ -14,6 +14,7 @@ from virelo.collab import notifications
 from virelo.db import db_session
 from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
 from virelo.services.audit import audit
+from virelo.services.quotas import effective_quotas
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -68,7 +69,7 @@ async def create_workspace(body: WorkspaceIn, p: Principal = Depends(current_pri
             .select_from(WorkspaceMember)
             .where(WorkspaceMember.user_id == p.user.id, WorkspaceMember.role == WorkspaceRole.owner)
         )
-        limit = int(p.user.quotas.get("max_workspaces", 20))
+        limit = int((await effective_quotas(s, p.user)).get("max_workspaces", 20))
         if count >= limit:
             raise HTTPException(403, f"You can own at most {limit} workspaces on this installation.")
         ws = Workspace(name=body.name.strip(), created_by=p.user.id)

@@ -14,7 +14,7 @@ from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import AIModel, Job, WorkspaceMember
 from virelo.inference.registry import model_out, sync_catalog
-from virelo.jobs.base import QUEUES
+from virelo.jobs.base import KINDS, QUEUES
 from virelo.jobs.service import ACTIVE, create_job, job_out
 from virelo.services.audit import audit
 
@@ -89,11 +89,12 @@ async def capacity() -> dict:
     async with db_session(is_admin=True) as s:
         counts = (
             await s.execute(
-                select(Job.queue, Job.status, func.count())
+                select(Job.queue, Job.status, func.count(), func.min(Job.created_at))
                 .where(Job.status.in_(ACTIVE))
                 .group_by(Job.queue, Job.status)
             )
         ).all()
+        now = await s.scalar(select(func.now()))
         installed = (
             await s.execute(
                 select(AIModel.id, AIModel.task, AIModel.gpu, AIModel.vram_gb).where(
@@ -101,11 +102,26 @@ async def capacity() -> dict:
                 )
             )
         ).all()
-    queues = {name: {**info, "queued": 0, "running": 0} for name, info in QUEUES.items()}
-    for queue, status, n in counts:
+    gpu_mode = get_settings().gpu_count > 0
+    queues: dict[str, dict] = {}
+    for name, info in QUEUES.items():
+        kinds = sorted(k.name for k in KINDS.values() if k.queue == name)
+        queues[name] = {
+            **info,
+            "queued": 0,
+            "running": 0,
+            "oldest_queued_s": None,
+            "kinds": kinds,
+            # GPU queues have no backing service (ComfyUI, speech) on CPU-only installs.
+            "available": not (info["resource"].startswith("gpu") and not gpu_mode),
+        }
+    for queue, status, n, oldest in counts:
         if queue in queues:
             queues[queue][status.value] = n
+            if status.value == "queued" and oldest is not None:
+                queues[queue]["oldest_queued_s"] = round((now - oldest).total_seconds(), 1)
     return {
+        "gpu_mode": gpu_mode,
         "gpus": [{"index": int(k) if k.isdigit() else k, **v} for k, v in sorted(gpus.items())],
         "gpu_metrics_available": bool(gpus),
         "disk": {
