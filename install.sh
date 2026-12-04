@@ -216,6 +216,11 @@ prepare_data_dirs() {
   [[ -f $VIRELO_SECRETS_DIR/hf_token ]] || install -m 640 -o root -g 10001 /dev/null "$VIRELO_SECRETS_DIR/hf_token"
   # Model files are written by the app containers (UID 10001) and read by inference containers.
   chown 10001:10001 "$VIRELO_DATA_DIR/models"
+  # Code projects: written by sandboxd and the sandboxes (both UID 10001), bind-mounted one project per sandbox.
+  mkdir -p "$VIRELO_DATA_DIR/projects"; chown 10001:10001 "$VIRELO_DATA_DIR/projects"; chmod 750 "$VIRELO_DATA_DIR/projects"
+  # Shared secret between the API/worker and sandboxd (defence in depth on top of the internal network).
+  [[ -s $VIRELO_SECRETS_DIR/sandboxd.token ]] || { random_secret 40 48 >"$VIRELO_SECRETS_DIR/sandboxd.token"; ok "Generated sandboxd token"; }
+  chown root:10001 "$VIRELO_SECRETS_DIR/sandboxd.token"; chmod 640 "$VIRELO_SECRETS_DIR/sandboxd.token"
 
   env_default VIRELO_DATA_DIR "$VIRELO_DATA_DIR"
   env_default VIRELO_PUBLIC_URL "${PUBLIC_URL:-http://localhost:8080}"
