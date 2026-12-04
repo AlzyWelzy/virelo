@@ -261,7 +261,7 @@ search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals
 | GET | `/admin/outbox` · `/admin/runs` · `/admin/audit` | |
 | POST | `/admin/outbox/{id}/resend` | |
 | GET | `/admin/models?sync=` | The model registry: catalog, licence, size, VRAM, install status, benchmarks |
-| POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue) |
+| POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue). `503` when no worker serves that queue; the model then keeps its previous status |
 | GET | `/admin/capacity` · `/admin/capacity/services` | GPU memory and utilisation, disk, queue depth, installed models; health of the model services |
 | PUT / POST | `/admin/models/{id}/default` · `/admin/models/{id}/benchmark` | Default model per task; measure a model (`models.benchmark` job) |
 | GET | `/admin/jobs` · `/admin/usage` · `/admin/usage.csv` · `/admin/storage` | Every job; usage by user, workspace and model; storage |
@@ -275,4 +275,6 @@ search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals
 ## Health
 
 `GET /api/health/live` reports that the process is up. `GET /api/health/ready` reports whether the
-database, Valkey, Temporal and object storage are reachable.
+database, Valkey, Temporal and object storage are reachable, as
+`{"status": "ready", "checks": {"database", "cache", "temporal", "storage"}}`. A bucket that does not exist yet
+counts as ok, so a fresh install is not blocked.
