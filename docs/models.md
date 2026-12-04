@@ -100,7 +100,7 @@ then `downloading`, then `installed` or `failed`. It never stays stuck:
 - If the job cannot be started, the model goes back to its previous status.
 - If the job ends without succeeding (cancelled, timed out, worker lost), the
   model becomes `failed` (or `installed` if the files are complete).
-- Each catalog sync (on every start, and **Refresh** in the console) resets a
+- Each catalog sync (the `migrate` job on every start, and `GET /api/admin/models?sync=true`) resets a
   model that is `queued` or `downloading` with no install job queued or
   running.
 
