@@ -375,6 +375,9 @@ services:
     command: ["--path.rootfs=/host"]
     pid: host
     volumes: ["/:/host:ro,rslave"]
+    # Mask the host's /run (it holds docker.sock): the exporter runs as nobody and could not use it anyway,
+    # but nothing outside the read-only socket proxy should even see the Docker socket.
+    tmpfs: ["/host/run:ro,size=1m"]
     networks: [backend]
     logging: *logging
     mem_limit: 128m
