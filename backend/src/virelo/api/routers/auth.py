@@ -23,6 +23,7 @@ from virelo.api.deps import (
 from virelo.config import get_settings
 from virelo.db import db_session, set_actor
 from virelo.db.models import (
+    ApiKey,
     EmailToken,
     Session,
     TokenPurpose,
@@ -34,7 +35,7 @@ from virelo.db.models import (
 )
 from virelo.security import crypto, totp
 from virelo.security.passwords import hash_password, needs_rehash, password_problem, verify_password
-from virelo.security.tokens import new_token, token_hash
+from virelo.security.tokens import new_api_key, new_token, token_hash
 from virelo.services.audit import audit
 from virelo.services.email import enqueue
 from virelo.services.settings_store import get_setting
@@ -511,6 +512,85 @@ async def revoke_others(p: Principal = Depends(current_principal)) -> dict:
             q = q.where(Session.id != p.session.id)
         await s.execute(q)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- API keys
+# Keys act as the user who created them (same workspaces, same row-level security). Only the hash is stored;
+# the key is shown once. Keys cannot create other keys.
+
+
+class ApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+def _key_out(k: ApiKey) -> dict:
+    return {
+        "id": str(k.id),
+        "name": k.name,
+        "prefix": k.prefix,
+        "created_at": k.created_at.isoformat() if k.created_at else None,
+        "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
+        "revoked_at": k.revoked_at.isoformat() if k.revoked_at else None,
+    }
+
+
+@router.get("/api-keys")
+async def list_api_keys(p: Principal = Depends(current_principal)) -> list[dict]:
+    async with db_session() as s:
+        rows = (
+            await s.scalars(
+                select(ApiKey).where(ApiKey.user_id == p.user.id).order_by(ApiKey.created_at.desc())
+            )
+        ).all()
+        return [_key_out(k) for k in rows]
+
+
+@router.post("/api-keys", status_code=201)
+async def create_api_key(body: ApiKeyIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
+    if p.via_api_key:
+        raise HTTPException(403, "API keys cannot create API keys; sign in to the web app.")
+    key, prefix, digest = new_api_key()
+    async with db_session() as s:
+        active = await s.scalar(
+            select(func.count())
+            .select_from(ApiKey)
+            .where(ApiKey.user_id == p.user.id, ApiKey.revoked_at.is_(None))
+        )
+        if active >= 25:
+            raise HTTPException(409, "You have 25 active keys; revoke one first.")
+        k = ApiKey(user_id=p.user.id, name=body.name, prefix=prefix, key_hash=digest, scopes=[])
+        s.add(k)
+        await s.flush()
+        await s.refresh(k)
+        await audit(
+            s,
+            "auth.api_key_create",
+            actor=p.user.id,
+            target_type="api_key",
+            target_id=k.id,
+            ip=client_ip(request),
+        )
+        return {**_key_out(k), "key": key}
+
+
+@router.delete("/api-keys/{key_id}", status_code=204)
+async def revoke_api_key(
+    key_id: uuid.UUID, request: Request, p: Principal = Depends(current_principal)
+) -> None:
+    async with db_session() as s:
+        k = await s.get(ApiKey, key_id)
+        if not k or k.user_id != p.user.id:
+            raise HTTPException(404, "Not found")
+        if k.revoked_at is None:
+            k.revoked_at = datetime.now(UTC)
+            await audit(
+                s,
+                "auth.api_key_revoke",
+                actor=p.user.id,
+                target_type="api_key",
+                target_id=k.id,
+                ip=client_ip(request),
+            )
 
 
 # used by the CLI and admin router

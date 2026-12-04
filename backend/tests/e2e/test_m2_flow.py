@@ -189,6 +189,22 @@ def test_m2_flow(owner_db):  # noqa: F811  (fixture imported above)
     res = alice.post(f"/api/workspaces/{ws}/knowledge/search", json={"query": "fog signal code", "k": 20})
     assert all(h["document_id"] != d2["id"] for h in res.json()["results"])
 
+    # --- API keys: act as their user, shown once, revocable, cannot mint more keys
+    r = alice.post("/api/auth/api-keys", json={"name": "e2e"})
+    assert r.status_code == 201, r.text
+    key = r.json()["key"]
+    assert key.startswith("vk_") and "key" not in alice.get("/api/auth/api-keys").json()[0]
+    import httpx
+
+    from tests.e2e.test_m1_flow import BASE
+
+    with httpx.Client(base_url=BASE, headers={"Authorization": f"Bearer {key}"}, timeout=30) as api:
+        assert api.get(f"/api/workspaces/{ws}/assets").status_code == 200
+        assert api.get(f"/api/workspaces/{bob_ws}/assets").status_code == 404
+        assert api.post("/api/auth/api-keys", json={"name": "x"}).status_code == 403
+        assert alice.delete(f"/api/auth/api-keys/{r.json()['id']}").status_code == 204
+        assert api.get(f"/api/workspaces/{ws}/assets").status_code == 401
+
     # --- admin: model registry and capacity
     models = {m["id"]: m for m in admin.get("/api/admin/models").json()}
     assert models["bge-m3"]["status"] == "installed" and models["gpt-oss-20b"]["status"] == "installed"
