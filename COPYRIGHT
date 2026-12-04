@@ -1,0 +1,19 @@
+Copyright (C) 2026 The Virelo contributors
+
+"The Virelo contributors" means every person who has contributed code or
+documentation to Virelo. The history of the git repository at
+https://github.com/AlzyWelzy/virelo records who contributed what.
+Contributors keep the copyright in their contributions; there is no
+copyright assignment and no contributor licence agreement. Each
+contribution is certified under the Developer Certificate of Origin
+(see CONTRIBUTING.md).
+
+Virelo is licensed under the GNU Affero General Public License, version 3
+or (at your option) any later version published by the Free Software
+Foundation. SPDX-License-Identifier: AGPL-3.0-or-later
+
+The full licence text is in the file LICENSE.
+
+Files that came from other projects keep their original copyright and
+licence notices. Third-party components are listed in
+THIRD_PARTY_LICENSES.md, DEPENDENCY_LICENSES.md and MODEL_LICENSES.md.

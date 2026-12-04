@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+.next/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Local data and secrets: never commit these
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+/srv/
+backend/tests/.run-started
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
