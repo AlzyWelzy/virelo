@@ -93,7 +93,7 @@ jobs:
             infrastructure/temporal/*.sh infrastructure/postgres/init/*.sh
       - name: compose file is valid
         run: |
-          printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\n' > /tmp/ci.env
+          printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\nVIRELO_SESSION_SECRET=x\n' > /tmp/ci.env
           VIRELO_ENV_FILE=/tmp/ci.env docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu config -q
 
   licensing:
