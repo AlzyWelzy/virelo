@@ -41,6 +41,7 @@ def upgrade() -> None:
         sa.Column("scopes", sa.String(500), nullable=False, server_default=""),
         sa.Column("allowed_domains", JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
         sa.Column("trust_email", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("match_by_email", sa.Boolean, nullable=False, server_default=sa.false()),
         _now(),
         _now("updated_at"),
         sa.Column("updated_by", UUID, sa.ForeignKey("users.id", ondelete="SET NULL")),
@@ -53,6 +54,7 @@ def upgrade() -> None:
         sa.Column(
             "provider_id", UUID, sa.ForeignKey("identity_providers.id", ondelete="CASCADE"), nullable=False
         ),
+        sa.Column("issuer", sa.String(500), nullable=False, server_default=""),
         sa.Column("subject", sa.String(255), nullable=False),
         sa.Column("email", sa.String(320), nullable=False, server_default=""),
         sa.Column("email_verified", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -62,7 +64,10 @@ def upgrade() -> None:
     )
     op.create_index("ix_user_identities_user_id", "user_identities", ["user_id"])
     op.create_index(
-        "user_identities_provider_subject_key", "user_identities", ["provider_id", "subject"], unique=True
+        "user_identities_provider_issuer_subject_key",
+        "user_identities",
+        ["provider_id", "issuer", "subject"],
+        unique=True,
     )
     op.create_table(
         "passkeys",
@@ -114,18 +119,21 @@ CREATE POLICY passkeys_update ON passkeys FOR UPDATE
   USING (app_is_admin() OR user_id = app_user_id()) WITH CHECK (app_is_admin() OR user_id = app_user_id());
 CREATE POLICY passkeys_delete ON passkeys FOR DELETE USING (app_is_admin() OR user_id = app_user_id());
 
--- Sign-in with an external provider has to find the user who linked (provider, subject) before anyone
--- is signed in. This returns only that user's id; the identity row itself stays hidden.
-CREATE OR REPLACE FUNCTION app_identity_user(p uuid, sub text) RETURNS uuid LANGUAGE sql STABLE
-  SECURITY DEFINER SET search_path = public AS
-  $$ SELECT user_id FROM user_identities WHERE provider_id = p AND subject = sub $$;
-REVOKE ALL ON FUNCTION app_identity_user(uuid, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app_identity_user(uuid, text) TO virelo_app;
+-- Sign-in with an external provider has to find the user who linked (provider, issuer, subject) before
+-- anyone is signed in. This returns only that user's id; the identity row itself stays hidden.
+-- SECURITY DEFINER: the table is schema-qualified and pg_temp comes last, so no object planted in
+-- another schema can stand in for it.
+CREATE OR REPLACE FUNCTION app_identity_user(p uuid, iss text, sub text) RETURNS uuid LANGUAGE sql STABLE
+  SECURITY DEFINER SET search_path = public, pg_temp AS
+  $$ SELECT i.user_id FROM public.user_identities i
+     WHERE i.provider_id = p AND i.issuer = iss AND i.subject = sub $$;
+REVOKE ALL ON FUNCTION app_identity_user(uuid, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_identity_user(uuid, text, text) TO virelo_app;
 """
 
 
 def downgrade() -> None:
-    op.execute("DROP FUNCTION IF EXISTS app_identity_user(uuid, text)")
+    op.execute("DROP FUNCTION IF EXISTS app_identity_user(uuid, text, text)")
     op.drop_table("passkeys")
     op.drop_table("user_identities")
     op.drop_table("identity_providers")

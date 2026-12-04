@@ -38,6 +38,16 @@ const KINDS: { value: IdentityProviderKind; label: string; help: string; console
 
 const kindInfo = (k: IdentityProviderKind) => KINDS.find((x) => x.value === k)!;
 
+/** Google and GitHub verify addresses themselves; for the others matching by email is opt-in. */
+const DEFAULT_MATCH_BY_EMAIL: Record<IdentityProviderKind, boolean> = { google: true, github: true, oidc: false, microsoft: false };
+
+/** Microsoft tenants that admit accounts from any organisation (or personal accounts). */
+const MS_MULTI_TENANT = new Set(["", "common", "organizations", "consumers"]);
+const isMultiTenant = (tenant: string) => MS_MULTI_TENANT.has(tenant.trim().toLowerCase());
+
+/** Mirrors the API: trusting addresses is only possible where one organisation controls every account. */
+const trustAllowed = (kind: IdentityProviderKind, tenant: string) => kind === "oidc" || (kind === "microsoft" && !isMultiTenant(tenant));
+
 type Form = {
   kind: IdentityProviderKind;
   slug: string;
@@ -49,6 +59,7 @@ type Form = {
   scopes: string;
   allowed_domains: string;
   trust_email: boolean;
+  match_by_email: boolean;
   enabled: boolean;
 };
 
@@ -63,6 +74,7 @@ const emptyForm = (kind: IdentityProviderKind = "google"): Form => ({
   scopes: "",
   allowed_domains: "",
   trust_email: false,
+  match_by_email: DEFAULT_MATCH_BY_EMAIL[kind],
   enabled: false,
 });
 
@@ -78,6 +90,7 @@ function toForm(p: IdentityProvider): Form {
     scopes: p.scopes,
     allowed_domains: p.allowed_domains.join("\n"),
     trust_email: p.trust_email,
+    match_by_email: p.match_by_email,
     enabled: p.enabled,
   };
 }
@@ -102,6 +115,14 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((prev) => ({ ...prev, [k]: v }));
   const info = kindInfo(f.kind);
+  const canTrust = trustAllowed(f.kind, f.tenant);
+  const multiTenant = f.kind === "microsoft" && isMultiTenant(f.tenant);
+  // Identities are tied to the issuer (for Microsoft: the tenant) that signed them in, and many providers
+  // issue different user IDs per client.
+  const identityChanged =
+    !!existing &&
+    existing.linked_users > 0 &&
+    (f.issuer.trim().replace(/\/+$/, "") !== existing.issuer || f.tenant.trim() !== existing.tenant || f.client_id.trim() !== existing.client_id);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -118,7 +139,8 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
       tenant: f.kind === "microsoft" ? f.tenant.trim() : "",
       scopes: f.scopes.trim(),
       allowed_domains: f.allowed_domains.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean),
-      trust_email: f.trust_email,
+      trust_email: canTrust && f.trust_email,
+      match_by_email: f.match_by_email,
       enabled: f.enabled,
     };
     setBusy(true);
@@ -146,7 +168,10 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
                 value={f.kind}
                 onChange={(e) => {
                   const kind = e.target.value as IdentityProviderKind;
-                  setF((prev) => ({ ...prev, kind, tenant: kind === "microsoft" ? prev.tenant || "organizations" : "" }));
+                  setF((prev) => {
+                    const tenant = kind === "microsoft" ? prev.tenant || "organizations" : "";
+                    return { ...prev, kind, tenant, match_by_email: DEFAULT_MATCH_BY_EMAIL[kind], trust_email: prev.trust_email && trustAllowed(kind, tenant) };
+                  });
                 }}
               >
                 {KINDS.map((k) => (
@@ -175,7 +200,17 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
           </Field>
           {f.kind === "microsoft" ? (
             <Field label="Tenant" htmlFor="idp-tenant" hint="Your tenant ID or domain; or organizations, common, consumers.">
-              <input id="idp-tenant" className="input font-mono text-sm" value={f.tenant} onChange={(e) => set("tenant", e.target.value)} autoComplete="off" spellCheck={false} />
+              <input
+                id="idp-tenant"
+                className="input font-mono text-sm"
+                value={f.tenant}
+                onChange={(e) => {
+                  const tenant = e.target.value;
+                  setF((prev) => ({ ...prev, tenant, trust_email: prev.trust_email && trustAllowed(prev.kind, tenant) }));
+                }}
+                autoComplete="off"
+                spellCheck={false}
+              />
             </Field>
           ) : f.kind === "oidc" ? (
             <Field label="Issuer URL" htmlFor="idp-issuer" hint="Discovery is read from <issuer>/.well-known/openid-configuration.">
@@ -202,7 +237,11 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Allowed email domains" htmlFor="idp-domains" hint="One per line. Empty = any. Only verified addresses can match.">
+          <Field
+            label="Allowed email domains"
+            htmlFor="idp-domains"
+            hint={f.kind === "google" ? "One per line. Empty = any. Google Workspace domains: the account must belong to one of them." : "One per line. Empty = any. Only verified addresses can match."}
+          >
             <textarea id="idp-domains" className="textarea font-mono text-sm" rows={3} value={f.allowed_domains} onChange={(e) => set("allowed_domains", e.target.value)} placeholder="example.org" spellCheck={false} />
           </Field>
           <Field label="Scopes" htmlFor="idp-scopes" hint={`Leave blank for the default: ${existing?.default_scopes ?? (f.kind === "github" ? "read:user user:email" : "openid email profile")}`}>
@@ -210,11 +249,46 @@ function ProviderForm({ editing, onClose, onSaved }: { editing: IdentityProvider
           </Field>
         </div>
 
-        {f.kind === "microsoft" || f.kind === "oidc" ? (
+        {multiTenant ? (
+          <Alert kind="warning" title="Accounts from any Microsoft organisation">
+            With {f.tenant.trim() ? `“${f.tenant.trim()}”` : "no tenant (common)"} anyone with a work or school account in any organisation
+            {f.tenant.trim().toLowerCase() === "organizations" ? "" : ", or a personal Microsoft account,"} can use this button. Any organisation&apos;s
+            administrator can put any address in their users&apos; profiles, so addresses count as verified only when the token carries the{" "}
+            <code>xms_edov</code> claim, and can&apos;t be marked as trusted. Enter your tenant ID or domain to admit only your organisation.
+          </Alert>
+        ) : null}
+        {identityChanged ? (
+          <Alert kind="warning" title="Connected accounts may stop matching">
+            {existing!.linked_users} account{existing!.linked_users === 1 ? " is" : "s are"} connected through the current settings. Connections are
+            tied to the issuer (for Microsoft, the tenant) that signed them in, and many providers give each client its own user IDs. After this
+            change those people may have to sign in another way and connect the provider again from Settings.
+          </Alert>
+        ) : null}
+
+        <Check checked={f.match_by_email} onChange={(v) => set("match_by_email", v)} title="Match existing accounts by email">
+          When the provider confirms an address that belongs to an existing Virelo account, sign in to that account and connect the provider to it;
+          the account owner is emailed. Administrator accounts are never matched. When off, people with an existing account connect the provider
+          themselves under Settings → Connected accounts.
+        </Check>
+        {f.match_by_email && (f.kind === "oidc" || f.kind === "microsoft") ? (
+          <Alert kind="warning">
+            Only turn this on if this provider verifies email addresses and nobody can give their account an address they don&apos;t own. Whoever
+            controls a provider account with a matching verified address gets into that Virelo account.
+          </Alert>
+        ) : null}
+
+        {canTrust ? (
           <Check checked={f.trust_email} onChange={(v) => set("trust_email", v)} title="Treat email addresses from this provider as verified">
-            Only for a provider you control (e.g. your own Entra tenant). Verified addresses are linked to existing Virelo accounts
-            with the same email, so never enable this for a provider where people can set any address.
+            For a provider where your organisation manages every account and its address: your own OpenID Connect server, or a single-tenant Entra
+            app. Addresses then count as verified even without an <code>email_verified</code> claim.
           </Check>
+        ) : null}
+        {canTrust && f.trust_email ? (
+          <Alert kind="danger" title="Every address from this provider will be believed">
+            Anyone who can change the email address of their account at this provider can claim any address
+            {f.match_by_email ? ", including those of existing Virelo accounts, and sign in to them" : " for a new Virelo account"}. Never use this
+            where users or other organisations can edit their own address.
+          </Alert>
         ) : null}
         <Check checked={f.enabled} onChange={(v) => set("enabled", v)} title="Enabled">
           Show “Continue with {f.display_name || info.label.split(" (")[0]}” on the sign-in page. New people still go through this
@@ -303,6 +377,18 @@ function ProviderCard({ p, onEdit, onDelete, onChanged }: { p: IdentityProvider;
           <dt className="text-xs font-semibold uppercase tracking-wide text-subtle">Allowed domains</dt>
           <dd className="mt-1">{p.allowed_domains.length ? p.allowed_domains.join(", ") : "Any"}</dd>
         </div>
+        <div>
+          <dt className="text-xs font-semibold uppercase tracking-wide text-subtle">Existing accounts</dt>
+          <dd className="mt-1">{p.match_by_email ? "Matched by verified email (except administrators)" : "Connected from Settings only"}</dd>
+        </div>
+        {p.trust_email ? (
+          <div>
+            <dt className="text-xs font-semibold uppercase tracking-wide text-subtle">Email addresses</dt>
+            <dd className="mt-1">
+              <span className="badge badge-warning">Trusted as verified</span>
+            </dd>
+          </div>
+        ) : null}
       </dl>
       {result ? (
         <Alert kind={result.ok ? "success" : "danger"} className="mt-4">
@@ -346,9 +432,10 @@ export function IdentityPage() {
         }
       />
       <Alert kind="info" title="How accounts are matched">
-        A provider account is linked to an existing Virelo account only when the provider confirms the email address. New people
-        follow the sign-up mode (approval, open or invitation only). Two-factor authentication still applies after single
-        sign-on, and administrators always need it.
+        A provider account signs in to an existing Virelo account when its owner connected it under Settings, or when the provider is set to
+        match existing accounts by email and confirms the address (never for administrator accounts; the owner is emailed). New people follow
+        the sign-up mode (approval, open or invitation only). Two-factor authentication still applies after single sign-on, and administrators
+        always need it.
       </Alert>
 
       {error ? (

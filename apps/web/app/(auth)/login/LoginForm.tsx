@@ -47,6 +47,12 @@ const SSO_ERRORS: Record<string, { title: string; message: string; kind: "warnin
       "Your provider didn't confirm your email address. Sign in or sign up with email and password, then connect this provider in Settings.",
     kind: "warning",
   },
+  account_exists: {
+    title: "Sign in another way first",
+    message:
+      "A Virelo account already uses this email address, and this provider can't sign in to it on its own. Sign in with your password or passkey, then connect the provider under Settings → Connected accounts.",
+    kind: "warning",
+  },
   email_conflict: {
     title: "Account already connected",
     message: "An account with this email is already connected to a different login at this provider. Sign in another way.",

@@ -26,6 +26,9 @@ from virelo.api.routers import sso
 from virelo.config import get_settings
 from virelo.security import crypto, oidc
 from virelo.security.passwords import hash_password
+from virelo.security.tokens import new_api_key
+
+ISSUER = "https://idp.example.com"
 
 
 class World:
@@ -72,8 +75,9 @@ class World:
                     "d": f'["{DOMAIN}"]',
                 },
             )
-            c.execute(text("update identity_providers set issuer = 'https://idp.example.com' where id = :i"),
-                      {"i": self.provider_id})  # fmt: skip
+            # This fake provider verifies addresses, so it may match existing accounts by email.
+            c.execute(text("update identity_providers set issuer = :iss, match_by_email = true where id = :i"),
+                      {"i": self.provider_id, "iss": ISSUER})  # fmt: skip
 
     def client(self) -> httpx.AsyncClient:
         base = get_settings().public_url.rstrip("/")
@@ -103,9 +107,16 @@ class World:
         with self.owner.begin() as c:
             return c.execute(text(sql), kw).first()
 
+    def provider(self, **cols) -> None:
+        sets = ", ".join(f"{k} = :{k}" for k in cols)
+        self.row(
+            f"update identity_providers set {sets} where id = :pid returning id", pid=self.provider_id, **cols
+        )
+
     def cleanup(self) -> None:
         with self.owner.begin() as c:
             c.execute(text("delete from identity_providers where id = :i"), {"i": self.provider_id})
+            c.execute(text("delete from identity_providers where slug like :s"), {"s": f"{self.slug}-x%"})
 
 
 @pytest.fixture
@@ -122,10 +133,32 @@ async def world(owner_db, monkeypatch):  # noqa: F811
         f.cache_clear()
 
 
-def ext(email: str, *, sub: str | None = None, verified: bool = True) -> oidc.ExternalUser:
+def ext(
+    email: str, *, sub: str | None = None, verified: bool = True, issuer: str = ISSUER
+) -> oidc.ExternalUser:
     return oidc.ExternalUser(
-        subject=sub or uuid.uuid4().hex, email=email, email_verified=verified, name="E2E SSO"
+        subject=sub or uuid.uuid4().hex, email=email, email_verified=verified, name="E2E SSO", issuer=issuer
     )
+
+
+def make_user(world: World, email: str, **cols) -> uuid.UUID:
+    """An account row; `email_verified_at` defaults to now() (pass None for an unconfirmed address)."""
+    values = {
+        "id": uuid.uuid4(),
+        "email": email,
+        "name": "E2E",
+        "password_hash": hash_password(PW),
+        "status": "active",
+        "is_superadmin": False,
+        "totp_enabled": False,
+        "signup_note": "",
+    } | cols
+    names, params = [*values, "quotas"], [f":{k}" for k in values] + ["'{}'"]
+    if "email_verified_at" not in values:
+        names.append("email_verified_at")
+        params.append("now()")
+    world.row(f"insert into users ({', '.join(names)}) values ({', '.join(params)}) returning id", **values)
+    return values["id"]
 
 
 def addr(tag: str) -> str:
@@ -184,38 +217,103 @@ async def test_sso_account_resolution(world: World):
 
     # --- existing verified password account: linked on a verified email, then signed in
     pw_email = addr("pw")
-    uid = uuid.uuid4()
-    world.row(
-        """insert into users (id, email, name, password_hash, status, is_superadmin, totp_enabled, quotas,
-           signup_note, email_verified_at) values (:i, :e, 'PW', :p, 'active', false, false, '{}', '', now())
-           returning id""",
-        i=uid, e=pw_email, p=hash_password(PW),
-    )  # fmt: skip
+    uid = make_user(world, pw_email)
+    pw_sub = uuid.uuid4().hex
     async with world.client() as c:
-        q = await world.sso(c, ext(pw_email.upper()))
+        q = await world.sso(c, ext(pw_email.upper(), sub=pw_sub))
         assert "sso_error" not in q, q
         assert (await c.get("/api/auth/me")).json()["user"]["id"] == str(uid)
         # a second, different subject at the same provider claiming the same address is refused
         async with world.client() as c2:
             assert (await world.sso(c2, ext(pw_email)))["sso_error"] == "email_conflict"
+    # The owner is told that a provider account was connected to theirs.
+    notice = world.row(
+        "select subject, body_text from email_outbox where to_address = :e order by created_at desc limit 1",
+        e=pw_email,
+    )
+    assert notice is not None and "E2E IdP" in notice.subject and "connected-accounts" in notice.body_text
+    # The identity is keyed on the issuer too: the same subject from another issuer (e.g. after the
+    # provider's issuer or tenant was changed) is not that link.
+    assert world.row(
+        "select issuer from user_identities where user_id = :u and subject = :s", u=uid, s=pw_sub
+    ).issuer == ISSUER  # fmt: skip
+    async with world.client() as c:
+        q = await world.sso(c, ext(pw_email, sub=pw_sub, issuer="https://other-tenant.example.com"))
+        assert q["sso_error"] == "email_conflict"  # treated as a new identity claiming the address
 
     # --- pre-registered but unconfirmed account: the provider proves the address, the squatter loses it
+    # (password, sessions, API keys, authenticator app, passkeys and other connected accounts)
     squat = addr("squat")
+    sid = make_user(world, squat, name="Squatter", status="pending_verification", email_verified_at=None,
+                    totp_enabled=True, totp_secret_enc=crypto.encrypt("JBSWY3DPEHPK3PXP", "totp:x"))  # fmt: skip
+    squat_key, prefix, digest = new_api_key()
+    other_idp = uuid.uuid4()
     world.row(
-        """insert into users (id, email, name, password_hash, status, is_superadmin, totp_enabled, quotas,
-           signup_note) values (:i, :e, 'Squatter', :p, 'pending_verification', false, false, '{}', '') returning id""",
-        i=uuid.uuid4(), e=squat, p=hash_password(PW),
+        """insert into identity_providers (id, slug, kind, display_name, enabled, created_at, updated_at)
+           values (:i, :s, 'github', 'Other', false, now(), now()) returning id""",
+        i=other_idp, s=f"{world.slug}-x",
+    )  # fmt: skip
+    world.row(
+        """with k as (insert into api_keys (id, user_id, name, prefix, key_hash, scopes)
+                      values (:k, :u, 'squatter key', :pre, :h, '[]') returning id),
+                p as (insert into passkeys (id, user_id, credential_id, public_key, name)
+                      values (:p, :u, :cid, '\\x02', 'squatter key') returning id),
+                i as (insert into user_identities (id, user_id, provider_id, issuer, subject)
+                      values (:ii, :u, :op, 'https://github.com', 'squatter') returning id)
+           select 1""",
+        k=uuid.uuid4(), u=sid, pre=prefix, h=digest, p=uuid.uuid4(), cid=uuid.uuid4().bytes,
+        ii=uuid.uuid4(), op=other_idp,
     )  # fmt: skip
     world.mode = "open"
     async with world.client() as c:
         q = await world.sso(c, ext(squat))
         assert "sso_error" not in q, q
         assert (await c.get("/api/auth/me")).json()["user"]["status"] == "active"
-    row = world.row("select password_hash, email_verified_at from users where email = :e", e=squat)
+    row = world.row(
+        """select u.password_hash, u.email_verified_at, u.totp_enabled, u.totp_secret_enc,
+                  (select count(*) from passkeys where user_id = u.id) passkeys,
+                  (select count(*) from api_keys where user_id = u.id and revoked_at is null) live_keys,
+                  (select array_agg(provider_id) from user_identities where user_id = u.id) idps
+           from users u where u.id = :u""",
+        u=sid,
+    )
     assert row.password_hash is None and row.email_verified_at is not None
+    assert row.totp_enabled is False and row.totp_secret_enc is None
+    assert row.passkeys == 0 and row.live_keys == 0 and row.idps == [world.provider_id]
     async with world.client() as c:
         assert (await c.post("/api/auth/login", json={"email": squat, "password": PW})).status_code == 401
+        r = await c.get("/api/auth/me", headers={"Authorization": f"Bearer {squat_key}"})
+        assert r.status_code == 401
     world.mode = "approval"
+
+    # --- an account in use whose address was never confirmed (e.g. approved by an administrator) is not
+    # taken over by a provider's say-so: its owner connects the provider from Settings
+    unconfirmed = addr("unconf")
+    make_user(world, unconfirmed, email_verified_at=None)
+    async with world.client() as c:
+        assert (await world.sso(c, ext(unconfirmed)))["sso_error"] == "account_exists"
+    assert world.row("select password_hash from users where email = :e", e=unconfirmed).password_hash
+
+    # --- never by email into an administrator, and not at all when the provider doesn't match by email
+    admin_email = addr("adm")
+    make_user(world, admin_email, is_superadmin=True)
+    async with world.client() as c:
+        q = await world.sso(c, ext(admin_email))
+        assert q["sso_error"] == "account_exists" and "virelo_session" not in c.cookies
+    plain = addr("nomatch")
+    make_user(world, plain)
+    world.provider(match_by_email=False)
+    async with world.client() as c:
+        assert (await world.sso(c, ext(plain)))["sso_error"] == "account_exists"
+        assert "virelo_session" not in c.cookies
+    for e in (admin_email, plain, unconfirmed):
+        assert world.row(
+            "select count(*) n from user_identities i join users u on u.id = i.user_id where u.email = :e", e=e
+        ).n == 0  # fmt: skip
+    # New people are still created (their address belongs to no account yet).
+    async with world.client() as c:
+        assert (await world.sso(c, ext(addr("fresh"))))["sso_error"] == "pending_approval"
+    world.provider(match_by_email=True)
 
     # --- MFA still applies after SSO; suspended accounts are refused
     mfa_email = addr("mfa")
@@ -245,12 +343,7 @@ async def test_sso_account_resolution(world: World):
 async def test_link_and_isolation(world: World):
     a_email, b_email = addr("la"), addr("lb")
     for e in (a_email, b_email):
-        world.row(
-            """insert into users (id, email, name, password_hash, status, is_superadmin, totp_enabled, quotas,
-               signup_note, email_verified_at) values (:i, :e, 'L', :p, 'active', false, false, '{}', '', now())
-               returning id""",
-            i=uuid.uuid4(), e=e, p=hash_password(PW),
-        )  # fmt: skip
+        make_user(world, e, name="L")
     taken_sub = uuid.uuid4().hex
     async with world.client() as alice, world.client() as bob:
         for c, e in ((alice, a_email), (bob, b_email)):
@@ -280,7 +373,8 @@ async def test_link_and_isolation(world: World):
         # A link flow started by Alice can't be finished in Bob's browser session.
         r = await alice.post("/api/auth/identities/link", json={"provider": world.slug})
         state = dict(httpx.URL(r.json()["url"]).params)["state"]
-        bob.cookies.set("virelo_sso", alice.cookies.get("virelo_sso"), path="/api/auth/sso")
+        cookie = sso.bind_cookie(state)
+        bob.cookies.set(cookie, alice.cookies.get(cookie), path="/api/auth/sso")
         world.user = ext(b_email)
         r = await bob.get(f"/api/auth/sso/{world.slug}/callback", params={"code": "c", "state": state})
         assert dict(httpx.URL(r.headers["location"]).params) == {"link_error": "not_signed_in"}
@@ -296,3 +390,25 @@ async def test_link_and_isolation(world: World):
 
         assert (await alice.delete(f"/api/auth/identities/{a_ident[0]['id']}")).status_code == 204
         assert (await alice.get("/api/auth/identities")).json() == []
+
+
+async def test_two_tabs_and_a_stolen_callback_url(world: World):
+    """Each flow has its own binding cookie (a second tab doesn't break the first), and a callback URL
+    replayed without the cookie neither works nor uses the flow up."""
+    email = addr("tabs")
+    make_user(world, email)
+    sub = uuid.uuid4().hex
+    async with world.client() as c, world.client() as thief:
+        r1 = await c.get(f"/api/auth/sso/{world.slug}/start")
+        r2 = await c.get(f"/api/auth/sso/{world.slug}/start")
+        s1 = dict(httpx.URL(r1.headers["location"]).params)["state"]
+        s2 = dict(httpx.URL(r2.headers["location"]).params)["state"]
+        assert c.cookies.get(sso.bind_cookie(s1)) and c.cookies.get(sso.bind_cookie(s2))
+        world.user = ext(email, sub=sub)
+        r = await thief.get(f"/api/auth/sso/{world.slug}/callback", params={"code": "c", "state": s1})
+        assert dict(httpx.URL(r.headers["location"]).params)["sso_error"] == "expired"
+        for st in (s1, s2):  # both tabs still finish, in either order
+            r = await c.get(f"/api/auth/sso/{world.slug}/callback", params={"code": "c", "state": st})
+            assert "sso_error" not in dict(httpx.URL(r.headers["location"]).params), r.headers["location"]
+        r = await c.get(f"/api/auth/sso/{world.slug}/callback", params={"code": "c", "state": s1})
+        assert dict(httpx.URL(r.headers["location"]).params)["sso_error"] == "expired"  # single use

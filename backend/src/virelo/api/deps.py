@@ -100,9 +100,11 @@ async def load_principal(request: Request) -> Principal | None:
                 return None
             user = await s.get(User, ak.user_id)
             await s.execute(update(ApiKey).where(ApiKey.id == ak.id).values(last_used_at=datetime.now(UTC)))
-        if not user or user.status != UserStatus.active:
-            return None
-        return Principal(user=user, session=None, via_api_key=True)
+            if not user or user.status != UserStatus.active:
+                return None
+            await set_actor(s, user.id)
+            has_passkey = await user_has_passkey(s, user.id)
+        return Principal(user=user, session=None, via_api_key=True, has_passkey=has_passkey)
 
     token = request.cookies.get(COOKIE)
     if not token:
@@ -138,7 +140,9 @@ async def current_principal(request: Request) -> Principal:
 async def superadmin(p: Principal = Depends(current_principal)) -> Principal:
     if not p.user.is_superadmin:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator access required")
-    if not p.via_api_key and not p.mfa_enrolled:
+    # Also for API keys: an administrator without a second factor must not reach the admin APIs by any
+    # route, or one stolen password plus a key created with it would be enough.
+    if not p.mfa_enrolled:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             detail={"code": "mfa_setup_required", "message": "Administrators must enable MFA first"},

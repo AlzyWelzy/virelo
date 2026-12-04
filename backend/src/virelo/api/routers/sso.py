@@ -5,14 +5,17 @@ Flow (authorization code + PKCE + state + nonce):
 
 1. `GET /api/auth/sso/{slug}/start` (or `POST /api/auth/identities/link` when signed in) stores the
    state, nonce, PKCE verifier and mode in Valkey for 10 minutes, sets a short-lived browser-binding
-   cookie and sends the browser to the provider.
-2. `GET /api/auth/sso/{slug}/callback` takes the state once (GETDEL), requires the binding cookie from
-   the same browser (stops login CSRF and stolen callback URLs), exchanges the code and validates the
-   ID token (see `virelo.security.oidc`).
+   cookie (one per flow, so parallel tabs don't clobber each other) and sends the browser to the provider.
+2. `GET /api/auth/sso/{slug}/callback` requires the binding cookie from the same browser (stops login
+   CSRF and stolen callback URLs) before it takes the state once (GETDEL), so a request without the
+   cookie can't burn someone else's flow. It then exchanges the code and validates the ID token (see
+   `virelo.security.oidc`).
 3. The account is chosen:
-   - an identity already linked to (provider, subject) signs in that account;
-   - otherwise a verified email links to the existing account with that address (never an unverified
-     one);
+   - an identity already linked to (provider, issuer, subject) signs in that account;
+   - otherwise, if the provider is set to match existing accounts by email, a verified email links to
+     the existing account with that address (never an unverified one, never an administrator, never an
+     account whose own address was never confirmed unless it is still waiting for that confirmation);
+     the account owner is emailed;
    - otherwise a new account follows the installation's sign-up mode: open → active,
      approval → waits for an administrator, invite → refused.
    Account status (pending, suspended, rejected) is enforced as for password sign-in, and accounts
@@ -27,13 +30,15 @@ import hmac
 import logging
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from virelo.api.deps import (
@@ -54,7 +59,7 @@ from virelo.api.routers.auth import (
 )
 from virelo.config import get_settings
 from virelo.db import db_session, set_actor
-from virelo.db.models import EmailToken, Session, User, UserStatus
+from virelo.db.models import ApiKey, EmailToken, Session, User, UserStatus
 from virelo.db.models_auth import IdentityProvider, Passkey, UserIdentity
 from virelo.security import crypto, oidc
 from virelo.security.tokens import new_token, token_hash
@@ -64,10 +69,13 @@ from virelo.services.audit import audit
 log = logging.getLogger("virelo.sso")
 router = APIRouter(prefix="/auth", tags=["sso"])
 
-BIND_COOKIE = "virelo_sso"
+BIND_COOKIE_PREFIX = "virelo_sso_"
 BIND_PATH = "/api/auth/sso"
 FLOW_TTL_S = 600
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+# Browsers drop tab / CR / LF inside URLs and read a backslash as "/": "/<TAB>/evil.example" would become
+# "//evil.example", another site. Any control character or backslash in `next` is refused.
+_UNSAFE_NEXT = re.compile(r"[\x00-\x1f\x7f\\]")
 
 # Provider-side failures collapse into one user-facing code; details go to the log only.
 _PUBLIC_CODES = {"provider_unreachable": "sso_failed", "provider_error": "sso_failed",
@@ -103,14 +111,26 @@ def to_config(p: IdentityProvider) -> oidc.ProviderConfig:
         scopes=p.scopes,
         allowed_domains=tuple(p.allowed_domains or ()),
         trust_email=p.trust_email,
+        match_by_email=p.match_by_email,
     )
 
 
 def safe_next(value: str | None, fallback: str = "/") -> str:
     """Only same-origin relative paths; mirrors the web app's safeNext()."""
-    if not value or not value.startswith("/") or value.startswith(("//", "/\\")):
+    if not value or len(value) > 500 or _UNSAFE_NEXT.search(value):
         return fallback
-    return value[:500]
+    value = value.strip()
+    if not value.startswith("/") or value.startswith("//"):
+        return fallback
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return fallback
+    return value
+
+
+def bind_cookie(state: str) -> str:
+    """The browser-binding cookie's name for one flow (derived from its state, not revealing it)."""
+    return BIND_COOKIE_PREFIX + token_hash(state)[:16]
 
 
 def _base() -> str:
@@ -130,9 +150,14 @@ def settings_redirect(*, linked: str | None = None, error: str | None = None) ->
     return RedirectResponse(f"{_base()}/settings?{urlencode(params)}#connected-accounts", status_code=303)
 
 
-def _clear_bind_cookie(r: Response) -> Response:
-    r.delete_cookie(BIND_COOKIE, path=BIND_PATH)
+def _clear_bind_cookie(r: Response, state: str) -> Response:
+    if state:
+        r.delete_cookie(bind_cookie(state), path=BIND_PATH)
     return r
+
+
+def _bound(flow: dict | None, bind: str) -> bool:
+    return bool(flow and bind and hmac.compare_digest(token_hash(bind), str(flow.get("bind"))))
 
 
 async def _provider_by_slug(s: AsyncSession, slug: str) -> IdentityProvider | None:
@@ -173,7 +198,7 @@ async def _begin(
         FLOW_TTL_S,
     )
     response.set_cookie(
-        BIND_COOKIE,
+        bind_cookie(state),
         bind,
         max_age=FLOW_TTL_S,
         httponly=True,
@@ -242,16 +267,20 @@ async def sso_callback(
 ) -> Response:
     ip = client_ip(request)
     await rate_limit(f"sso-callback:{ip}", 30, 600)
+    bind = request.cookies.get(bind_cookie(state), "") if state else ""
+    # Check the browser binding before consuming the state: a request without the cookie (someone else
+    # who got hold of the callback URL) must not be able to burn the real browser's flow.
+    if not _bound(await auth_state.peek("sso", state), bind):
+        return _clear_bind_cookie(login_redirect("expired"), state)
     flow = await auth_state.take("sso", state)
-    bind = request.cookies.get(BIND_COOKIE, "")
-    if not flow or not bind or not hmac.compare_digest(token_hash(bind), str(flow.get("bind"))):
-        return _clear_bind_cookie(login_redirect("expired"))
+    if flow is None or not _bound(flow, bind):  # used up by a concurrent request in the meantime
+        return _clear_bind_cookie(login_redirect("expired"), state)
     link_mode = flow.get("mode") == "link"
     next_path = safe_next(flow.get("next"))
 
     def fail(code: str) -> Response:
         r = settings_redirect(error=code) if link_mode else login_redirect(code, next_path=next_path)
-        return _clear_bind_cookie(r)
+        return _clear_bind_cookie(r, state)
 
     if flow.get("slug") != slug:
         return fail("expired")
@@ -264,7 +293,7 @@ async def sso_callback(
         p = await s.get(IdentityProvider, uuid.UUID(flow["provider_id"]))
         if not p or not is_usable(p):
             return fail("provider_unavailable")
-        cfg, provider_id = to_config(p), p.id
+        cfg, prov = to_config(p), _Prov(id=p.id, slug=slug, display_name=p.display_name)
     try:
         async with oidc.http_client() as http:
             ext = await oidc.complete(
@@ -288,14 +317,22 @@ async def sso_callback(
         return fail("domain_not_allowed")
 
     if link_mode:
-        return _clear_bind_cookie(await _finish_link(request, flow, provider_id, slug, ext))
-    return _clear_bind_cookie(await _finish_login(request, provider_id, slug, ext, next_path))
+        return _clear_bind_cookie(await _finish_link(request, flow, prov, ext), state)
+    return _clear_bind_cookie(await _finish_login(request, prov, cfg, ext, next_path), state)
+
+
+@dataclass(frozen=True)
+class _Prov:
+    id: uuid.UUID
+    slug: str
+    display_name: str
 
 
 def _identity(user_id: uuid.UUID, provider_id: uuid.UUID, ext: oidc.ExternalUser) -> UserIdentity:
     return UserIdentity(
         user_id=user_id,
         provider_id=provider_id,
+        issuer=ext.issuer,
         subject=ext.subject,
         email=ext.email,
         email_verified=ext.email_verified,
@@ -304,120 +341,201 @@ def _identity(user_id: uuid.UUID, provider_id: uuid.UUID, ext: oidc.ExternalUser
     )
 
 
+async def _auto_link_refusal(
+    s: AsyncSession, user: User, prov: _Prov, cfg: oidc.ProviderConfig
+) -> str | None:
+    """Why a verified address must not sign in to the existing account `user` (None: it may)."""
+    if not cfg.match_by_email:
+        return "match_by_email_off"
+    if user.is_superadmin:
+        # An administrator connects providers from Settings, never by an address another system vouches for.
+        return "administrator"
+    # A second, different identity at the same provider claiming this address is suspicious.
+    if await s.scalar(
+        select(func.count())
+        .select_from(UserIdentity)
+        .where(UserIdentity.user_id == user.id, UserIdentity.provider_id == prov.id)
+    ):
+        return "conflict"
+    if user.email_verified_at is None and user.status != UserStatus.pending_verification:
+        # In use (e.g. created or approved by an administrator) but its address was never confirmed:
+        # neither side has proved more than the other, so the owner has to connect it from Settings.
+        return "account_email_unconfirmed"
+    return None
+
+
+async def _evict_squatter(s: AsyncSession, user: User, now: datetime) -> None:
+    """Whoever created this unconfirmed account never proved the address; the provider just did. Remove
+    every way the creator could still get in: password, sessions, pending email links, API keys, the
+    authenticator app, passkeys and other connected accounts."""
+    user.password_hash = None
+    user.totp_enabled = False
+    user.totp_secret_enc = None
+    await s.execute(delete(Session).where(Session.user_id == user.id))
+    await s.execute(delete(EmailToken).where(EmailToken.user_id == user.id))
+    await s.execute(
+        update(ApiKey).where(ApiKey.user_id == user.id, ApiKey.revoked_at.is_(None)).values(revoked_at=now)
+    )
+    await s.execute(delete(Passkey).where(Passkey.user_id == user.id))
+    await s.execute(delete(UserIdentity).where(UserIdentity.user_id == user.id))
+
+
+async def _linked_notice(s: AsyncSession, user: User, prov: _Prov, ext: oidc.ExternalUser) -> str:
+    base = _base()
+    return await send_email(
+        s,
+        user.email,
+        f"Virelo: {prov.display_name} sign-in was connected to your account",
+        f"Hello{(' ' + user.name) if user.name else ''},\n\n"
+        f"A {prov.display_name} account with your email address ({ext.email}) was just connected to your "
+        f"Virelo account at {base} and used to sign in.\n\n"
+        "If this was you, there is nothing to do. If it wasn't, sign in, remove it under Settings → "
+        f"Connected accounts ({base}/settings#connected-accounts), change your password and tell your "
+        "administrator.\n",
+    )
+
+
 async def _finish_login(
-    request: Request, provider_id: uuid.UUID, slug: str, ext: oidc.ExternalUser, next_path: str
+    request: Request, prov: _Prov, cfg: oidc.ProviderConfig, ext: oidc.ExternalUser, next_path: str
 ) -> Response:
     ip = client_ip(request)
     now = datetime.now(UTC)
     outbox: list[str] = []
     response: Response = login_redirect(next_path=next_path)
-    async with db_session() as s:
-        uid = await s.scalar(select(func.app_identity_user(provider_id, ext.subject)))
-        if uid:
-            user = await s.get(User, uid, with_for_update=True)
-            await set_actor(s, uid)
-            ident = await s.scalar(
-                select(UserIdentity).where(
-                    UserIdentity.provider_id == provider_id, UserIdentity.subject == ext.subject
+    try:
+        async with db_session() as s:
+            uid = await s.scalar(select(func.app_identity_user(prov.id, ext.issuer, ext.subject)))
+            if uid:
+                user = await s.get(User, uid, with_for_update=True)
+                await set_actor(s, uid)
+                ident = await s.scalar(
+                    select(UserIdentity).where(
+                        UserIdentity.provider_id == prov.id,
+                        UserIdentity.issuer == ext.issuer,
+                        UserIdentity.subject == ext.subject,
+                    )
                 )
-            )
-            if ident:
-                ident.last_login_at, ident.email, ident.email_verified = now, ext.email, ext.email_verified
-                ident.display_name = ext.name
-        else:
-            if not ext.email or not ext.email_verified:
-                return login_redirect("idp_email_unverified", next_path=next_path)
-            user = await s.scalar(select(User).where(func.lower(User.email) == ext.email).with_for_update())
-            if user:
-                await set_actor(s, user.id)
-                # A second, different identity at the same provider claiming this address is suspicious.
-                if await s.scalar(
-                    select(func.count())
-                    .select_from(UserIdentity)
-                    .where(UserIdentity.user_id == user.id, UserIdentity.provider_id == provider_id)
-                ):
-                    await audit(s, "auth.sso_refused", actor=user.id, ip=ip, provider=slug, reason="conflict")
-                    return login_redirect("email_conflict", next_path=next_path)
-                if user.email_verified_at is None:
-                    # Whoever created this unconfirmed account never proved the address; the provider just
-                    # did. Drop their password and sessions so a pre-registered account can't be hijacked.
-                    user.password_hash = None
-                    await s.execute(delete(Session).where(Session.user_id == user.id))
-                    await s.execute(delete(EmailToken).where(EmailToken.user_id == user.id))
-                    user.email_verified_at = now
-                    if user.status == UserStatus.pending_verification:
+                if ident:
+                    ident.last_login_at, ident.email, ident.email_verified = (
+                        now,
+                        ext.email,
+                        ext.email_verified,
+                    )
+                    ident.display_name = ext.name
+            else:
+                if not ext.email or not ext.email_verified:
+                    return login_redirect("idp_email_unverified", next_path=next_path)
+                user = await s.scalar(
+                    select(User).where(func.lower(User.email) == ext.email).with_for_update()
+                )
+                if user:
+                    await set_actor(s, user.id)
+                    reason = await _auto_link_refusal(s, user, prov, cfg)
+                    if reason:
+                        await audit(
+                            s, "auth.sso_refused", actor=user.id, ip=ip, provider=prov.slug, reason=reason
+                        )
+                        code = "email_conflict" if reason == "conflict" else "account_exists"
+                        return login_redirect(code, next_path=next_path)
+                    if user.email_verified_at is None:  # still pending_verification (see above)
+                        await _evict_squatter(s, user, now)
+                        user.email_verified_at = now
                         if await signup_mode(s) == "open":
                             user.status = UserStatus.active
                         else:
                             user.status = UserStatus.pending_approval
                             outbox += await _notify_admins_pending(s, user)
-                s.add(_identity(user.id, provider_id, ext))
-                await audit(s, "auth.identity_linked", actor=user.id, ip=ip, provider=slug, automatic=True)
-            else:
-                mode = await signup_mode(s)
-                if mode == "invite":
-                    return login_redirect("invite_only", next_path=next_path)
-                user = User(
-                    email=ext.email,
-                    name=ext.name,
-                    password_hash=None,
-                    status=UserStatus.active if mode == "open" else UserStatus.pending_approval,
-                    email_verified_at=now,
-                    signup_note="",
-                )
-                s.add(user)
-                await s.flush()
-                await set_actor(s, user.id)
-                s.add(_identity(user.id, provider_id, ext))
-                await audit(
-                    s, "user.signup", actor=user.id, target_type="user", target_id=user.id, ip=ip, sso=slug
-                )
-                if user.status == UserStatus.pending_approval:
-                    outbox += await _notify_admins_pending(s, user)
+                    s.add(_identity(user.id, prov.id, ext))
+                    await audit(
+                        s, "auth.identity_linked", actor=user.id, ip=ip, provider=prov.slug, automatic=True
+                    )
+                    outbox.append(await _linked_notice(s, user, prov, ext))
+                else:
+                    mode = await signup_mode(s)
+                    if mode == "invite":
+                        return login_redirect("invite_only", next_path=next_path)
+                    user = User(
+                        email=ext.email,
+                        name=ext.name,
+                        password_hash=None,
+                        status=UserStatus.active if mode == "open" else UserStatus.pending_approval,
+                        email_verified_at=now,
+                        signup_note="",
+                    )
+                    s.add(user)
+                    await s.flush()
+                    await set_actor(s, user.id)
+                    s.add(_identity(user.id, prov.id, ext))
+                    await audit(
+                        s,
+                        "user.signup",
+                        actor=user.id,
+                        target_type="user",
+                        target_id=user.id,
+                        ip=ip,
+                        sso=prov.slug,
+                    )
+                    if user.status == UserStatus.pending_approval:
+                        outbox += await _notify_admins_pending(s, user)
 
-        if not user:
-            return login_redirect("sso_failed", next_path=next_path)
-        if user.status in STATUS_MESSAGES:
-            code, _ = STATUS_MESSAGES[user.status]
-            response = login_redirect(code, next_path=next_path)
-        else:
-            await create_session(s, response, request, user, mfa_verified=False)
-            mfa_pending = user.totp_enabled or await user_has_passkey(s, user.id)
-            if not mfa_pending:
-                user.last_login_at = now
-                await ensure_personal_workspace(s, user)
-            await audit(
-                s, "auth.login", actor=user.id, ip=ip, method="sso", provider=slug, mfa_pending=mfa_pending
-            )
+            if not user:
+                return login_redirect("sso_failed", next_path=next_path)
+            if user.status in STATUS_MESSAGES:
+                code, _ = STATUS_MESSAGES[user.status]
+                response = login_redirect(code, next_path=next_path)
+            else:
+                await create_session(s, response, request, user, mfa_verified=False)
+                mfa_pending = user.totp_enabled or await user_has_passkey(s, user.id)
+                if not mfa_pending:
+                    user.last_login_at = now
+                    await ensure_personal_workspace(s, user)
+                await audit(
+                    s,
+                    "auth.login",
+                    actor=user.id,
+                    ip=ip,
+                    method="sso",
+                    provider=prov.slug,
+                    mfa_pending=mfa_pending,
+                )
+    except IntegrityError:
+        # A concurrent sign-in created the same account or identity first.
+        log.info("sso sign-in for %s lost a race to a concurrent one", prov.slug)
+        return login_redirect("email_conflict", next_path=next_path)
     await notify_after_commit(outbox)
     return response
 
 
-async def _finish_link(
-    request: Request, flow: dict, provider_id: uuid.UUID, slug: str, ext: oidc.ExternalUser
-) -> Response:
+async def _finish_link(request: Request, flow: dict, prov: _Prov, ext: oidc.ExternalUser) -> Response:
     p = await load_principal(request)
     if not p or not p.session or not p.mfa_ok or str(p.user.id) != flow.get("user_id"):
         return settings_redirect(error="not_signed_in")
-    async with db_session(p.user.id) as s:
-        owner = await s.scalar(select(func.app_identity_user(provider_id, ext.subject)))
-        if owner and owner != p.user.id:
-            await audit(
-                s, "auth.identity_link_refused", actor=p.user.id, ip=client_ip(request), provider=slug
-            )
-            return settings_redirect(error="already_linked")
-        if not owner:
-            s.add(_identity(p.user.id, provider_id, ext))
-            await audit(
-                s,
-                "auth.identity_linked",
-                actor=p.user.id,
-                target_type="user",
-                target_id=p.user.id,
-                ip=client_ip(request),
-                provider=slug,
-            )
-    return settings_redirect(linked=slug)
+    try:
+        async with db_session(p.user.id) as s:
+            owner = await s.scalar(select(func.app_identity_user(prov.id, ext.issuer, ext.subject)))
+            if owner and owner != p.user.id:
+                await audit(
+                    s,
+                    "auth.identity_link_refused",
+                    actor=p.user.id,
+                    ip=client_ip(request),
+                    provider=prov.slug,
+                )
+                return settings_redirect(error="already_linked")
+            if not owner:
+                s.add(_identity(p.user.id, prov.id, ext))
+                await audit(
+                    s,
+                    "auth.identity_linked",
+                    actor=p.user.id,
+                    target_type="user",
+                    target_id=p.user.id,
+                    ip=client_ip(request),
+                    provider=prov.slug,
+                )
+    except IntegrityError:
+        return settings_redirect(error="already_linked")
+    return settings_redirect(linked=prov.slug)
 
 
 # ---------------------------------------------------------------------------- connected accounts

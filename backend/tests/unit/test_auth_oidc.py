@@ -378,36 +378,199 @@ async def test_unverified_email_is_reported_unverified():
     assert u.email_verified
 
 
+TID = "9f0c3a2e-1111-4a4a-8888-123456789abc"
+MS_TEMPLATE = "https://login.microsoftonline.com/{tenantid}/v2.0"
+
+
+def _ms_idp(*, single_tenant: bool, claims: dict[str, Any]) -> FakeIdP:
+    """Entra: tokens are issued by the tenant-specific issuer; the multi-tenant endpoints (common,
+    organizations, consumers) publish the "{tenantid}" template as the discovery issuer."""
+    return FakeIdP(
+        issuer=f"https://login.microsoftonline.com/{TID}/v2.0",
+        discovery_issuer=None if single_tenant else MS_TEMPLATE,
+        claims={"tid": TID, "email_verified": None} | claims,
+    )
+
+
+def _ms(tenant: str, **kw) -> oidc.ProviderConfig:
+    return _cfg(kind="microsoft", issuer="", tenant=tenant, **kw)
+
+
 async def test_microsoft_multi_tenant_issuer_and_email_verification():
-    tid = "9f0c3a2e-1111-4a4a-8888-123456789abc"
-    ms_issuer = "https://login.microsoftonline.com/{tenantid}/v2.0"
-    idp = FakeIdP(issuer=f"https://login.microsoftonline.com/{tid}/v2.0", discovery_issuer=ms_issuer,
-                  claims={"tid": tid, "email_verified": None})  # fmt: skip
-    # Discovery and keys are served from the tenant-specific host the fake answers for.
-    original = idp.handler
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if "/common/v2.0/.well-known" in str(request.url):
-            resp = original(httpx.Request("GET", f"{idp.issuer}/.well-known/openid-configuration"))
-            doc = resp.json()
-            doc["issuer"] = ms_issuer
-            return httpx.Response(200, json=doc)
-        return original(request)
-
-    idp.handler = handler  # type: ignore[method-assign]
-    cfg = _cfg(kind="microsoft", issuer="", tenant="common")
+    idp = _ms_idp(single_tenant=False, claims={})
+    cfg = _ms("common")
     u = await _run(idp, cfg)
     assert u.subject == "user-123" and not u.email_verified  # Entra sends no email_verified
-    idp.claims = {"tid": tid, "email_verified": None, "xms_edov": True}
+    assert u.issuer == f"https://login.microsoftonline.com/{TID}/v2.0"  # identities are keyed on the tenant
+    idp.claims = {"tid": TID, "email_verified": None, "xms_edov": True}
     assert (await _run(idp, cfg)).email_verified
-    idp.claims = {"tid": tid, "email_verified": None}
-    assert (
-        await _run(idp, _cfg(kind="microsoft", issuer="", tenant="common", trust_email=True))
-    ).email_verified
     # A token from another tenant must name that tenant in iss too.
     idp.claims = {"tid": "00000000-0000-0000-0000-000000000000", "email_verified": None}
     with pytest.raises(oidc.SSOError):
         await _run(idp, cfg)
+
+
+@pytest.mark.parametrize("tenant", ["common", "organizations", "consumers", ""])
+async def test_nOAuth_trust_email_is_ignored_for_multi_tenant_microsoft(tenant):
+    """Any Entra tenant's administrator can set `email` (or the UPN) of their own users to the address of
+    someone else's Virelo account. On a multi-tenant app that address must never count as verified, even
+    if the provider row says trust_email (the admin API refuses that combination)."""
+    idp = _ms_idp(single_tenant=False, claims={"email": "victim@corp.example"})
+    u = await _run(idp, _ms(tenant, trust_email=True))
+    assert u.email == "victim@corp.example" and not u.email_verified
+    # No UPN fallback either: preferred_username is not an email address anyone verified.
+    oidc.clear_cache()
+    idp = _ms_idp(single_tenant=False, claims={"email": None, "preferred_username": "victim@corp.example"})
+    u = await _run(idp, _ms(tenant, trust_email=True))
+    assert u.email == "" and not u.email_verified
+
+
+async def test_trust_email_applies_to_a_single_tenant_microsoft_app():
+    idp = _ms_idp(single_tenant=True, claims={"email": "Alice@Corp.Example"})
+    u = await _run(idp, _ms(TID, trust_email=True))
+    assert u.email == "alice@corp.example" and u.email_verified
+    oidc.clear_cache()
+    assert not (await _run(idp, _ms(TID))).email_verified  # without trust: unverified
+    # Even single-tenant, the UPN is not used as an address.
+    oidc.clear_cache()
+    idp = _ms_idp(single_tenant=True, claims={"email": None, "preferred_username": "alice@corp.example"})
+    u = await _run(idp, _ms(TID, trust_email=True))
+    assert u.email == "" and not u.email_verified
+
+
+def test_trust_email_allowed_only_for_single_organisation_providers():
+    assert oidc.trust_email_allowed("oidc", "")
+    assert oidc.trust_email_allowed("microsoft", TID)
+    assert oidc.trust_email_allowed("microsoft", "contoso.onmicrosoft.com")
+    for tenant in ("", "common", "Organizations", " consumers "):
+        assert not oidc.trust_email_allowed("microsoft", tenant)
+    assert not oidc.trust_email_allowed("google", "")
+    assert not oidc.trust_email_allowed("github", "")
+
+
+def test_user_from_claims_ignores_trust_for_a_tenant_template_issuer():
+    """Defence in depth: even a generic OIDC provider pointed at a multi-tenant issuer gets no trust."""
+    claims = {"sub": "s", "iss": "https://x.example/t/v2.0", "email": "a@example.org"}
+    cfg = _cfg(trust_email=True)
+    assert oidc.user_from_claims(cfg, claims, discovery_issuer="https://x.example/t/v2.0").email_verified
+    assert not oidc.user_from_claims(cfg, claims, discovery_issuer=MS_TEMPLATE).email_verified
+
+
+# ---------------------------------------------------------------------------- claim hygiene
+
+
+async def test_oversize_subject_is_rejected_not_truncated():
+    with pytest.raises(oidc.SSOError) as e:
+        await _run(FakeIdP(claims={"sub": "x" * 256}))
+    assert e.value.code == "invalid_id_token"
+    oidc.clear_cache()
+    assert (await _run(FakeIdP(claims={"sub": "x" * 255}))).subject == "x" * 255
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "a" * 64 + "@" + "b" * 250 + ".example",  # longer than 320
+        "x" * 65 + "@example.org",  # local part longer than 64
+        "\u0430lice@example.org",  # Cyrillic a
+        "\uff41lice@example.org",  # fullwidth a (NFKC would turn it into ASCII)
+        "alice@ex\u0430mple.org",
+        "ali\tce@example.org",  # control character
+        "not-an-address",
+        "a@b",
+        "alice@@example.org",
+    ],
+)
+def test_unusable_emails_are_dropped(email):
+    u = oidc.user_from_claims(
+        _cfg(), {"sub": "s", "email": email, "email_verified": True}, discovery_issuer=ISSUER
+    )
+    assert u.email == "" and not u.email_verified
+
+
+def test_clean_email_keeps_ordinary_addresses():
+    assert oidc.clean_email("  O'Brien+tag@Mail.Example.ORG ") == "o'brien+tag@mail.example.org"
+    assert oidc.clean_email(None) == ""
+
+
+async def test_github_oversize_id_is_rejected():
+    def h(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == oidc.GITHUB_TOKEN:
+            return httpx.Response(200, json={"access_token": "gho_x"})
+        if url == f"{oidc.GITHUB_API}/user":
+            return httpx.Response(200, json={"id": "9" * 300, "login": "octo"})
+        return httpx.Response(200, json=[{"email": "o@example.org", "primary": True, "verified": True}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(h)) as http:
+        with pytest.raises(oidc.SSOError):
+            await oidc.complete(
+                _cfg(kind="github", issuer=""),
+                http,
+                code="c",
+                redirect_uri=REDIRECT,
+                code_verifier="v",
+                nonce="",
+            )
+
+
+# ---------------------------------------------------------------------------- response limits
+
+
+class _Drip(httpx.AsyncByteStream):
+    def __init__(self, chunk: bytes, times: int, delay: float = 0.0) -> None:
+        self.chunk, self.times, self.delay = chunk, times, delay
+
+    async def __aiter__(self):
+        import asyncio
+
+        for _ in range(self.times):
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield self.chunk
+
+
+async def test_oversize_body_is_cut_off_while_streaming():
+    seen = {"chunks": 0}
+
+    class Counting(_Drip):
+        async def __aiter__(self):
+            async for c in super().__aiter__():
+                seen["chunks"] += 1
+                yield c
+
+    # No Content-Length: the size is only known by reading, so reading must stop at the cap.
+    big = Counting(b"x" * 65536, 1000)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=big))
+    ) as http:
+        with pytest.raises(oidc.SSOError) as e:
+            await oidc.endpoints(_cfg(), http)
+    assert e.value.code == "provider_error" and "too large" in e.value.detail
+    assert seen["chunks"] <= oidc.MAX_RESPONSE_BYTES // 65536 + 1
+
+    declared = httpx.Response(
+        200, headers={"content-length": str(oidc.MAX_RESPONSE_BYTES + 1)}, content=b"{}"
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: declared)) as http:
+        with pytest.raises(oidc.SSOError) as e:
+            await oidc.endpoints(_cfg(), http)
+    assert "too large" in e.value.detail
+
+
+async def test_slow_drip_hits_the_overall_deadline(monkeypatch):
+    monkeypatch.setattr(oidc, "HTTP_DEADLINE_S", 0.3)
+    slow = _Drip(b" ", 100, delay=0.05)  # each read is quick; the whole answer never finishes in time
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=slow))
+    ) as http:
+        with pytest.raises(oidc.SSOError) as e:
+            await oidc.endpoints(_cfg(), http)
+    assert e.value.code == "provider_unreachable"
+
+
+def test_production_client_asks_for_uncompressed_answers():
+    assert oidc.http_client().headers["accept-encoding"] == "identity"
 
 
 async def test_github_user_uses_primary_verified_email():
@@ -438,6 +601,7 @@ async def test_github_user_uses_primary_verified_email():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler(verified))) as http:
             u = await oidc.complete(cfg, http, code="c", redirect_uri=REDIRECT, code_verifier="v", nonce="")
         assert (u.subject, u.email, u.name, u.email_verified) == ("42", "octo@example.org", "octo", verified)
+        assert u.issuer == oidc.GITHUB_ISSUER
 
 
 async def test_github_error_in_200_response():
@@ -472,3 +636,18 @@ def test_allowed_domains():
     )
     assert not oidc.email_allowed(cfg, oidc.ExternalUser(subject="s", email="", email_verified=True))
     assert oidc.email_allowed(_cfg(), oidc.ExternalUser(subject="s", email="", email_verified=False))
+
+
+def test_google_allowed_domains_require_the_workspace_hd_claim():
+    """A consumer Google account can carry a verified address at any domain; only `hd` says the account
+    belongs to that Google Workspace organisation."""
+    cfg = _cfg(kind="google", issuer="", allowed_domains=("corp.example",))
+
+    def user(**claims) -> oidc.ExternalUser:
+        return oidc.ExternalUser(subject="s", email="a@corp.example", email_verified=True, claims=claims)
+
+    assert oidc.email_allowed(cfg, user(hd="corp.example"))
+    assert oidc.email_allowed(cfg, user(hd="Corp.Example"))
+    assert not oidc.email_allowed(cfg, user())  # consumer account
+    assert not oidc.email_allowed(cfg, user(hd="other.example"))
+    assert oidc.email_allowed(_cfg(kind="google", issuer=""), user())  # no allow-list: hd not needed

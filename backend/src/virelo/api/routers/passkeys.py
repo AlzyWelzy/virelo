@@ -18,7 +18,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from virelo.api.deps import (
     Principal,
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/auth/passkeys", tags=["passkeys"])
 
 CHALLENGE_TTL_S = 300
 MAX_PASSKEYS = 20
+_ALREADY_REGISTERED = "This passkey is already registered."
 
 
 def _b64(b: bytes) -> str:
@@ -134,10 +136,12 @@ async def register_verify(body: RegisterIn, request: Request) -> dict:
         raise _rejected(e) from e
     async with db_session(p.user.id) as s:
         if await s.scalar(select(Passkey.id).where(Passkey.credential_id == cred.credential_id)):
-            raise HTTPException(409, "This passkey is already registered.")
+            raise HTTPException(409, _ALREADY_REGISTERED)
         count = await s.scalar(select(func.count()).select_from(Passkey).where(Passkey.user_id == p.user.id))
         if count >= MAX_PASSKEYS:
             raise HTTPException(409, f"You have {MAX_PASSKEYS} passkeys; delete one first.")
+        user = await s.get(User, p.user.id, with_for_update=True)
+        first_factor = not user.totp_enabled and not count
         k = Passkey(
             user_id=p.user.id,
             credential_id=cred.credential_id,
@@ -149,12 +153,20 @@ async def register_verify(body: RegisterIn, request: Request) -> dict:
             backed_up=cred.backed_up,
         )
         s.add(k)
+        try:
+            await s.flush()
+        except IntegrityError as e:
+            # Registered to another account (invisible here under row-level security) or concurrently.
+            raise HTTPException(409, _ALREADY_REGISTERED) from e
+        await s.refresh(k)
         # The passkey is now an enrolled second factor; this session just proved possession of it.
         sess = await s.get(Session, p.session.id)
         if sess:
             sess.mfa_verified = True
-        await s.flush()
-        await s.refresh(k)
+        if first_factor:
+            # Until now any session of this account counted as fully signed in. Sign the others out, as
+            # turning on the authenticator app does, so one opened with only the password can't stay.
+            await s.execute(delete(Session).where(Session.user_id == p.user.id, Session.id != p.session.id))
         await audit(
             s,
             "auth.passkey_added",
@@ -162,6 +174,7 @@ async def register_verify(body: RegisterIn, request: Request) -> dict:
             target_type="passkey",
             target_id=k.id,
             ip=client_ip(request),
+            other_sessions_ended=first_factor,
         )
         return _out(k)
 

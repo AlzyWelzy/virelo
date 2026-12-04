@@ -30,9 +30,11 @@ from tests.e2e.test_m1_flow import (  # noqa: F401  (fixtures)
     signup_and_activate,
 )
 from tests.unit.softauthn import SoftAuthenticator
+from virelo.api.routers.sso import bind_cookie
 from virelo.config import get_settings
 from virelo.security import passkeys as wa
 from virelo.security.passwords import hash_password
+from virelo.security.tokens import new_api_key
 
 if os.environ.get("VIRELO_E2E_BASE_URL"):
     m1.BASE = os.environ["VIRELO_E2E_BASE_URL"]
@@ -102,6 +104,8 @@ def test_identity_providers(owner_db):  # noqa: F811  (fixture imported above)
     assert r.status_code == 201, r.text
     prov = r.json()
     assert prov["enabled"] is False and prov["client_secret_set"] is True  # off by default
+    # Google verifies addresses itself: matching existing accounts by email is on by default.
+    assert prov["match_by_email"] is True and prov["trust_email"] is False
     assert secret not in r.text and "client_secret" not in prov
     assert prov["redirect_uri"].endswith(f"/api/auth/sso/{slug}/callback")
     try:
@@ -119,6 +123,37 @@ def test_identity_providers(owner_db):  # noqa: F811  (fixture imported above)
             "/api/admin/identity-providers", json={"kind": "github", "slug": f"{slug}-h", "enabled": True}
         )
         assert r.status_code == 400
+
+        # nOAuth: addresses from a multi-tenant Microsoft app (or Google / GitHub) can't be "trusted".
+        for body in (
+            {"kind": "microsoft", "tenant": "organizations", "trust_email": True},
+            {"kind": "microsoft", "tenant": "common", "trust_email": True},
+            {"kind": "microsoft", "tenant": "", "trust_email": True},
+            {"kind": "google", "trust_email": True},
+        ):
+            r = admin.post("/api/admin/identity-providers", json={**body, "slug": f"{slug}-m"})
+            assert r.status_code == 400, (body, r.text)
+        r = admin.post(
+            "/api/admin/identity-providers",
+            json={
+                "kind": "microsoft",
+                "slug": f"{slug}-m",
+                "tenant": "contoso.onmicrosoft.com",
+                "trust_email": True,
+            },
+        )
+        assert r.status_code == 201, r.text
+        ms = r.json()
+        try:
+            assert ms["trust_email"] is True and ms["match_by_email"] is False  # off by default for Microsoft
+            r = admin.patch(f"/api/admin/identity-providers/{ms['id']}", json={"tenant": "common"})
+            assert r.status_code == 400  # trust would now cover every tenant
+            r = admin.patch(
+                f"/api/admin/identity-providers/{ms['id']}", json={"tenant": "common", "trust_email": False}
+            )
+            assert r.status_code == 200 and r.json()["tenant"] == "common"
+        finally:
+            admin.delete(f"/api/admin/identity-providers/{ms['id']}")
 
         r = admin.patch(
             f"/api/admin/identity-providers/{prov['id']}",
@@ -149,24 +184,25 @@ def test_identity_providers(owner_db):  # noqa: F811  (fixture imported above)
         q = dict(loc.params)
         assert q["code_challenge_method"] == "S256" and len(q["code_challenge"]) == 43
         assert q["state"] and q["nonce"] and q["client_id"] == "e2e.apps.googleusercontent.com"
-        bind = r.cookies["virelo_sso"]
+        bind = r.cookies[bind_cookie(q["state"])]  # one binding cookie per flow
 
         def callback(params: dict, cookie: str | None) -> httpx.URL:
             with httpx.Client(base_url=m1.BASE, timeout=60) as c:
-                headers = {"Cookie": f"virelo_sso={cookie}"} if cookie else {}
+                headers = {"Cookie": f"{bind_cookie(params['state'])}={cookie}"} if cookie else {}
                 resp = c.get(f"/api/auth/sso/{slug}/callback", params=params, headers=headers)
             assert resp.status_code == 303, resp.text
             return httpx.URL(resp.headers["location"])
 
-        # A callback URL replayed in another browser (no binding cookie) is refused and burns the state.
+        # A callback URL replayed in another browser (no or a wrong binding cookie) is refused, and does
+        # not use the flow up: the browser that started it can still finish it (here the bogus code then
+        # fails at Google's token endpoint, generically).
         assert dict(callback({"code": "x", "state": q["state"]}, None).params)["sso_error"] == "expired"
-        assert dict(callback({"code": "x", "state": q["state"]}, bind).params)["sso_error"] == "expired"
-
-        # A fresh flow with a bogus code fails at Google's token endpoint, generically.
-        r = anon.get(f"/api/auth/sso/{slug}/start", follow_redirects=False)
-        state2 = dict(httpx.URL(r.headers["location"]).params)["state"]
-        err = dict(callback({"code": "bogus", "state": state2}, r.cookies["virelo_sso"]).params)
-        assert err["sso_error"] == "sso_failed"
+        assert dict(callback({"code": "x", "state": q["state"]}, "forged").params)["sso_error"] == "expired"
+        assert (
+            dict(callback({"code": "bogus", "state": q["state"]}, bind).params)["sso_error"] == "sso_failed"
+        )
+        # ...once: the state is single-use.
+        assert dict(callback({"code": "bogus", "state": q["state"]}, bind).params)["sso_error"] == "expired"
 
         # Linking from Settings returns the provider URL for the signed-in user.
         r = alice.post("/api/auth/identities/link", json={"provider": slug})
@@ -328,9 +364,39 @@ def test_passkey_satisfies_admin_mfa(owner_db):  # noqa: F811  (fixture imported
     assert r.status_code == 403 and r.json()["detail"]["code"] == "mfa_setup_required"
     assert adm.get("/api/internal/forward-auth/superadmin").status_code == 401
 
+    # Without a second factor an administrator can't mint API keys, and a key they already hold doesn't
+    # reach the admin APIs either.
+    r = adm.post("/api/auth/api-keys", json={"name": "admin key"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "mfa_setup_required"
+    api_key, prefix, digest = new_api_key()
+    with owner_db.begin() as c:
+        c.execute(
+            text("""insert into api_keys (id, user_id, name, prefix, key_hash, scopes)
+                    select :k, id, 'old key', :p, :h, '[]' from users where email = :e"""),
+            {"k": uuid.uuid4(), "p": prefix, "h": digest, "e": email},
+        )
+    bearer = {"Authorization": f"Bearer {api_key}"}
+    with httpx.Client(base_url=m1.BASE, timeout=60) as raw:
+        r = raw.get("/api/admin/overview", headers=bearer)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "mfa_setup_required"
+
+    # A second session opened with the password alone, "verified" through the no-factor MFA endpoint...
+    stale = client()
+    assert stale.post("/api/auth/login", json={"email": email, "password": PW}).json() == {
+        "mfa_required": False
+    }
+    assert stale.post("/api/auth/login/mfa", json={"code": "000000"}).status_code == 200
+
     key, pk = register_passkey(adm, "Security key")
     assert adm.get("/api/admin/overview").status_code == 200
     assert adm.get("/api/internal/forward-auth/superadmin").status_code == 200
+    # ...is signed out when the first second factor is enrolled, so it can't reach /admin.
+    assert stale.get("/api/auth/me").status_code == 401
+    assert stale.get("/api/internal/forward-auth/superadmin").status_code == 401
+    with httpx.Client(base_url=m1.BASE, timeout=60) as raw:
+        assert raw.get("/api/admin/overview", headers=bearer).status_code == 200  # owner now has MFA
+    r = adm.post("/api/auth/api-keys", json={"name": "admin key"})
+    assert r.status_code == 201, r.text
 
     # New sign-in: password, then the passkey as second factor.
     c = client()

@@ -141,7 +141,10 @@ export type IdentityProvider = {
   scopes: string;
   default_scopes: string;
   allowed_domains: string[];
+  /** Addresses count as verified without an email_verified claim. Only generic OIDC or single-tenant Microsoft. */
   trust_email: boolean;
+  /** A verified address signs in to (and connects to) an existing non-administrator account with that address. */
+  match_by_email: boolean;
   /** Register this callback URL with the provider. */
   redirect_uri: string;
   linked_users: number;

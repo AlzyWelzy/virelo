@@ -14,10 +14,12 @@ Nothing here touches the database; `virelo.api.routers.sso` drives the flow.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -47,7 +49,26 @@ ALLOWED_ALGS = frozenset(
 CLOCK_SKEW_S = 60
 CACHE_TTL_S = 3600
 HTTP_TIMEOUT_S = 10.0
+# Whole request (connect, headers and body) must finish within this, however slowly the body trickles in.
+HTTP_DEADLINE_S = 15.0
 MAX_RESPONSE_BYTES = 512 * 1024
+
+# Microsoft tenants that admit accounts from any tenant (or any personal account). In these, the email
+# claim is whatever some tenant's administrator typed in, so it is never trusted ("nOAuth").
+MS_MULTI_TENANT = frozenset({"", "common", "organizations", "consumers"})
+
+# By default an address links to an existing account only where the provider verifies addresses itself.
+DEFAULT_MATCH_BY_EMAIL = {"oidc": False, "google": True, "microsoft": False, "github": True}
+
+GITHUB_ISSUER = "https://github.com"
+MAX_SUBJECT_LEN = 255
+MAX_EMAIL_LEN = 320
+# Plain ASCII addresses only: no Unicode look-alikes or compatibility forms that could compare equal to
+# (or be confused with) another account's address after some normalisation.
+EMAIL_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}"
+    r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+)
 
 GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
@@ -73,10 +94,19 @@ class ProviderConfig:
     scopes: str = ""
     allowed_domains: tuple[str, ...] = ()
     trust_email: bool = False
+    match_by_email: bool = False
 
     @property
     def scope(self) -> str:
         return self.scopes.strip() or DEFAULT_SCOPES[self.kind]
+
+
+def trust_email_allowed(kind: str, tenant: str) -> bool:
+    """`trust_email` is only meaningful where one organisation controls every account: a generic OIDC
+    provider the administrator runs, or a single-tenant Microsoft app (tenant ID or domain)."""
+    if kind == "oidc":
+        return True
+    return kind == "microsoft" and tenant.strip().lower() not in MS_MULTI_TENANT
 
 
 @dataclass
@@ -97,6 +127,8 @@ class ExternalUser:
     email_verified: bool
     name: str = ""
     claims: dict[str, Any] = field(default_factory=dict)
+    # The validated `iss` (for Microsoft it names the tenant); identities are keyed on (issuer, subject).
+    issuer: str = ""
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -109,7 +141,12 @@ def http_client() -> httpx.AsyncClient:
         timeout=httpx.Timeout(HTTP_TIMEOUT_S),
         follow_redirects=False,
         trust_env=False,
-        headers={"User-Agent": "Virelo-SSO/1.0 (self-hosted)", "Accept": "application/json"},
+        headers={
+            "User-Agent": "Virelo-SSO/1.0 (self-hosted)",
+            "Accept": "application/json",
+            # Uncompressed, so the size cap on the body is also a cap on what gets decoded.
+            "Accept-Encoding": "identity",
+        },
     )
 
 
@@ -149,10 +186,34 @@ def email_domain(email: str) -> str:
 
 
 def email_allowed(cfg: ProviderConfig, user: ExternalUser) -> bool:
-    """With an allow-list, only verified addresses in the listed domains may sign in."""
+    """With an allow-list, only verified addresses in the listed domains may sign in.
+
+    For Google the account must also belong to one of those Google Workspace domains (`hd` claim): a
+    consumer Google account can carry a verified address at any domain, which says nothing about the
+    organisation still owning that mailbox.
+    """
     if not cfg.allowed_domains:
         return True
-    return user.email_verified and email_domain(user.email) in {d.lower() for d in cfg.allowed_domains}
+    allowed = {d.lower() for d in cfg.allowed_domains}
+    if cfg.kind == "google" and str(user.claims.get("hd") or "").lower() not in allowed:
+        return False
+    return user.email_verified and email_domain(user.email) in allowed
+
+
+def clean_email(raw: Any) -> str:
+    """A provider's address, lower-cased, or "" if it is unusable for matching (too long, not ASCII,
+    malformed). Never truncated: a cut-off address could equal someone else's."""
+    email = str(raw or "").strip()
+    if not email or len(email) > MAX_EMAIL_LEN or not email.isascii() or not EMAIL_RE.fullmatch(email):
+        return ""
+    return email.lower()
+
+
+def clean_subject(raw: Any) -> str:
+    subject = str(raw or "")
+    if not subject or len(subject) > MAX_SUBJECT_LEN:
+        raise SSOError("invalid_id_token", f"subject is empty or longer than {MAX_SUBJECT_LEN} characters")
+    return subject
 
 
 _cache: dict[str, tuple[float, Any]] = {}
@@ -162,22 +223,37 @@ def clear_cache() -> None:
     _cache.clear()
 
 
-async def _get_json(http: httpx.AsyncClient, url: str, *, headers: dict[str, str] | None = None) -> Any:
+async def _fetch(http: httpx.AsyncClient, method: str, url: str, **kw: Any) -> tuple[int, bytes]:
+    """(status, body) with the body capped at MAX_RESPONSE_BYTES while it streams in, and the whole
+    exchange bounded by HTTP_DEADLINE_S (a per-read timeout alone lets a slow server drip forever)."""
     require_https(url, "provider URL")
     try:
-        r = await http.get(url, headers=headers)
+        async with asyncio.timeout(HTTP_DEADLINE_S), http.stream(method, url, **kw) as r:
+            declared = r.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+                raise SSOError("provider_error", f"{url}: response too large")
+            body = bytearray()
+            async for chunk in r.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise SSOError("provider_error", f"{url}: response too large")
+            return r.status_code, bytes(body)
+    except TimeoutError as e:
+        raise SSOError("provider_unreachable", f"{method} {url}: no complete answer in time") from e
     except (httpx.HTTPError, ValueError, OSError) as e:
-        raise SSOError("provider_unreachable", f"GET {url}: {e}") from e
-    return _json_body(r, url)
+        raise SSOError("provider_unreachable", f"{method} {url}: {e}") from e
 
 
-def _json_body(r: httpx.Response, url: str) -> Any:
-    if len(r.content) > MAX_RESPONSE_BYTES:
-        raise SSOError("provider_error", f"{url}: response too large")
-    if r.status_code >= 400:
-        raise SSOError("provider_error", f"{url}: HTTP {r.status_code}")
+async def _get_json(http: httpx.AsyncClient, url: str, *, headers: dict[str, str] | None = None) -> Any:
+    status, body = await _fetch(http, "GET", url, headers=headers)
+    return _json_body(status, body, url)
+
+
+def _json_body(status: int, body: bytes, url: str) -> Any:
+    if status >= 400:
+        raise SSOError("provider_error", f"{url}: HTTP {status}")
     try:
-        return r.json()
+        return json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise SSOError("provider_error", f"{url}: not JSON") from e
 
@@ -275,13 +351,10 @@ async def exchange_code(
     else:
         form |= {"client_id": cfg.client_id, "client_secret": cfg.client_secret}
     require_https(ep.token_endpoint, "token_endpoint")
-    try:
-        r = await http.post(ep.token_endpoint, data=form, headers=headers, auth=auth)
-    except (httpx.HTTPError, ValueError, OSError) as e:
-        raise SSOError("provider_unreachable", f"token endpoint: {e}") from e
-    if r.status_code >= 400:
-        raise SSOError("token_exchange_failed", f"token endpoint HTTP {r.status_code}")
-    body = _json_body(r, ep.token_endpoint)
+    status, raw = await _fetch(http, "POST", ep.token_endpoint, data=form, headers=headers, auth=auth)
+    if status >= 400:
+        raise SSOError("token_exchange_failed", f"token endpoint HTTP {status}")
+    body = _json_body(status, raw, ep.token_endpoint)
     if not isinstance(body, dict) or body.get("error"):
         err = body.get("error") if isinstance(body, dict) else "invalid response"
         raise SSOError("token_exchange_failed", f"token endpoint error {err!r}")
@@ -366,26 +439,30 @@ def _truthy(v: Any) -> bool:
     return v is True or (isinstance(v, str) and v.lower() == "true")
 
 
-def user_from_claims(cfg: ProviderConfig, claims: dict[str, Any]) -> ExternalUser:
-    email = str(claims.get("email") or "").strip()
+def user_from_claims(cfg: ProviderConfig, claims: dict[str, Any], *, discovery_issuer: str) -> ExternalUser:
+    """`discovery_issuer` is the issuer from the discovery document: Microsoft's multi-tenant endpoints
+    publish the template ".../{tenantid}/v2.0", and then the administrator's trust_email never applies
+    (any tenant could have minted the token, with any address in `email`)."""
+    email = clean_email(claims.get("email"))
+    trust = (
+        cfg.trust_email and "{tenantid}" not in discovery_issuer and trust_email_allowed(cfg.kind, cfg.tenant)
+    )
     verified = _truthy(claims.get("email_verified"))
     if cfg.kind == "microsoft":
         # Entra does not send email_verified. `xms_edov` (an optional claim) says the email's domain is
-        # verified by the tenant; otherwise only an administrator's explicit trust makes it verified.
-        verified = _truthy(claims.get("xms_edov")) or (cfg.trust_email and bool(email))
-        if not email and cfg.trust_email:
-            upn = str(claims.get("preferred_username") or "")
-            email = upn if "@" in upn else ""
-            verified = bool(email)
-    elif cfg.trust_email and email:
+        # verified by the tenant; otherwise only an administrator's explicit trust in a single-tenant
+        # app makes it verified. `preferred_username` (the UPN) is never used as an address.
+        verified = _truthy(claims.get("xms_edov")) or trust
+    elif trust:
         verified = True
     name = str(claims.get("name") or claims.get("preferred_username") or "")[:200]
     return ExternalUser(
-        subject=str(claims["sub"])[:255],
-        email=email.lower()[:320],
+        subject=clean_subject(claims.get("sub")),
+        email=email,
         email_verified=verified and bool(email),
         name=name,
         claims=claims,
+        issuer=str(claims.get("iss") or ""),
     )
 
 
@@ -411,14 +488,15 @@ async def _github_user(http: httpx.AsyncClient, access_token: str) -> ExternalUs
         (e for e in (emails if isinstance(emails, list) else []) if isinstance(e, dict) and e.get("primary")),
         None,
     )
-    email = str(primary.get("email") or "") if primary else ""
+    email = clean_email(primary.get("email")) if primary else ""
     verified = bool(primary and primary.get("verified") is True)
     return ExternalUser(
-        subject=str(profile["id"]),
-        email=email.lower()[:320],
+        subject=clean_subject(profile["id"]),
+        email=email,
         email_verified=verified and bool(email),
         name=str(profile.get("name") or profile.get("login") or "")[:200],
         claims={"login": profile.get("login")},
+        issuer=GITHUB_ISSUER,
     )
 
 
@@ -451,4 +529,4 @@ async def complete(
                 "email": info.get("email"),
                 "email_verified": info.get("email_verified"),
             }
-    return user_from_claims(cfg, claims)
+    return user_from_claims(cfg, claims, discovery_issuer=ep.issuer)

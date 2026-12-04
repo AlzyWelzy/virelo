@@ -3,6 +3,13 @@
 
 Superadmin with MFA only; every change is audited. Providers are off by default. The client secret is
 stored encrypted and is never returned: responses only say whether one is set.
+
+Two settings decide how much a provider's email address is believed:
+- `match_by_email`: a verified address signs in to an existing account with that address. Default on
+  for Google and GitHub (they verify addresses), off for generic OIDC and Microsoft.
+- `trust_email`: treat addresses as verified without an `email_verified` claim. Refused unless one
+  organisation controls every account: generic OIDC, or Microsoft with a specific tenant (not common /
+  organizations / consumers, where any tenant's administrator can put any address in a token).
 """
 
 from __future__ import annotations
@@ -58,6 +65,7 @@ class ProviderFields(BaseModel):
     scopes: str | None = Field(default=None, max_length=500)
     allowed_domains: list[str] | None = None
     trust_email: bool | None = None
+    match_by_email: bool | None = None
 
     @field_validator("allowed_domains")
     @classmethod
@@ -103,6 +111,7 @@ def _out(p: IdentityProvider, linked: int = 0) -> dict:
         "default_scopes": oidc.DEFAULT_SCOPES[p.kind.value],
         "allowed_domains": list(p.allowed_domains or []),
         "trust_email": p.trust_email,
+        "match_by_email": p.match_by_email,
         "redirect_uri": redirect_uri(p.slug),
         "linked_users": linked,
         "created_at": p.created_at.isoformat() if p.created_at else None,
@@ -113,7 +122,7 @@ def _out(p: IdentityProvider, linked: int = 0) -> dict:
 def _apply(p: IdentityProvider, body: ProviderFields, actor: uuid.UUID) -> list[str]:
     """Copy the given fields; returns the names of changed fields (secret included by name only)."""
     changed: list[str] = []
-    for f in ("display_name", "client_id", "tenant", "scopes", "trust_email", "enabled"):
+    for f in ("display_name", "client_id", "tenant", "scopes", "trust_email", "match_by_email", "enabled"):
         v = getattr(body, f)
         if v is not None:
             v = v.strip() if isinstance(v, str) else v
@@ -138,6 +147,12 @@ def _apply(p: IdentityProvider, body: ProviderFields, actor: uuid.UUID) -> list[
         changed.append("client_secret")
     if p.kind == ProviderKind.oidc and not p.issuer:
         raise HTTPException(400, "Enter the issuer URL of your OpenID Connect provider.")
+    if p.trust_email and not oidc.trust_email_allowed(p.kind.value, p.tenant):
+        raise HTTPException(
+            400,
+            "“Treat email addresses as verified” is only available for your own OpenID Connect provider or a "
+            "single-tenant Microsoft app (a tenant ID or domain, not common, organizations or consumers).",
+        )
     if p.enabled and not (p.client_id and p.client_secret_enc):
         raise HTTPException(400, "Enter the client ID and client secret before enabling this provider.")
     p.updated_at = datetime.now(UTC)
@@ -175,6 +190,8 @@ async def create_provider(body: ProviderCreate, request: Request, p: Principal =
             display_name=(body.display_name or oidc.DISPLAY_NAMES[body.kind]).strip(),
             enabled=False,
             allowed_domains=[],
+            trust_email=False,
+            match_by_email=oidc.DEFAULT_MATCH_BY_EMAIL[body.kind],
         )
         changed = _apply(prov, body, p.user.id)
         s.add(prov)

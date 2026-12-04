@@ -137,11 +137,26 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
   return data as T;
 }
 
-/** Only allow same-origin relative paths as post-login destinations. */
+/**
+ * Only allow same-origin relative paths as post-login destinations; mirrors the API's safe_next().
+ * Browsers drop tab / CR / LF inside URLs and read a backslash as "/", so "/<TAB>/evil.example" would
+ * become "//evil.example": any control character or backslash is refused outright.
+ */
 export function safeNext(next: string | null | undefined, fallback = "/"): string {
-  if (!next) return fallback;
-  if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return fallback;
-  return next;
+  if (!next || next.length > 500) return fallback;
+  for (let i = 0; i < next.length; i++) {
+    const c = next.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || c === 0x5c) return fallback;
+  }
+  const value = next.trim();
+  if (!value.startsWith("/") || value.startsWith("//")) return fallback;
+  try {
+    // A path resolves against any base without changing its origin; anything with a scheme or host doesn't.
+    if (new URL(value, "https://virelo.invalid").origin !== "https://virelo.invalid") return fallback;
+  } catch {
+    return fallback;
+  }
+  return value;
 }
 
 /** Paths served by other apps behind the same proxy need a full page load. */

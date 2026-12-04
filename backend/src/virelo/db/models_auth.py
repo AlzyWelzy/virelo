@@ -6,7 +6,7 @@ Row-level security (migration auth_01):
   administrators see disabled ones or change anything. The client secret is stored encrypted.
 - user_identities, passkeys: a user sees and changes only their own rows; administrators see all.
   Sign-in looks an identity up before the user is known through the narrow SECURITY DEFINER function
-  app_identity_user(provider, subject), which returns only the owning user's id.
+  app_identity_user(provider, issuer, subject), which returns only the owning user's id.
 """
 
 from __future__ import annotations
@@ -44,8 +44,12 @@ class IdentityProvider(Timestamped, Base):
     tenant: Mapped[str] = mapped_column(String(100), default="")
     scopes: Mapped[str] = mapped_column(String(500), default="")
     allowed_domains: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
-    # Treat the provider's email addresses as verified even without an email_verified claim (Entra).
+    # Treat the provider's email addresses as verified even without an email_verified claim. Only allowed
+    # for generic OIDC and single-tenant Microsoft apps (never common / organizations / consumers).
     trust_email: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A verified address may sign in to (and link to) an existing account with that address. Off by default
+    # for OIDC and Microsoft, on for Google and GitHub; never applies to administrator accounts.
+    match_by_email: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
@@ -55,13 +59,18 @@ class UserIdentity(Timestamped, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     provider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("identity_providers.id", ondelete="CASCADE"))
+    # The token's validated `iss` (for Microsoft it contains the tenant id). A subject is only unique
+    # within its issuer, so changing a provider's issuer or tenant leaves old links unmatched.
+    issuer: Mapped[str] = mapped_column(String(500), default="")
     subject: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(320), default="")
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     display_name: Mapped[str] = mapped_column(String(200), default="")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (Index("user_identities_provider_subject_key", "provider_id", "subject", unique=True),)
+    __table_args__ = (
+        Index("user_identities_provider_issuer_subject_key", "provider_id", "issuer", "subject", unique=True),
+    )
 
 
 class Passkey(Timestamped, Base):

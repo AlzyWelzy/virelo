@@ -310,7 +310,8 @@ async def login_mfa(body: CodeIn, request: Request) -> dict:
                 raise HTTPException(
                     400, detail={"code": "use_passkey", "message": "Confirm with your passkey instead."}
                 )
-            sess.mfa_verified = True
+            # Nothing to verify. The session is not marked verified: no factor was checked, and a session
+            # flagged verified would survive the owner enrolling one later.
             return {"ok": True}
         secret = crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}")
         if not totp.verify(secret, body.code):
@@ -559,6 +560,14 @@ async def list_api_keys(p: Principal = Depends(current_principal)) -> list[dict]
 async def create_api_key(body: ApiKeyIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
     if p.via_api_key:
         raise HTTPException(403, "API keys cannot create API keys; sign in to the web app.")
+    if p.user.is_superadmin and not (p.mfa_enrolled and p.session and p.session.mfa_verified):
+        raise HTTPException(
+            403,
+            detail={
+                "code": "mfa_setup_required",
+                "message": "Administrators must set up two-factor authentication before creating API keys.",
+            },
+        )
     key, prefix, digest = new_api_key()
     async with db_session() as s:
         active = await s.scalar(
