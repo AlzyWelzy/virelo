@@ -8,7 +8,7 @@ once releases start.
 
 ## [Unreleased]
 
-First public version: milestone 1 (M1).
+First public version: milestones M1 to M7.
 
 ### Added
 
@@ -81,6 +81,44 @@ First public version: milestone 1 (M1).
   and speech models on GPU hosts; the embeddings image chosen from the GPU's
   compute capability; the language model's GPU share computed for a single
   shared GPU; GPU settings recomputed on every run.
+
+### Added (milestones M2 to M7)
+
+- Knowledge bases: resumable chunked uploads, document parsing, BGE-M3
+  embeddings and bge-reranker-v2-m3 on GPU 1, hybrid search with cited
+  answers; background jobs with per-resource queues and local daily quotas.
+- Research: a self-hosted SearXNG and a sandboxed headless browser as agent
+  tools; seven specialist agents with hard delegation limits.
+- Media on GPU 1 (ComfyUI and a speech service): FLUX.1-schnell and
+  Qwen-Image generation, FLUX.2 klein editing, Real-ESRGAN upscaling, Wan 2.2
+  text- and image-to-video, Whisper large-v3-turbo transcription with
+  subtitles, Kokoro text to speech; provenance and lineage on every output;
+  the Studio page.
+- Video editor rendering with FFmpeg: timeline, trims, transitions, audio
+  ducking, burned or soft subtitles, 13 platform presets, brand kits and
+  templates; a `renders_per_day` quota.
+- Custom agents and departments built from a tool registry with risk levels
+  and approvals; an evaluation lab.
+- Coding: code projects in gVisor sandboxes, file and git API, terminal,
+  optional GitHub, a coding specialist and an IDE page.
+- Visual automations on Temporal with triggers, approvals and secrets.
+- Social publishing to Mastodon, Bluesky, LinkedIn, X, Facebook Pages,
+  Instagram, YouTube and TikTok, with scheduling, approvals and limits; every
+  platform is off until configured.
+- Community Hub: signed `.vpkg` packages (agents, automations, templates,
+  brand kits, prompt libraries, knowledge), import with preview, trust on
+  first use, static HTTPS indexes.
+- Identity: OIDC single sign-on and passkeys; collaboration: comments,
+  notifications, shared conversations, data export and import, account
+  deletion with a grace period.
+- Developer platform: webhooks and events, an MCP server, SDKs and a CLI.
+- Operations: health checks, incidents, guarded automatic restarts through
+  a recovery service, an alert webhook, Tempo tracing; admin console pages for
+  models, capacity, jobs, usage and quotas.
+- Off-site backups: `backup.sh --offsite-setup` copies every snapshot to a
+  second restic repository (SFTP, S3-compatible, B2, REST server, rclone);
+  `backup.sh --verify --offsite` and `restore.sh --offsite`.
+- CI runs every row-level security test in `tests/sql/`.
 
 ### Fixed
 

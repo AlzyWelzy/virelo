@@ -5,9 +5,12 @@ installer turns a Linux server, with or without NVIDIA GPUs, into a private
 AI platform for you and the people you invite. Chat runs on a local model,
 agent runs are durable, and every workspace is isolated in the database.
 
-Virelo is at an early stage. Milestone 1 (M1) is built; most of the bigger
-picture is planned work. See [Feature status](#feature-status) and
-[ROADMAP.md](ROADMAP.md).
+Milestones M1 to M7 are built: local chat and agents, knowledge bases,
+image, video and speech generation, a video editor, a coding sandbox,
+automations, social publishing, a Community Hub, single sign-on and
+self-healing operations. Each feature is marked below as verified on a live
+server or not. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for
+the evidence and [ROADMAP.md](ROADMAP.md) for what comes next.
 
 ## Free software, no strings
 
@@ -21,37 +24,42 @@ picture is planned work. See [Feature status](#feature-status) and
 - **No central account:** each installation is fully self-hosted and has its
   own users.
 - **No enterprise edition:** there is no paid or closed version.
-- **No paid AI APIs by default:** models run on your hardware. Bringing your
-  own external API keys is planned (M7) and will be off by default.
+- **No paid AI APIs by default:** models run on your hardware. Using your
+  own key for an external AI provider is being built; it will be off unless
+  an administrator turns it on.
 
 Details: [FOSS_POLICY.md](FOSS_POLICY.md).
 
 ## Feature status
 
-What exists today (M1):
+"Verified" means the feature's end-to-end tests passed against a running
+stack on the development server (2x NVIDIA L4). "API" means the backend was
+tested end to end but the web pages were not yet checked in a browser.
 
 | Area | Status |
 | --- | --- |
-| Installer for Ubuntu/Debian: Docker, NVIDIA driver (opt-in, never replaces one), NVIDIA Container Toolkit (CDI), gVisor, secrets, model download, systemd unit | Built |
-| Accounts: email + password (argon2id), email verification, sign-up with admin approval (or open / invite-only), password reset, sessions | Built |
-| TOTP two-factor authentication, mandatory for administrators | Built |
-| Workspaces with roles (owner, admin, member, viewer), isolated by Postgres row-level security | Built |
-| Chat with a local model, streamed live, with tools: date/time, safe calculator, URL fetch with SSRF guard | Built |
-| CPU-only mode with llama.cpp (installer downloads a small model) | Built, not yet tested end to end |
-| Durable agent runs on Temporal: a run survives a worker crash and completes once | Built |
-| Admin console: users, approvals, quotas, sign-up mode, email provider and outbox, runs, audit log, service and GPU health | Built |
-| Outgoing email via SMTP, Amazon SES SMTP, Resend or Brevo, with an outbox and retries | Built |
-| Monitoring: Prometheus, Grafana dashboards, Loki logs, GPU metrics | Built |
-| Operations scripts: `doctor.sh`, `update.sh`, `backup.sh` (restic, local, encrypted), `restore.sh`, `uninstall.sh` | Built |
-| Personal API keys (`Authorization: Bearer vk_...`): create, list and revoke under **Settings → API keys** or `/api/auth/api-keys` | Built |
-| GPU scheduler, model registry, embeddings, RAG over files, resumable uploads | Planned (M2) |
-| Image generation, speech to text, text to speech | Planned (M3) |
-| Multi-agent system, research agent, web browsing | Planned (M4) |
-| Coding agent in gVisor sandboxes, built-in IDE | Planned (M5) |
-| Video generation, social connectors | Planned (M6) |
-| Community Hub, OIDC single sign-on, bring-your-own API keys | Planned (M7) |
-| Signed release images (cosign keyless) with CycloneDX SBOMs attached to releases; `install.sh --use-release` verifies them ([docs/RELEASES.md](docs/RELEASES.md)) | Built, no release made yet |
-| Off-site backups | Planned |
+| **Installer** for Ubuntu/Debian: Docker, NVIDIA driver (opt-in, never replaces one), NVIDIA Container Toolkit (CDI), gVisor, secrets, model downloads, systemd unit | Built; used for the development server |
+| **Accounts and identity**: email + password (argon2id), verification, sign-up with approval (or open / invite-only), TOTP and passkeys, OIDC single sign-on, personal API keys, account deletion with a grace period | Verified (API); real OIDC providers not tested |
+| **Workspaces** with roles (owner, admin, member, viewer), isolated by Postgres row-level security | Verified (row-level security tests for every feature run in CI) |
+| **Chat** with a local model (`gpt-oss-20b` on vLLM), streamed live, tools: web search (self-hosted SearXNG), browsing, calculator, URL fetch with an SSRF guard | Verified |
+| **Knowledge bases**: uploads (resumable), parsing, BGE-M3 embeddings, hybrid search with reranking, cited answers | Verified |
+| **Agents**: 7 specialists with hard limits on delegation, custom agents and departments, tool registry with risk levels and approvals, evaluation lab | Verified (API) |
+| **Media**: image generation (FLUX.1-schnell, Qwen-Image), instruction editing (FLUX.2 klein), upscaling, text- and image-to-video (Wan 2.2), speech to text (Whisper large-v3-turbo), text to speech (Kokoro) | Verified on 2x L4 |
+| **Video editor**: timeline, trims, transitions, audio ducking, subtitles, 13 platform presets, brand kits, templates (FFmpeg on the CPU) | Verified (API) |
+| **Coding**: projects in gVisor sandboxes with no network by default, files, git, terminal, optional GitHub, a coding agent | Verified (API) |
+| **Automations**: visual workflows with triggers, approvals and secrets, on Temporal | Verified (API) |
+| **Social publishing**: Mastodon, Bluesky, LinkedIn, X, Facebook Page, Instagram, YouTube, TikTok; scheduling, approvals, limits | Verified against a fake Mastodon server; other platforms tested with mocked HTTP only |
+| **Community Hub**: signed packages of agents, automations and templates, imported with a preview; static HTTPS indexes, no central server | Verified (API and browser on a test stack); real public indexes not tested |
+| **Collaboration**: comments, notifications, shared conversations, data export and import | Verified (API) |
+| **Developer platform**: webhooks, events, MCP server, SDKs and CLI | Verified (API); delivery to real external endpoints not tested |
+| **Admin console**: users, approvals, quotas, models, capacity, jobs, usage, email, audit log, incidents | Verified (API) |
+| **Operations**: health checks, incidents, guarded automatic restarts, alerting webhook, Prometheus, Grafana, Loki, Tempo tracing | Verified (API) |
+| **Backups**: encrypted restic snapshots, test restores, optional off-site copies (SFTP, S3, B2, REST, rclone) | Verified with a local stand-in for off-site; real cloud backends not tested |
+| **Releases**: signed images (cosign keyless) with SBOMs, `install.sh --use-release` | Built; no release made yet |
+| CPU-only mode with llama.cpp | Built, not tested end to end |
+| Qwen3-TTS voices, voice design and consented voice cloning | In progress |
+| Bring-your-own keys for external AI providers (off by default) | In progress |
+| Workspace dashboard, chat polish, global search, onboarding | In progress |
 
 ## Architecture
 
@@ -70,11 +78,15 @@ flowchart LR
 
     api --> pg[(Postgres 19 + pgvector<br/>row-level security)]
     api --> valkey[(Valkey)]
-    api -.->|planned use, M2| s3[(SeaweedFS<br/>S3 storage)]
+    api --> s3[(SeaweedFS<br/>S3 storage)]
     api --> temporal[Temporal 1.32]
     worker[Worker<br/>Pydantic AI agents] --> temporal
     worker --> pg
-    worker --> llm[vLLM on GPU<br/>or llama.cpp on CPU]
+    worker --> llm[vLLM on GPU 0<br/>or llama.cpp on CPU]
+    worker --> media[ComfyUI, speech,<br/>embeddings on GPU 1]
+    worker --> sandboxd[sandboxd<br/>gVisor sandboxes]
+    worker --> research[SearXNG and a<br/>headless browser]
+    worker --> s3
     temporal --> pg
 
     prom[Prometheus] --> grafana
@@ -96,8 +108,8 @@ over Server-Sent Events. More: [docs/architecture.md](docs/architecture.md).
 - **GPU mode (default when an NVIDIA GPU is found):** a GPU with 24 GB of
   memory runs the default model, `openai/gpt-oss-20b`, with a 64k context.
   Development uses 2× NVIDIA L4 (24 GB each), 16 vCPU and 60 GB RAM: GPU 0
-  runs the language model, GPU 1 is reserved for media and small models
-  (later milestones).
+  runs the language model; GPU 1 runs embeddings, reranking, speech and
+  image/video generation. Media features need the second GPU.
 - **CPU mode (`--cpu-only`, or automatic without an NVIDIA GPU):** a small
   GGUF model (Qwen3.5-4B, Q4_K_M) on llama.cpp, downloaded by the
   installer. Much slower than a GPU, and not yet tested end to end. See
@@ -143,6 +155,7 @@ reboot when asked, then run the same command again.
 sudo ./update.sh                  # backup, git pull, rebuild, migrate, restart, health check
 sudo ./backup.sh                  # encrypted local backup with restic
 sudo ./backup.sh --verify         # test-restore the latest snapshot into a throwaway database
+sudo ./backup.sh --offsite-setup <repo>  # also copy every snapshot off this machine
 sudo ./restore.sh latest          # restore the latest snapshot (replaces current data)
 sudo ./uninstall.sh               # remove containers and services, keep data
 ./infrastructure/install/stack.sh ps            # docker compose with Virelo's settings
@@ -165,13 +178,20 @@ API reference: `/docs/api`. More: [docs/operations.md](docs/operations.md).
 - [docs/GPU_SETUP.md](docs/GPU_SETUP.md) and [docs/CPU_SETUP.md](docs/CPU_SETUP.md): drivers, CDI,
   GPU assignment and memory planning; CPU-only mode
 - [docs/administration.md](docs/administration.md): users, approvals, quotas, email
+- Features: [AGENT_GUIDE.md](docs/AGENT_GUIDE.md), [CREATIVE.md](docs/CREATIVE.md),
+  [CODING.md](docs/CODING.md), [AUTOMATION.md](docs/AUTOMATION.md),
+  [SOCIAL_INTEGRATIONS.md](docs/SOCIAL_INTEGRATIONS.md), [COMMUNITY_HUB.md](docs/COMMUNITY_HUB.md),
+  [COLLABORATION.md](docs/COLLABORATION.md), [IDENTITY.md](docs/IDENTITY.md),
+  [EVALUATION.md](docs/EVALUATION.md), [OPERATIONS_AUTOMATION.md](docs/OPERATIONS_AUTOMATION.md)
+- Developers: [API_REFERENCE.md](docs/API_REFERENCE.md), [SDK.md](docs/SDK.md),
+  [WEBHOOKS.md](docs/WEBHOOKS.md), [RELEASES.md](docs/RELEASES.md)
 - [docs/security.md](docs/security.md): security model
 - [docs/cloudflare-tunnel.md](docs/cloudflare-tunnel.md): publishing with a Cloudflare Tunnel
 - [docs/models.md](docs/models.md): models, GPU and CPU modes;
   [MODEL_REGISTRY.md](MODEL_REGISTRY.md): benchmarks behind the model choices
 - [docs/development.md](docs/development.md): working on Virelo, running tests
 - [docs/TECHNICAL_DECISIONS.md](docs/TECHNICAL_DECISIONS.md): architecture decisions and why
-- [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
+- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md), [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
 - [SUPPORT.md](SUPPORT.md): where to ask for help, what to put in a bug report
 - [CONTRIBUTING.md](CONTRIBUTING.md), [GOVERNANCE.md](GOVERNANCE.md),
   [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md)
