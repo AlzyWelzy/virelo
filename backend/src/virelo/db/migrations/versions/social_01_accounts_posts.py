@@ -2,7 +2,7 @@
 """Social media: connected accounts, encrypted credentials, posts, per-account targets, workspace settings.
 
 Revision ID: social_01
-Revises: coding_01
+Revises: creative_01
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql as pg
 
 revision = "social_01"
-down_revision = "coding_01"
+down_revision = "creative_01"
 branch_labels = None
 depends_on = None
 
