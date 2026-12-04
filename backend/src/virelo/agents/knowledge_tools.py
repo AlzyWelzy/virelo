@@ -27,23 +27,27 @@ async def search_knowledge(ctx: RunContext[ChatDeps], query: str, collection: st
         collection: Optional collection name to restrict the search to.
     """
     uid, ws = uuid.UUID(ctx.deps.user_id), uuid.UUID(ctx.deps.workspace_id)
+    # A custom agent may be limited to some collections (None = all collections of the workspace).
+    allowed = getattr(ctx.deps, "knowledge_ids", None)
+    allowed_ids = None if allowed is None else [uuid.UUID(c) for c in allowed]
+    if allowed_ids is not None and not allowed_ids:
+        return "This agent has no knowledge collections assigned, so it cannot search the knowledge base."
     async with db_session(uid) as s:
         if (
             await s.scalar(select(KnowledgeChunk.id).where(KnowledgeChunk.workspace_id == ws).limit(1))
             is None
         ):
             return "This workspace's knowledge base is empty. Tell the user they can add documents under Knowledge."
-        cols = None
+        cols = allowed_ids
         if collection:
-            cols = list(
-                await s.scalars(
-                    select(KnowledgeCollection.id).where(
-                        KnowledgeCollection.workspace_id == ws, KnowledgeCollection.name.ilike(collection)
-                    )
-                )
+            q = select(KnowledgeCollection.id).where(
+                KnowledgeCollection.workspace_id == ws, KnowledgeCollection.name.ilike(collection)
             )
+            if allowed_ids is not None:
+                q = q.where(KnowledgeCollection.id.in_(allowed_ids))
+            cols = list(await s.scalars(q))
             if not cols:
-                return f"No collection named {collection!r} in this workspace."
+                return f"No collection named {collection!r} that this agent may search."
         try:
             hits = await search(s, ws, query, collection_ids=cols, k=6)
         except httpx.HTTPError:

@@ -86,6 +86,8 @@ export type RunEvent =
   | { type: "tool_result"; id: string; name: string; content: string }
   | { type: "model_done" }
   | { type: "notice"; message: string }
+  /** A custom agent's tool call waits for a person; details come from /api/runs/{id}/approvals. */
+  | { type: "approval_required"; tools: string[] }
   | { type: "done"; run: Run };
 
 export type SessionInfo = {
@@ -232,3 +234,153 @@ export type SearchHit = {
 export type SearchResponse = { query: string; results: SearchHit[] };
 
 export const isIndexing = (s: DocumentStatus) => s === "pending" || s === "processing";
+
+/* ------------------------------------------------------------------ agents (routers/agents.py) */
+
+export type ToolRisk = "low" | "medium" | "high";
+
+export type AgentTool = {
+  name: string;
+  title: string;
+  description: string;
+  risk: ToolRisk;
+  category: string;
+  default_requires_approval: boolean;
+};
+
+export type AgentConfig = {
+  description: string;
+  instructions: string;
+  tools: string[];
+  /** Tools whose calls wait for a person to approve them. Always a subset of `tools`. */
+  approval_tools: string[];
+  /** null: every collection in the workspace; []: none. */
+  knowledge_collection_ids: string[] | null;
+  temperature: number;
+  max_tokens: number;
+};
+
+export type Agent = {
+  id: string;
+  workspace_id: string;
+  slug: string;
+  name: string;
+  avatar: string;
+  color: string;
+  enabled: boolean;
+  delegable: boolean;
+  current_version: number;
+  config: AgentConfig;
+  departments: { id: string; name: string; role: "lead" | "member" }[];
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type AgentVersion = {
+  id: string;
+  agent_id: string;
+  version: number;
+  config: AgentConfig;
+  note: string;
+  created_by: string | null;
+  created_at: string | null;
+};
+
+export type AgentDraft = Pick<AgentConfig, "description" | "instructions" | "tools" | "approval_tools" | "temperature"> & { name: string };
+
+export type Department = {
+  id: string;
+  workspace_id: string;
+  slug: string;
+  /** What the supervisor's delegate tool calls it: `dept:<slug>`. */
+  key: string;
+  name: string;
+  description: string;
+  lead_agent_id: string;
+  member_ids: string[];
+  enabled: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+
+export type ToolApproval = {
+  id: string;
+  run_id: string;
+  agent_id: string | null;
+  agent_name: string;
+  tool_call_id: string;
+  tool_name: string;
+  risk: ToolRisk | null;
+  args: unknown;
+  status: ApprovalStatus;
+  note: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+};
+
+export type WorkforceAgent = {
+  key: string;
+  agent_id: string | null;
+  name: string;
+  kind: "custom" | "builtin";
+  avatar: string;
+  color: string | null;
+  enabled: boolean;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  success_rate: number | null;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  delegations: number;
+  chats: number;
+  last_run_at: string | null;
+};
+
+export type Workforce = {
+  since: string;
+  days: number;
+  totals: {
+    runs: number;
+    succeeded: number;
+    failed: number;
+    success_rate: number | null;
+    input_tokens: number;
+    output_tokens: number;
+    delegations: number;
+  };
+  agents: WorkforceAgent[];
+  daily: { date: string; runs: number; failed: number }[];
+  recent_failures: {
+    agent_key: string;
+    agent_id: string | null;
+    agent_name: string;
+    mode: string;
+    error: string;
+    run_id: string | null;
+    conversation_id: string | null;
+    created_at: string | null;
+  }[];
+};
+
+export type AgentInvocation = {
+  id: number | string;
+  mode: string;
+  status: string;
+  agent_version: number | null;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  requests: number;
+  tool_calls: number;
+  error: string;
+  run_id: string | null;
+  conversation_id: string | null;
+  created_at: string | null;
+};

@@ -293,6 +293,7 @@ async def cancel_run(run_id: uuid.UUID, p: Principal = Depends(current_principal
 
 def _event_json(ev) -> dict | None:
     from pydantic_ai.messages import (
+        DeferredToolRequestsEvent,
         FunctionToolCallEvent,
         FunctionToolResultEvent,
         PartDeltaEvent,
@@ -335,6 +336,9 @@ def _event_json(ev) -> dict | None:
             "name": getattr(res, "tool_name", ""),
             "content": content[:4000],
         }
+    elif isinstance(ev, DeferredToolRequestsEvent):
+        # A custom agent's tool call waits for a person; the UI loads /api/runs/{id}/approvals.
+        return {"type": "approval_required", "tools": [c.tool_name for c in ev.requests.approvals]}
     elif isinstance(ev, AgentRunResultEvent):
         return {"type": "model_done"}
     return None

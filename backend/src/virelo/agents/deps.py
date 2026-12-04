@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Per-run dependencies handed to agent tools. Serialisable, because tools run as Temporal activities."""
+"""Per-run dependencies handed to agent tools. Serialisable, because tools run as Temporal activities.
+
+Every field added after the first release has a default, so payloads recorded by older workers still load.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -17,3 +20,21 @@ class ChatDeps:
     sub_requests: int = 0
     sub_input_tokens: int = 0
     sub_output_tokens: int = 0
+    # --- custom agents (agents/custom.py). Empty for the supervisor and the built-in specialists.
+    run_id: str = ""
+    agent_id: str = ""
+    agent_key: str = ""
+    agent_name: str = ""
+    agent_version: int = 0
+    instructions: str = ""
+    # Tools this agent may see and call, and those of them whose calls wait for a person's approval.
+    allowed_tools: list[str] = field(default_factory=list)
+    approval_tools: list[str] = field(default_factory=list)
+    # Knowledge collections search_knowledge may search: None = every collection in the workspace.
+    knowledge_ids: list[str] | None = None
+    # Delegation targets the supervisor may use this turn (enabled custom agents and departments):
+    # [{"key", "kind", "name", "about"}]. Loaded by an activity, so it is part of the workflow's history.
+    roster: list[dict[str, str]] = field(default_factory=list)
+    # For a department lead: the members it may assign work to, and how many assignments it made.
+    members: list[dict[str, str]] = field(default_factory=list)
+    assignments: int = 0
