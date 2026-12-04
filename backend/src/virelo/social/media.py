@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Adapting media to platform requirements.
 
-Images are converted with Pillow (already a dependency through python-pptx): EXIF orientation applied, metadata
+Images are converted with Pillow: EXIF orientation applied, metadata
 (including GPS) stripped, cropped to a target aspect ratio when asked or when the platform only accepts a range,
 scaled down to the platform's maximum size and re-encoded (JPEG, or PNG when transparency matters) until the file
 fits the platform's byte limit. Videos are converted with FFmpeg when it is installed in the worker image; without
