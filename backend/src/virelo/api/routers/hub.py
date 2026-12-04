@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from virelo.api.deps import Principal, client_ip, current_principal, rate_limit
 from virelo.api.routers.workspaces import WRITERS, my_role
@@ -24,7 +24,7 @@ from virelo.db.models import Asset, Job, KnowledgeCollection
 from virelo.db.models_agents import Agent
 from virelo.db.models_automation import Automation
 from virelo.db.models_creative import BrandKit, VideoTemplate
-from virelo.db.models_hub import HubImport, HubInstalledPackage, HubLibraryItem, HubSource
+from virelo.db.models_hub import HubImport, HubInstalledPackage, HubLibraryItem, HubPublisher, HubSource
 from virelo.hub import content, index
 from virelo.hub import manifest as M
 from virelo.hub.archive import PackageError, read_package
@@ -47,7 +47,9 @@ async def _writer(s, ws_id: uuid.UUID, p: Principal, what: str = "export or impo
         raise HTTPException(403, f"Viewers can't {what}.")
 
 
-def installed_out(r: HubInstalledPackage, update: dict | None = None) -> dict[str, Any]:
+def installed_out(
+    r: HubInstalledPackage, update: dict | None = None, trust: str | None = None
+) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "workspace_id": str(r.workspace_id),
@@ -60,6 +62,7 @@ def installed_out(r: HubInstalledPackage, update: dict | None = None) -> dict[st
         "sha256": r.sha256,
         "signer_fingerprint": r.signer_fingerprint,
         "signer_name": r.signer_name,
+        "signer_trust": trust,
         "signature_status": r.signature_status,
         "source_id": str(r.source_id) if r.source_id else None,
         "items": r.items,
@@ -151,6 +154,20 @@ async def list_installed(ws_id: uuid.UUID, p: Principal = Depends(current_princi
             )
         ).all()
         latest = _latest_by_name(await _enabled_sources(s))
+        fps = {r.signer_fingerprint for r in rows if r.signer_fingerprint}
+        trust = (
+            dict(
+                (
+                    await s.execute(
+                        select(HubPublisher.fingerprint, HubPublisher.trust).where(
+                            HubPublisher.fingerprint.in_(fps)
+                        )
+                    )
+                ).all()
+            )
+            if fps
+            else {}
+        )
     out = []
     for r in rows:
         upd = latest.get(r.name)
@@ -158,7 +175,7 @@ async def list_installed(ws_id: uuid.UUID, p: Principal = Depends(current_princi
             has_update = upd is not None and M.compare_versions(upd["version"], r.version) > 0
         except ValueError:
             has_update = False
-        out.append(installed_out(r, upd if has_update else None))
+        out.append(installed_out(r, upd if has_update else None, trust.get(r.signer_fingerprint)))
     return out
 
 
@@ -693,8 +710,6 @@ async def update_library(
         desc = body.description.strip() if body.description is not None else li.description
         data = _check_library(li.kind, name, li.slug, desc, body.data if body.data is not None else li.data)
         li.name, li.description, li.data = name, desc, data
-        from sqlalchemy import func
-
         li.updated_at = func.now()
         await s.flush()
         await s.refresh(li)

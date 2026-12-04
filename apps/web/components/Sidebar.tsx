@@ -30,6 +30,7 @@ import {
 } from "./icons";
 import { IconFlow } from "./automation/icons";
 import { IconMegaphone } from "./social/icons";
+import { IconPackage } from "./hub/icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, DropdownMenu, Field, Logo, SubmitButton } from "./ui";
 
 /* ------------------------------------------------------------------ grouping */
@@ -374,6 +375,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/social`, label: "Social", Icon: IconMegaphone },
     { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
     { href: `/w/${workspaceId}/code`, label: "Code", Icon: IconCode },
+    { href: `/w/${workspaceId}/hub`, label: "Hub", Icon: IconPackage },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">
