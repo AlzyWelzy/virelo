@@ -52,18 +52,17 @@ export function BarChart({ title, data, format, height = 170, emptyLabel = "No d
                       role="listitem"
                       tabIndex={0}
                       aria-label={`${d.label}: ${format(d.value)}`}
-                      className="group relative flex h-full min-w-0 flex-1 cursor-default items-end outline-none"
+                      className="group relative flex h-full min-w-0 flex-1 cursor-default items-end rounded-t-[4px] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]"
                       onMouseEnter={() => setActive(i)}
                       onMouseLeave={() => setActive((a) => (a === i ? null : a))}
                       onFocus={() => setActive(i)}
                       onBlur={() => setActive((a) => (a === i ? null : a))}
                     >
                       <div
-                        className="w-full rounded-t-[4px] group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1"
+                        className="w-full rounded-t-[4px]"
                         style={{
                           height: `${Math.max(pct, d.value > 0 ? 1.5 : 0)}%`,
                           background: active === i ? "var(--accent-hover)" : "var(--accent)",
-                          outlineColor: "var(--ring)",
                         }}
                       />
                     </div>
