@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { api, ApiError, errorMessage } from "@/lib/api";
+import { useApp } from "@/lib/app-context";
+import {
+  canWrite,
+  isActiveRun,
+  type Conversation,
+  type ConversationDetail,
+  type Message,
+  type Run,
+  type RunEvent,
+} from "@/lib/types";
+import { TopBar } from "../AppShell";
+import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
+import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
+import { Composer } from "./Composer";
+import { AssistantMessage, RunNotice, segmentsFromMessage, UserMessage, type Segment } from "./Messages";
+
+/* ------------------------------------------------------------------ state */
+
+type Draft = {
+  segments: Segment[];
+  phase: "waiting" | "streaming" | "saving";
+  reconnecting: boolean;
+  polling: boolean;
+};
+
+const emptyDraft = (): Draft => ({ segments: [], phase: "waiting", reconnecting: false, polling: false });
+
+// Hand-off from the empty "new chat" view to /c/<id>, so the first message shows instantly.
+const seedCache = new Map<string, ConversationDetail>();
+
+function summary(c: ConversationDetail): Conversation {
+  return { id: c.id, workspace_id: c.workspace_id, title: c.title, created_at: c.created_at, updated_at: c.updated_at };
+}
+
+function applyEvent(d: Draft, ev: Exclude<RunEvent, { type: "done" }>): Draft {
+  const segs = d.segments.slice();
+  const last = segs[segs.length - 1];
+  let phase: Draft["phase"] = d.phase === "waiting" ? "streaming" : d.phase;
+  switch (ev.type) {
+    case "text":
+      if (last?.kind === "text") segs[segs.length - 1] = { ...last, text: last.text + ev.delta };
+      else segs.push({ kind: "text", text: ev.delta });
+      break;
+    case "thinking":
+      if (last?.kind === "thinking") segs[segs.length - 1] = { ...last, text: last.text + ev.delta };
+      else segs.push({ kind: "thinking", text: ev.delta });
+      break;
+    case "tool_call":
+      if (!segs.some((s) => s.kind === "tool" && s.id === ev.id && ev.id))
+        segs.push({ kind: "tool", id: ev.id, name: ev.name, args: ev.args, result: null });
+      break;
+    case "tool_result": {
+      const i = segs.findIndex((s) => s.kind === "tool" && s.id === ev.id && s.result === null);
+      if (i >= 0) segs[i] = { ...(segs[i] as Extract<Segment, { kind: "tool" }>), result: ev.content ?? "" };
+      else segs.push({ kind: "tool", id: ev.id, name: ev.name, args: null, result: ev.content ?? "" });
+      break;
+    }
+    case "notice":
+      segs.push({ kind: "notice", text: ev.message });
+      break;
+    case "model_done":
+      phase = "saving";
+      break;
+  }
+  return { ...d, segments: segs, phase, reconnecting: false };
+}
+
+/* ------------------------------------------------------------------ examples */
+
+const EXAMPLES: { icon: ReactNode; title: string; prompt: string }[] = [
+  { icon: <IconClock size={18} />, title: "Time zones", prompt: "What's the date in Tokyo right now?" },
+  { icon: <IconCalculator size={18} />, title: "Exact maths", prompt: "Calculate the compound interest on 2,50,000 at 7.5% for 6 years" },
+  { icon: <IconGlobe size={18} />, title: "Read a web page", prompt: "Summarise https://www.gnu.org/licenses/agpl-3.0.html" },
+  { icon: <IconSparkle size={18} />, title: "Explain & compare", prompt: "Compare TCP and UDP in a short table, then give one real-world use for each." },
+];
+
+function Welcome({ onPick, disabled, viewer }: { onPick: (p: string) => void; disabled: boolean; viewer: boolean }) {
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-10">
+      <LogoMark size={52} />
+      <h1 className="mt-5 text-center text-2xl font-bold tracking-tight sm:text-3xl">How can Virelo help today?</h1>
+      <p className="mt-2 max-w-lg text-center text-sm text-muted">
+        One intelligence. An entire digital workforce. Ask a question, or try one of these. Virelo can use tools to check the
+        time, do exact calculations and read web pages.
+      </p>
+      {viewer ? (
+        <Alert kind="info" className="mt-6 w-full max-w-lg" title="View-only access">
+          You&apos;re a viewer in this workspace. You can read conversations but not start new ones.
+        </Alert>
+      ) : (
+        <div className="mt-8 grid w-full gap-3 sm:grid-cols-2">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex.prompt}
+              type="button"
+              disabled={disabled}
+              onClick={() => onPick(ex.prompt)}
+              className="card group flex items-start gap-3 p-4 text-left transition-colors hover:border-accent hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-soft-fg">{ex.icon}</span>
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold">{ex.title}</span>
+                <span className="mt-0.5 block text-sm text-muted">{ex.prompt}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ThreadSkeleton() {
+  return (
+    <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-8" role="status" aria-label="Loading conversation">
+      <div className="flex justify-end">
+        <div className="skeleton h-10 w-2/5 rounded-2xl" />
+      </div>
+      <div className="flex gap-3">
+        <div className="skeleton h-7 w-7 rounded-lg" />
+        <div className="flex-1 space-y-2.5">
+          <div className="skeleton h-4 w-11/12" />
+          <div className="skeleton h-4 w-4/5" />
+          <div className="skeleton h-4 w-3/5" />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <div className="skeleton h-10 w-1/3 rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ view */
+
+export function ChatView({ conversationId }: { conversationId: string | null }) {
+  const app = useApp();
+  const router = useRouter();
+  const appRef = useRef(app);
+  appRef.current = app;
+
+  const [conv, setConv] = useState<ConversationDetail | null>(null);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error" | "notfound">(conversationId ? "loading" : "ready");
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [activeRun, setActiveRun] = useState<Run | null>(null);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+
+  const convIdRef = useRef<string | null>(conversationId);
+  const esRef = useRef<EventSource | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const finalizedRef = useRef<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+
+  /* ---------------------------------------------------------------- streaming */
+
+  const stopStreams = () => {
+    esRef.current?.close();
+    esRef.current = null;
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
+  };
+
+  const finalize = async (runId: string) => {
+    if (finalizedRef.current === runId) return;
+    finalizedRef.current = runId;
+    stopStreams();
+    const id = convIdRef.current;
+    if (!id) return;
+    try {
+      const fresh = await api<ConversationDetail>(`/conversations/${id}`);
+      if (convIdRef.current !== id) return;
+      setConv(fresh);
+      setDraft(null);
+      setActiveRun(null);
+      setStopping(false);
+      appRef.current.upsertConversation(summary(fresh));
+      const again = fresh.active_runs.find((r) => r.id !== runId);
+      if (again) attach(again);
+    } catch (e) {
+      if (convIdRef.current !== id) return;
+      setDraft(null);
+      setActiveRun(null);
+      setStopping(false);
+      setSendError(`The answer finished, but it couldn't be loaded: ${errorMessage(e)}`);
+    }
+  };
+
+  const startPolling = (runId: string, every = 2000, quiet = false) => {
+    if (pollRef.current) return;
+    if (!quiet) setDraft((d) => (d ? { ...d, polling: true, reconnecting: false } : d));
+    const tick = async () => {
+      try {
+        const r = await api<Run>(`/runs/${runId}`);
+        if (finalizedRef.current === runId) return;
+        setActiveRun(r);
+        if (!isActiveRun(r.status)) finalize(runId);
+      } catch {
+        /* transient: keep polling */
+      }
+    };
+    pollRef.current = setInterval(tick, every);
+    tick();
+  };
+
+  const attach = (run: Run) => {
+    stopStreams();
+    finalizedRef.current = null;
+    setActiveRun(run);
+    setDraft(emptyDraft());
+    setStopping(false);
+    if (typeof EventSource === "undefined") {
+      startPolling(run.id);
+      return;
+    }
+    let errors = 0;
+    let sawId = false;
+    let hadError = false;
+    const es = new EventSource(`/api/runs/${run.id}/events`);
+    esRef.current = es;
+    es.onopen = () => {
+      // A reconnect without a resume position replays from the start: drop what we showed.
+      if (hadError && !sawId) setDraft(emptyDraft());
+      hadError = false;
+      setDraft((d) => (d ? { ...d, reconnecting: false } : d));
+    };
+    es.onmessage = (e: MessageEvent<string>) => {
+      errors = 0;
+      if (e.lastEventId) sawId = true;
+      let ev: RunEvent;
+      try {
+        ev = JSON.parse(e.data) as RunEvent;
+      } catch {
+        return;
+      }
+      if (ev.type === "done") {
+        es.close();
+        finalize(run.id);
+        return;
+      }
+      setActiveRun((r) => (r && r.status === "queued" ? { ...r, status: "running" } : r));
+      setDraft((d) => applyEvent(d ?? emptyDraft(), ev));
+    };
+    es.onerror = () => {
+      hadError = true;
+      errors += 1;
+      if (es.readyState === EventSource.CLOSED || errors >= 5) {
+        es.close();
+        if (esRef.current === es) esRef.current = null;
+        startPolling(run.id);
+      } else {
+        setDraft((d) => (d ? { ...d, reconnecting: true } : d));
+      }
+    };
+  };
+
+  /* ---------------------------------------------------------------- load */
+
+  useEffect(() => {
+    convIdRef.current = conversationId;
+    stopStreams();
+    setDraft(null);
+    setActiveRun(null);
+    setSendError(null);
+    setStopping(false);
+    stickRef.current = true;
+    if (!conversationId) {
+      setConv(null);
+      setLoadState("ready");
+      return;
+    }
+    const seeded = seedCache.get(conversationId);
+    if (seeded) {
+      seedCache.delete(conversationId);
+      setConv(seeded);
+      setLoadState("ready");
+      if (seeded.active_runs[0]) {
+        setActiveRun(seeded.active_runs[0]);
+        setDraft(emptyDraft());
+      }
+    } else {
+      setConv(null);
+      setLoadState("loading");
+    }
+    let cancelled = false;
+    api<ConversationDetail>(`/conversations/${conversationId}`)
+      .then((c) => {
+        if (cancelled) return;
+        setConv(c);
+        setLoadState("ready");
+        const a = appRef.current;
+        if (c.workspace_id !== a.workspace?.id && a.workspaces.some((w) => w.id === c.workspace_id)) a.setWorkspaceId(c.workspace_id);
+        if (c.active_runs[0]) attach(c.active_runs[0]);
+        else {
+          setDraft(null);
+          setActiveRun(null);
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && (e.status === 404 || e.status === 422)) setLoadState("notfound");
+        else {
+          setLoadError(errorMessage(e));
+          setLoadState("error");
+        }
+      });
+    return () => {
+      cancelled = true;
+      stopStreams();
+    };
+  }, [conversationId, reloadKey]);
+
+  useEffect(() => {
+    const t = conv?.title;
+    document.title = conversationId && t ? `${t} · Virelo` : "Virelo";
+  }, [conv?.title, conversationId]);
+
+  /* ---------------------------------------------------------------- scrolling */
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    stickRef.current = near;
+    setAtBottom(near);
+  };
+
+  const scrollToBottom = (smooth = false) => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+
+  useLayoutEffect(() => {
+    if (stickRef.current) scrollToBottom();
+  }, [conv, draft]);
+
+  /* ---------------------------------------------------------------- actions */
+
+  const workspaceId = conv?.workspace_id ?? app.workspace?.id ?? null;
+  const role = app.workspaces.find((w) => w.id === workspaceId)?.role ?? null;
+  const writable = canWrite(role);
+  const running = activeRun !== null;
+
+  const send = async (text: string) => {
+    const content = text.trim();
+    if (!content || sending || running || !writable) return;
+    setSending(true);
+    setSendError(null);
+    stickRef.current = true;
+
+    if (!conversationId) {
+      const ws = app.workspace;
+      if (!ws) {
+        setSending(false);
+        return;
+      }
+      let created: Conversation | null = null;
+      try {
+        created = await api<Conversation>(`/workspaces/${ws.id}/conversations`, { body: {} });
+        const res = await api<{ message: Message; run: Run }>(`/conversations/${created.id}/messages`, { body: { content } });
+        seedCache.set(created.id, { ...created, messages: [res.message], active_runs: [res.run], failed_runs: [] });
+        app.upsertConversation(created);
+        setInput("");
+        router.push(`/c/${created.id}`);
+      } catch (e) {
+        if (created) api(`/conversations/${created.id}`, { method: "DELETE" }).catch(() => {});
+        setSendError(errorMessage(e));
+        setSending(false);
+      }
+      return;
+    }
+
+    const temp: Message = {
+      id: `pending-${Date.now()}`,
+      role: "user",
+      content,
+      parts: null,
+      run_id: null,
+      created_at: new Date().toISOString(),
+    };
+    setConv((c) => (c ? { ...c, messages: [...c.messages, temp] } : c));
+    setInput("");
+    try {
+      const res = await api<{ message: Message; run: Run }>(`/conversations/${conversationId}/messages`, { body: { content } });
+      setConv((c) => (c ? { ...c, messages: c.messages.map((m) => (m.id === temp.id ? res.message : m)) } : c));
+      attach(res.run);
+      if (conv) app.upsertConversation({ ...summary(conv), updated_at: new Date().toISOString() });
+    } catch (e) {
+      setConv((c) => (c ? { ...c, messages: c.messages.filter((m) => m.id !== temp.id) } : c));
+      setInput(content);
+      setSendError(errorMessage(e));
+      if (e instanceof ApiError && e.status === 409) setReloadKey((k) => k + 1);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const stop = async () => {
+    if (!activeRun || stopping) return;
+    setStopping(true);
+    try {
+      await api(`/runs/${activeRun.id}/cancel`, { method: "POST" });
+      // The stream will report the end; poll as well so the UI settles promptly.
+      startPolling(activeRun.id, 1500, true);
+    } catch (e) {
+      setStopping(false);
+      setSendError(errorMessage(e));
+    }
+  };
+
+  /* ---------------------------------------------------------------- render */
+
+  if (!app.workspace && !conversationId) {
+    return (
+      <>
+        <TopBar title="Virelo" border={false} />
+        <div className="flex flex-1 items-center justify-center">
+          <EmptyState icon={<IconChat size={22} />} title="No workspace yet">
+            Use the workspace menu in the sidebar to create one. Conversations and members live inside a workspace.
+          </EmptyState>
+        </div>
+      </>
+    );
+  }
+
+  if (loadState === "notfound") {
+    return (
+      <>
+        <TopBar title="Conversation not found" />
+        <div className="flex flex-1 items-center justify-center">
+          <EmptyState
+            icon={<IconChat size={22} />}
+            title="This conversation doesn't exist"
+            action={
+              <Link href="/" className="btn btn-primary">
+                Start a new chat
+              </Link>
+            }
+          >
+            It may have been deleted, or it belongs to a workspace you&apos;re not a member of.
+          </EmptyState>
+        </div>
+      </>
+    );
+  }
+
+  if (loadState === "error") {
+    return (
+      <>
+        <TopBar title="Conversation" />
+        <div className="flex flex-1 items-center justify-center">
+          <ErrorState title="Couldn't load this conversation" message={loadError} onRetry={() => setReloadKey((k) => k + 1)} />
+        </div>
+      </>
+    );
+  }
+
+  const messages = conv?.messages ?? [];
+  const showWelcome = loadState === "ready" && messages.length === 0 && !draft;
+
+  const unplaced = new Map((conv?.failed_runs ?? []).map((r) => [r.id, r]));
+  const items: ReactNode[] = messages.map((m, i) => {
+    const next = messages[i + 1];
+    const notice =
+      m.run_id && unplaced.has(m.run_id) && next?.run_id !== m.run_id && !(activeRun && activeRun.id === m.run_id)
+        ? unplaced.get(m.run_id)
+        : undefined;
+    if (notice) unplaced.delete(notice.id);
+    return (
+      <Fragment key={m.id}>
+        {m.role === "user" ? (
+          <UserMessage content={m.content} pending={m.id.startsWith("pending-")} />
+        ) : (
+          <AssistantMessage segments={segmentsFromMessage(m.parts, m.content)} />
+        )}
+        {notice ? <RunNotice run={notice} /> : null}
+      </Fragment>
+    );
+  });
+  for (const r of unplaced.values()) items.push(<RunNotice key={`run-${r.id}`} run={r} />);
+
+  let status: string | null = null;
+  if (draft) {
+    const last = draft.segments[draft.segments.length - 1];
+    if (stopping) status = "Stopping…";
+    else if (draft.polling) status = "Live updates unavailable. Checking progress…";
+    else if (draft.reconnecting) status = "Connection lost. Reconnecting…";
+    else if (draft.phase === "saving") status = "Finishing up…";
+    else if (activeRun?.status === "queued" && draft.phase === "waiting") status = "Waiting for a free worker…";
+    else if (last?.kind === "tool" && last.result === null) status = "Using a tool…";
+    else status = "Thinking…";
+  }
+
+  const disabledReason = !writable ? "You have view-only access to this workspace." : null;
+
+  return (
+    <>
+      <TopBar title={conversationId ? (conv?.title ?? "") : "New chat"} border={!showWelcome}>
+        {!writable ? (
+          <span className="badge">
+            <IconLock size={12} /> View only
+          </span>
+        ) : null}
+      </TopBar>
+
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={scrollRef} onScroll={onScroll} className="scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto" aria-live="polite" aria-busy={running}>
+          {loadState === "loading" ? (
+            <ThreadSkeleton />
+          ) : showWelcome ? (
+            <Welcome onPick={(p) => send(p)} disabled={sending || !writable} viewer={!writable} />
+          ) : (
+            <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-6 pt-6 sm:px-6">
+              {items}
+              {draft ? <AssistantMessage segments={draft.segments} streaming status={status} /> : null}
+            </div>
+          )}
+        </div>
+
+        {!atBottom && !showWelcome ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full"
+            onClick={() => {
+              stickRef.current = true;
+              scrollToBottom(true);
+            }}
+          >
+            <IconChevronDown size={14} /> Latest
+          </button>
+        ) : null}
+      </div>
+
+      <div className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-5">
+        <div className="mx-auto w-full max-w-3xl">
+          {sendError ? (
+            <Alert
+              kind="danger"
+              className="mb-2.5"
+              action={
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSendError(null)}>
+                  Dismiss
+                </button>
+              }
+            >
+              {sendError}
+            </Alert>
+          ) : null}
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSend={() => send(input)}
+            onStop={stop}
+            running={running}
+            sending={sending}
+            stopping={stopping}
+            disabledReason={disabledReason}
+            autoFocus={writable}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
