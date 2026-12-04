@@ -802,7 +802,8 @@ async def signature_state(s, pkg: Package, ex: Existing) -> dict[str, Any]:
     out["publisher_name"] = name
     prev = ex.installed
     changed = False
-    if prev is not None and prev.signer_fingerprint:
+    # An invalid signature is refused on its own; "signer changed" would only add noise there.
+    if prev is not None and prev.signer_fingerprint and check.status != "invalid":
         changed = prev.signer_fingerprint != (check.fingerprint if check.status == "valid" else "")
     out["signer_changed"] = changed
     out["previous_fingerprint"] = prev.signer_fingerprint if prev is not None else ""

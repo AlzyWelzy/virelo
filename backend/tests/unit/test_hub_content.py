@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from types import SimpleNamespace
@@ -215,6 +216,14 @@ async def test_signature_state_trust_and_signer_change():
     assert st["signer_changed"]
     st = await content.signature_state(FakeSession({}), unsigned, ex)  # signed before, unsigned now
     assert st["signer_changed"]
+    ex.installed = SimpleNamespace(signer_fingerprint=fp, items=[])
+    st = await content.signature_state(FakeSession({fp: trusted}), signed, ex)
+    assert not st["signer_changed"]
+    tampered = dataclasses.replace(
+        signed, manifest_bytes=signed.manifest_bytes.replace(b"Prompts", b"Promptz")
+    )
+    st = await content.signature_state(FakeSession({fp: trusted}), tampered, ex)
+    assert st["status"] == "invalid" and not st["signer_changed"] and not st["verified"]
 
 
 def _prompts() -> dict:
