@@ -16,9 +16,16 @@ async def get_client() -> Client:
     global _client
     async with _lock:
         if _client is None:
+            from virelo.ops.metrics import temporal_runtime
+            from virelo.ops.tracing import temporal_interceptors
+
             s = get_settings()
             _client = await Client.connect(
-                s.temporal_address, namespace=s.temporal_namespace, plugins=[PydanticAIPlugin()]
+                s.temporal_address,
+                namespace=s.temporal_namespace,
+                plugins=[PydanticAIPlugin()],
+                interceptors=temporal_interceptors(),  # tracing, when enabled
+                **({"runtime": rt} if (rt := temporal_runtime()) else {}),  # SDK metrics (worker only)
             )
     return _client
 

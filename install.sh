@@ -202,7 +202,7 @@ prepare_data_dirs() {
   chown "$USER_NAME":"$USER_NAME" "$VIRELO_DATA_DIR/backups" "$VIRELO_DATA_DIR/logs"
   # Service data directories, owned by the UID each upstream image runs as.
   local svc uid
-  for svc in prometheus:65534 loki:10001 grafana:472; do
+  for svc in prometheus:65534 loki:10001 grafana:472 tempo:10001; do
     uid=${svc#*:}; mkdir -p "$VIRELO_DATA_DIR/data/${svc%%:*}"; chown -R "$uid:$uid" "$VIRELO_DATA_DIR/data/${svc%%:*}"
   done
   touch "$VIRELO_ENV_FILE"; chown root:docker "$VIRELO_ENV_FILE"; chmod 640 "$VIRELO_ENV_FILE"  # docker group is root-equivalent anyway
@@ -227,6 +227,10 @@ prepare_data_dirs() {
   env_default SEAWEEDFS_ACCESS_KEY "virelo"
   env_default SEAWEEDFS_SECRET_KEY "$(random_secret)"
   env_default GRAFANA_ADMIN_PASSWORD "$(random_secret 18 24)"
+  # Shared secret between the worker and the recovery controller (docs/OPERATIONS_AUTOMATION.md).
+  env_default VIRELO_RECOVERY_TOKEN "$(random_secret 48 64)"
+  # Group of the Docker socket: the recovery controller's restart-only proxy runs as an unprivileged user in it.
+  if [[ -S /var/run/docker.sock ]]; then env_set VIRELO_DOCKER_GID "$(stat -c %g /var/run/docker.sock)"; fi
   env_default VIRELO_SIGNUP_MODE approval
   if (( CPU_ONLY )); then env_set VIRELO_PROFILES cpu; env_set VIRELO_GPU_COUNT 0
   else

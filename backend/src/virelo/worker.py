@@ -15,6 +15,9 @@ from virelo.config import get_settings
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 from virelo.jobs.base import QUEUES
 from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
+from virelo.ops import metrics as ops_metrics
+from virelo.ops.tracing import setup_tracing
+from virelo.ops.workflows import OPS_ACTIVITIES, OPS_WORKFLOWS, ensure_schedule
 from virelo.temporal_client import get_client
 from virelo.workflows.activities import ALL_ACTIVITIES
 from virelo.workflows.definitions import ALL_WORKFLOWS
@@ -32,13 +35,19 @@ async def _heartbeat(workers: list[Worker]) -> None:
 
 async def run() -> None:
     s = get_settings()
+    setup_tracing("virelo-worker")
+    ops_metrics.start_metrics_server()
     client = await get_client()
+    try:
+        await ensure_schedule(client)  # the every-minute ops monitor
+    except Exception:
+        log.exception("could not create or update the ops monitor schedule")
     workers = [
         Worker(
             client,
             task_queue=s.temporal_task_queue,
-            workflows=[*ALL_WORKFLOWS, JobWorkflow],
-            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES],
+            workflows=[*ALL_WORKFLOWS, JobWorkflow, *OPS_WORKFLOWS],
+            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES, *OPS_ACTIVITIES],
             max_concurrent_activities=64,
         )
     ]
