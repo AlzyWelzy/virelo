@@ -9,6 +9,7 @@ import { useApp } from "@/lib/app-context";
 import { canManage, canWrite, ROLE_LABELS, type Conversation, type Workspace } from "@/lib/types";
 import {
   IconBook,
+  IconCode,
   IconCheck,
   IconChevronDown,
   IconDots,
@@ -368,6 +369,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/workforce`, label: "Workforce", Icon: IconGauge },
     { href: `/w/${workspaceId}/automations`, label: "Automations", Icon: IconFlow },
     { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
+    { href: `/w/${workspaceId}/code`, label: "Code", Icon: IconCode },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">

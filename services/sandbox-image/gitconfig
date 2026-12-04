@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# System git configuration of the Virelo sandbox image.
+[safe]
+	directory = /workspace
+[init]
+	defaultBranch = main
+[advice]
+	detachedHead = false
+[credential]
+	helper =
+[transfer]
+	fsckObjects = true

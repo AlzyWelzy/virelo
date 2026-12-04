@@ -3,3 +3,5 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 npm-debug.log*
+# Copied from node_modules/monaco-editor by scripts/copy-monaco.mjs
+public/monaco/

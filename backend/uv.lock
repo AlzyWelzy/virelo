@@ -1885,6 +1885,7 @@ dependencies = [
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "webauthn" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -1936,6 +1937,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.29,<0.30" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.55,<0.56" },
     { name = "webauthn", specifier = "==3.0.1" },
+    { name = "websockets", specifier = "==17.4" },
 ]
 
 [package.metadata.requires-dev]

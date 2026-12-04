@@ -25,6 +25,10 @@ x-backend: &backend
     VIRELO_S3_ACCESS_KEY: ${SEAWEEDFS_ACCESS_KEY:-virelo}
     VIRELO_S3_SECRET_KEY: ${SEAWEEDFS_SECRET_KEY:-}
     VIRELO_SECRETS_DIR: /run/virelo-secrets
+    VIRELO_SANDBOXD_URL: http://sandboxd:8000
+    VIRELO_CODING_ALLOW_NETWORK: ${VIRELO_CODING_ALLOW_NETWORK:-false}
+    VIRELO_GITHUB_ENABLED: ${VIRELO_GITHUB_ENABLED:-false}
+    VIRELO_GITHUB_API_URL: ${VIRELO_GITHUB_API_URL:-https://api.github.com}
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
     # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
@@ -471,6 +475,77 @@ services:
     mem_limit: 2g
     pids_limit: 512
 
+  # ---------------------------------------------------------------- coding sandboxes (docs/CODING.md)
+  # The sandbox image is only built here; the container exits at once. sandboxd starts it per project
+  # under gVisor (runsc).
+  sandbox-image:
+    build: { context: ./services/sandbox-image }
+    image: virelo/sandbox-dev:local
+    restart: "no"
+    entrypoint: ["true"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    mem_limit: 32m
+
+  # A filtering Docker API proxy used by sandboxd alone: only container create/start/stop/remove/inspect and
+  # exec, only for containers named virelo-sbx-*, and only bind mounts from the projects directory.
+  sandbox-socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    restart: unless-stopped
+    user: "0:0"
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=sandboxd
+      - -loglevel=WARN
+      - -allowHEAD=^(/v1\.[0-9]+)?/_ping$$
+      - -allowGET=^(/v1\.[0-9]+)?/_ping$$|^/v1\.[0-9]+/(containers/json|containers/virelo-sbx-[a-z0-9-]+/json|exec/[a-f0-9]+/json)$$
+      - -allowPOST=^/v1\.[0-9]+/(containers/create|containers/virelo-sbx-[a-z0-9-]+/(start|stop|kill|exec)|exec/[a-f0-9]+/(start|resize))$$
+      - -allowDELETE=^/v1\.[0-9]+/containers/virelo-sbx-[a-z0-9-]+$$
+      - -allowbindmountfrom=${VIRELO_DATA_DIR:-/srv/virelo}/projects
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox-docker]
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
+
+  sandboxd:
+    build: { context: ./services/sandboxd }
+    image: virelo/sandboxd:local
+    restart: unless-stopped
+    depends_on:
+      sandbox-socket-proxy: { condition: service_started }
+      sandbox-image: { condition: service_completed_successfully }
+    environment:
+      SANDBOXD_TOKEN_FILE: /run/virelo-secrets/sandboxd.token
+      DOCKER_URL: http://sandbox-socket-proxy:2375
+      SANDBOX_IMAGES: '{"dev": "virelo/sandbox-dev:local"}'
+      SANDBOX_PROJECTS_HOST_DIR: ${VIRELO_DATA_DIR:-/srv/virelo}/projects
+      SANDBOX_EGRESS_NETWORK: virelo_egress
+      SANDBOX_CPUS: ${VIRELO_SANDBOX_CPUS:-2}
+      SANDBOX_MEMORY_MB: ${VIRELO_SANDBOX_MEMORY_MB:-2048}
+      SANDBOX_PIDS: ${VIRELO_SANDBOX_PIDS:-512}
+      SANDBOX_DISK_MB: ${VIRELO_SANDBOX_DISK_MB:-5120}
+      SANDBOX_MAX_RUNNING: ${VIRELO_SANDBOX_MAX_RUNNING:-8}
+      SANDBOX_IDLE_S: ${VIRELO_SANDBOX_IDLE_S:-1800}
+      SANDBOX_DNS: ${VIRELO_SANDBOX_DNS:-9.9.9.9,149.112.112.112}
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/projects:/projects
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets/sandboxd.token:/run/virelo-secrets/sandboxd.token:ro
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox, sandbox-docker]
+    logging: *logging
+    mem_limit: 256m
+    pids_limit: 256
+
   # ---------------------------------------------------------------- application
   migrate:
     <<: *backend
@@ -490,7 +565,7 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
-    networks: [backend, edge]
+    networks: [backend, edge, sandbox]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -528,7 +603,7 @@ services:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
-    networks: [backend, research, ops]
+    networks: [backend, research, ops, sandbox]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -703,7 +778,12 @@ networks:
   socket: { name: virelo_socket, internal: true }
   # worker <-> searxng/browser only; no internet, no other services
   research: { name: virelo_research, internal: true }
-  # internet access for the research services; containers on it cannot reach each other
+  # api/worker <-> sandboxd only
+  sandbox: { name: virelo_sandbox, internal: true }
+  # sandboxd <-> its filtering Docker API proxy only
+  sandbox-docker: { name: virelo_sandbox_docker, internal: true }
+  # internet access for the research services (and code sandboxes whose project allows it);
+  # containers on it cannot reach each other
   egress:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }

@@ -39,6 +39,7 @@ Python and npm libraries are listed in
 | dcgm-exporter (GPU profile) | `nvidia/dcgm-exporter` (`DCGM_EXPORTER_VERSION`, default `4.10.0`) | NVIDIA/dcgm-exporter, NVIDIA/DCGM | Apache-2.0 (see note on CUDA below) |
 | loki | `grafana/loki:3.7.9` | grafana/loki | **AGPL-3.0-only** (some subdirectories are Apache-2.0, per upstream `LICENSING.md`) |
 | alloy | `grafana/alloy:v1.22.0` | grafana/alloy | **Apache-2.0** |
+| sandbox-socket-proxy | `wollomatic/socket-proxy:1.14.0` (pinned by digest) | wollomatic/socket-proxy | MIT |
 | grafana | `grafana/grafana:13.0.14` | grafana/grafana | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
 | tempo | `grafana/tempo:3.1.1` | grafana/tempo | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
 | recovery-proxy | `haproxy:3.2.28-alpine` | haproxy/haproxy (Docker official image) | GPL-2.0-or-later (with exceptions for its headers); runs unmodified with a Virelo configuration file |
@@ -83,6 +84,15 @@ Notes:
 | `virelo/web:local` | `apps/web/Dockerfile` | `node:22-alpine` | Node.js: MIT. Alpine packages: various. Dockerfile sources (nodejs/docker-node): MIT |
 | `virelo/admin:local` | `apps/admin/Dockerfile` | `node:22-alpine` | as above |
 | `virelo/recovery:local` | `services/recovery/Dockerfile` | `python:3.12.16-slim-trixie` (Debian), standard library only | Python: PSF-2.0. Debian packages: various |
+| `virelo/sandboxd:local` | `services/sandboxd/Dockerfile` | `python:3.12.16-slim-trixie` (Debian) | Python: PSF-2.0. Debian packages: various |
+| `virelo/sandbox-dev:local` (code sandboxes) | `services/sandbox-image/Dockerfile` | `debian:trixie-20261123-slim` (pinned by digest) | Debian packages: various (see below) |
+
+The sandbox image installs Debian's `git`, `git-lfs`, `openssh-client`, `python3` (with `pip`, `venv`,
+`pytest`), `nodejs`, `npm`, `build-essential`, `ripgrep`, `fd-find`, `jq`, `tini`, `curl`, `wget`, editors and
+archive tools. They are separate programs used unmodified, under their own licences (GPL-2.0 for git, PSF-2.0
+for Python, MIT for Node.js and ripgrep, GPL-3.0 for GCC, and so on); run `syft virelo/sandbox-dev:local` for
+the full list. The project templates in `services/sandbox-image/templates/` are licensed 0BSD so that code
+people build from them carries no obligations from Virelo.
 
 The backend image also installs these Debian packages: `aria2` (GPL-2.0-or-later,
 used as a separate program for parallel model downloads), `ca-certificates`

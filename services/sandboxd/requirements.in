@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Direct dependencies of sandboxd. requirements.txt is generated from this file with hashes:
+#   uv pip compile --python-version 3.12 --generate-hashes requirements.in -o requirements.txt
+fastapi==0.165.1
+uvicorn==0.55.0
+websockets==17.4
+httpx==0.29.0
+pydantic==2.14.4
