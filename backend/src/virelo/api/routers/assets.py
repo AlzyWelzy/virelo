@@ -30,13 +30,14 @@ from virelo.services.assets import (
 )
 from virelo.services.audit import audit
 from virelo.services.files import content_disposition, kind_of, safe_name, serve_type, sniff
+from virelo.services.quotas import effective_quotas
 
 router = APIRouter(tags=["assets"])
 DIRECT_MAX = 64 * 1024**2  # larger files use chunked uploads
 
 
 async def _check_quota(s, p: Principal, adding: int) -> None:
-    limit_gb = float((p.user.quotas or {}).get("max_storage_gb", 50))
+    limit_gb = float((await effective_quotas(s, p.user)).get("max_storage_gb", 50))
     used = await storage_used_bytes(s, p.user.id)
     if used + adding > limit_gb * 1024**3:
         raise HTTPException(

@@ -36,6 +36,8 @@ dependencies = [
   "mcp==2.3.0",
   "webauthn==3.0.1",
   "pyjwt==2.15.1",
+  "jsonschema==4.26.0",
+  "regex==2026.12.2",
 ]
 
 [project.scripts]

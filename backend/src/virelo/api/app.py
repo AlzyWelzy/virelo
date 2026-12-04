@@ -15,6 +15,7 @@ from virelo.api.routers import (
     admin,
     admin_identity,
     admin_models,
+    admin_ops,
     agents,
     assets,
     auth,
@@ -22,6 +23,7 @@ from virelo.api.routers import (
     collab_comments,
     collab_data,
     collab_notifications,
+    evals,
     jobs,
     knowledge,
     media,
@@ -68,6 +70,8 @@ def create_app() -> FastAPI:
         collab_notifications.router,
         collab_data.router,
         collab_data.admin_router,
+        admin_ops.router,
+        evals.router,
     ):
         app.include_router(r, prefix="/api")
 

@@ -16,7 +16,8 @@ from virelo.db.models import Job, RunStatus
 from virelo.jobs.base import KINDS, kind_available
 
 ACTIVE = (RunStatus.queued, RunStatus.running)
-# Defaults an administrator can override per user (users.quotas).
+# Built-in defaults. An administrator can override them for the whole installation (admin console → Quotas,
+# stored in system_settings) and per user (users.quotas); see services/quotas.py.
 DEFAULT_QUOTAS: dict[str, float] = {
     "max_concurrent_jobs": 4,
     "images_per_day": 200,
@@ -46,8 +47,10 @@ def job_out(j: Job) -> dict[str, Any]:
 
 
 async def admit(s, user, kind_name: str, inp: Any) -> None:
+    from virelo.services.quotas import effective_quotas
+
     kind = KINDS[kind_name]
-    q = {**DEFAULT_QUOTAS, **{k: v for k, v in (user.quotas or {}).items() if v is not None}}
+    q = await effective_quotas(s, user)
     active = await s.scalar(
         select(func.count()).select_from(Job).where(Job.created_by == user.id, Job.status.in_(ACTIVE))
     )
@@ -114,8 +117,8 @@ async def create_job(
 
     async with db_session(user.id) as sess:
         job = await insert(sess)
-    client = await get_client()
     try:
+        client = await get_client()  # inside the try: an unreachable Temporal must not leave a queued orphan
         await client.start_workflow(
             JobWorkflow.run, str(job.id), id=job.workflow_id, task_queue=get_settings().temporal_task_queue
         )
