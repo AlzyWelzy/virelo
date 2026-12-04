@@ -183,6 +183,22 @@
     font-family: var(--font-mono);
   }
 
+  .skip-link {
+    position: absolute;
+    left: 0.75rem;
+    top: -4rem;
+    z-index: 100;
+    padding: 0.5rem 0.875rem;
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow: var(--shadow-md);
+  }
+
+  .skip-link:focus {
+    top: 0.75rem;
+  }
+
   .sr-only {
     position: absolute;
     width: 1px;

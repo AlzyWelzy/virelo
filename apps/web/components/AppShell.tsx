@@ -6,6 +6,8 @@ import { useEffect, type ReactNode } from "react";
 import { AppProvider, useApp } from "@/lib/app-context";
 import { NotificationBell } from "./collab/Notifications";
 import { IconMenu } from "./icons";
+import { CommandPalette } from "./search/CommandPalette";
+import { Shortcuts } from "./search/Shortcuts";
 import { Sidebar } from "./Sidebar";
 import { ErrorState, LogoMark } from "./ui";
 
@@ -31,6 +33,9 @@ function Frame({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-dvh overflow-hidden">
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
       <aside className="hidden w-[17.5rem] shrink-0 border-r border-border bg-surface-2 md:block" aria-label="Sidebar">
         <Sidebar />
       </aside>
@@ -42,7 +47,11 @@ function Frame({ children }: { children: ReactNode }) {
           </aside>
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      <main id="main" className="flex min-w-0 flex-1 flex-col">
+        {children}
+      </main>
+      <CommandPalette />
+      <Shortcuts />
     </div>
   );
 }

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 "use client";
 
-import { memo } from "react";
-import type { MessagePart, Run } from "@/lib/types";
-import { IconAlert, IconBrain, IconCheck, IconChevronRight, IconInfo, IconTool } from "../icons";
+import { memo, type ReactNode } from "react";
+import type { AttachmentPart, MessagePart, Run } from "@/lib/types";
+import { collectSources, sourcesOfTool, TOOL_LABELS, toolSummary } from "@/lib/workspaceui";
+import { IconAlert, IconBook, IconBrain, IconCheck, IconChevronRight, IconFile, IconGlobe, IconInfo, IconSearch, IconTool, IconUsers } from "../icons";
 import { Markdown } from "../Markdown";
 import { CopyButton, LogoMark } from "../ui";
+import { AttachmentChips, SourceChip, Sources } from "./Sources";
 
 /* ------------------------------------------------------------------ segments */
 
@@ -37,17 +39,22 @@ export function segmentsFromMessage(parts: MessagePart[] | null, content: string
 
 /* ------------------------------------------------------------------ tool card */
 
-const TOOL_LABELS: Record<string, string> = {
-  current_datetime: "Date & time",
-  calculate: "Calculator",
-  fetch_url: "Read web page",
-};
-
 function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
 
-function argsSummary(args: unknown): string {
+function ToolIcon({ name }: { name: string }) {
+  if (name === "web_search") return <IconSearch size={13} />;
+  if (name === "browse" || name === "fetch_url" || name === "http_request") return <IconGlobe size={13} />;
+  if (name === "search_knowledge") return <IconBook size={13} />;
+  if (name === "read_attachment") return <IconFile size={13} />;
+  if (name === "delegate" || name === "assign") return <IconUsers size={13} />;
+  return <IconTool size={13} />;
+}
+
+function argsSummary(name: string, args: unknown): string {
+  const known = toolSummary(name, args);
+  if (known) return known;
   if (args === null || args === undefined) return "";
   if (typeof args !== "object") return String(args);
   const vals = Object.values(args as Record<string, unknown>)
@@ -72,17 +79,22 @@ function pretty(v: unknown): string {
   }
 }
 
-function ToolCard({ seg, running }: { seg: Extract<Segment, { kind: "tool" }>; running: boolean }) {
-  const summary = argsSummary(seg.args);
+function ToolCard({ seg, running, workspaceId }: { seg: Extract<Segment, { kind: "tool" }>; running: boolean; workspaceId: string | null }) {
+  const summary = argsSummary(seg.name, seg.args);
   const pending = seg.result === null;
+  const sources = pending ? [] : sourcesOfTool(seg.name, seg.args, seg.result);
+  const task =
+    (seg.name === "delegate" || seg.name === "assign") && seg.args && typeof seg.args === "object"
+      ? String((seg.args as Record<string, unknown>).task ?? "")
+      : "";
   return (
     <details className="group/tool my-2 overflow-hidden rounded-xl border border-border bg-surface">
       <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 text-sm hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
         <IconChevronRight size={14} className="shrink-0 text-muted transition-transform group-open/tool:rotate-90" />
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-teal-soft text-teal-soft-fg">
-          <IconTool size={13} />
+          <ToolIcon name={seg.name} />
         </span>
-        <span className="font-semibold">{toolLabel(seg.name)}</span>
+        <span className="shrink-0 font-semibold">{toolLabel(seg.name)}</span>
         {summary ? <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted">{summary}</span> : <span className="flex-1" />}
         {pending ? (
           running ? (
@@ -99,6 +111,24 @@ function ToolCard({ seg, running }: { seg: Extract<Segment, { kind: "tool" }>; r
         )}
       </summary>
       <div className="space-y-3 border-t border-border bg-surface-2 px-3 py-3">
+        {task ? (
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-subtle">Task</div>
+            <p className="text-sm whitespace-pre-wrap break-words">{task}</p>
+          </div>
+        ) : null}
+        {sources.length ? (
+          <div>
+            <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-subtle">{seg.name === "web_search" ? "Results" : "Sources"}</div>
+            <ul className="flex flex-wrap gap-1.5">
+              {sources.map((src, i) => (
+                <li key={i} className="max-w-full sm:max-w-[20rem]">
+                  <SourceChip source={src} workspaceId={workspaceId} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div>
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-subtle">Tool</div>
           <code className="font-mono text-xs">{seg.name}</code>
@@ -144,17 +174,31 @@ function Reasoning({ text, live }: { text: string; live: boolean }) {
 
 /* ------------------------------------------------------------------ messages */
 
-export const UserMessage = memo(function UserMessage({ content, pending }: { content: string; pending?: boolean }) {
+export const UserMessage = memo(function UserMessage({ content, pending, attachments, workspaceId, actions }: {
+  content: string;
+  pending?: boolean;
+  attachments?: AttachmentPart[];
+  workspaceId?: string | null;
+  actions?: ReactNode;
+}) {
   return (
-    <div className="flex justify-end">
+    <div className="flex flex-col items-end gap-2">
+      <span className="sr-only">You said:</span>
+      {attachments?.length ? <AttachmentChips files={attachments} workspaceId={workspaceId ?? null} /> : null}
       <div
         className={`max-w-[85%] rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-[0.9375rem] leading-relaxed whitespace-pre-wrap break-words text-fg sm:max-w-[75%] ${pending ? "opacity-70" : ""}`}
       >
         {content}
       </div>
+      {actions ? <div className="-mt-1 flex items-center gap-1">{actions}</div> : null}
     </div>
   );
 });
+
+/** Attachment parts of a saved user message. */
+export function attachmentsOf(parts: MessagePart[] | null): AttachmentPart[] {
+  return (parts ?? []).filter((p): p is AttachmentPart => p.type === "attachment");
+}
 
 export function AssistantAvatar() {
   return (
@@ -164,13 +208,18 @@ export function AssistantAvatar() {
   );
 }
 
-export const AssistantMessage = memo(function AssistantMessage({ segments, streaming = false, status }: {
+export const AssistantMessage = memo(function AssistantMessage({ segments, streaming = false, status, workspaceId = null, actions }: {
   segments: Segment[];
   streaming?: boolean;
   status?: string | null;
+  workspaceId?: string | null;
+  actions?: ReactNode;
 }) {
   const finalText = segments.filter((s): s is Extract<Segment, { kind: "text" }> => s.kind === "text").map((s) => s.text).join("\n\n");
   const last = segments[segments.length - 1];
+  const sources = streaming
+    ? []
+    : collectSources(segments.filter((s): s is Extract<Segment, { kind: "tool" }> => s.kind === "tool").map((t) => ({ name: t.name, args: t.args, result: t.result })));
   return (
     <div className="flex gap-3">
       <AssistantAvatar />
@@ -179,7 +228,7 @@ export const AssistantMessage = memo(function AssistantMessage({ segments, strea
         {segments.map((s, i) => {
           const isLast = i === segments.length - 1;
           if (s.kind === "thinking") return <Reasoning key={i} text={s.text} live={streaming && isLast} />;
-          if (s.kind === "tool") return <ToolCard key={`${s.id}-${i}`} seg={s} running={streaming} />;
+          if (s.kind === "tool") return <ToolCard key={`${s.id}-${i}`} seg={s} running={streaming} workspaceId={workspaceId} />;
           if (s.kind === "notice")
             return (
               <p key={i} className="my-2 flex items-center gap-1.5 text-xs text-muted">
@@ -198,9 +247,11 @@ export const AssistantMessage = memo(function AssistantMessage({ segments, strea
             {status ?? "Working…"}
           </div>
         ) : null}
-        {!streaming && finalText ? (
-          <div className="mt-1.5 flex items-center gap-1 text-muted">
-            <CopyButton text={finalText} label="Copy" className="btn btn-ghost btn-sm" />
+        {!streaming ? <Sources sources={sources} workspaceId={workspaceId} /> : null}
+        {!streaming && (finalText || actions) ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1 text-muted">
+            {finalText ? <CopyButton text={finalText} label="Copy" className="btn btn-ghost btn-sm" /> : null}
+            {actions}
           </div>
         ) : null}
       </div>

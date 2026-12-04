@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { isAbort, uploadFile } from "@/lib/uploads";
+import { isTyping } from "@/lib/workspaceui";
 import { useApp } from "@/lib/app-context";
 import type { CommentCounts } from "@/lib/collab";
 import {
@@ -22,13 +24,13 @@ import { CommentsPanel } from "../collab/Comments";
 import { CommentsDrawer } from "../collab/CommentsDrawer";
 import { IconComment } from "../collab/icons";
 import { ProjectAttach } from "../code/ProjectAttach";
-import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
+import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconPencil, IconRefresh, IconSparkle } from "../icons";
 import { AgentAvatar } from "../agents/shared";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
 import { AgentPicker } from "./AgentPicker";
 import { RunApprovals } from "./Approvals";
-import { Composer } from "./Composer";
-import { AssistantMessage, RunNotice, segmentsFromMessage, UserMessage, type Segment } from "./Messages";
+import { Composer, type ComposerHandle, type PendingAttachment } from "./Composer";
+import { AssistantMessage, attachmentsOf, RunNotice, segmentsFromMessage, UserMessage, type Segment } from "./Messages";
 
 /* ------------------------------------------------------------------ state */
 
@@ -187,6 +189,11 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const [commentsOn, setCommentsOn] = useState<string | null>(null);
   const [highlightComment, setHighlightComment] = useState<string | null>(null);
   const [counts, setCounts] = useState<CommentCounts | null>(null);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  // Editing the last user message: its id while the composer holds its text.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const uploadAborts = useRef(new Map<string, AbortController>());
+  const composerRef = useRef<ComposerHandle>(null);
 
   const convIdRef = useRef<string | null>(conversationId);
   const esRef = useRef<EventSource | null>(null);
@@ -312,6 +319,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     setStopping(false);
     stickRef.current = true;
     setAgent(null);
+    setEditingId(null);
     if (!conversationId) {
       setConv(null);
       setLoadState("ready");
@@ -432,9 +440,21 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const writable = canWrite(role);
   const running = activeRun !== null;
 
+  const readyAttachments = () => attachments.filter((a) => a.assetId).map((a) => a.assetId as string);
+  const attachmentParts = (): Message["parts"] =>
+    attachments
+      .filter((a) => a.assetId)
+      .map((a) => ({ type: "attachment" as const, id: a.assetId as string, name: a.name, mime: a.mime, kind: a.kind as "file", size_bytes: a.size }));
+
   const send = async (text: string) => {
     const content = text.trim();
     if (!content || sending || running || !writable) return;
+    if (attachments.some((a) => !a.assetId)) return;
+    if (editingId) {
+      await resend(content);
+      return;
+    }
+    const files = readyAttachments();
     setSending(true);
     setSendError(null);
     stickRef.current = true;
@@ -449,10 +469,11 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       try {
         created = await api<Conversation>(`/workspaces/${ws.id}/conversations`, { body: {} });
         if (agent && agent.workspace_id === ws.id) await api(`/conversations/${created.id}/agent`, { method: "PUT", body: { agent_id: agent.id } });
-        const res = await api<{ message: Message; run: Run }>(`/conversations/${created.id}/messages`, { body: { content } });
+        const res = await api<{ message: Message; run: Run }>(`/conversations/${created.id}/messages`, { body: { content, attachments: files } });
         seedCache.set(created.id, { ...created, messages: [res.message], active_runs: [res.run], failed_runs: [] });
         app.upsertConversation(created);
         setInput("");
+        setAttachments([]);
         router.push(`/c/${created.id}`);
       } catch (e) {
         if (created) api(`/conversations/${created.id}`, { method: "DELETE" }).catch(() => {});
@@ -466,26 +487,151 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       id: `pending-${Date.now()}`,
       role: "user",
       content,
-      parts: null,
+      parts: attachmentParts(),
       run_id: null,
       created_at: new Date().toISOString(),
     };
+    const keptAttachments = attachments;
     setConv((c) => (c ? { ...c, messages: [...c.messages, temp] } : c));
     setInput("");
+    setAttachments([]);
     try {
-      const res = await api<{ message: Message; run: Run }>(`/conversations/${conversationId}/messages`, { body: { content } });
+      const res = await api<{ message: Message; run: Run }>(`/conversations/${conversationId}/messages`, { body: { content, attachments: files } });
       setConv((c) => (c ? { ...c, messages: c.messages.map((m) => (m.id === temp.id ? res.message : m)) } : c));
       attach(res.run);
       if (conv) app.upsertConversation({ ...summary(conv), updated_at: new Date().toISOString() });
     } catch (e) {
       setConv((c) => (c ? { ...c, messages: c.messages.filter((m) => m.id !== temp.id) } : c));
       setInput(content);
+      setAttachments(keptAttachments);
       setSendError(errorMessage(e));
       if (e instanceof ApiError && e.status === 409) setReloadKey((k) => k + 1);
     } finally {
       setSending(false);
     }
   };
+
+  /** Answer the last message again; with `content`, replace its text (and attachments) first. */
+  const retry = async (content?: string) => {
+    if (!conversationId || !conv || sending || running || !writable) return;
+    setSending(true);
+    setSendError(null);
+    stickRef.current = true;
+    try {
+      const body: { content?: string; attachments?: string[] } = {};
+      if (content !== undefined) {
+        body.content = content;
+        body.attachments = readyAttachments();
+      }
+      const res = await api<{ message: Message; run: Run }>(`/conversations/${conversationId}/retry`, { body });
+      setConv((c) => {
+        if (!c) return c;
+        const i = c.messages.findIndex((m) => m.id === res.message.id);
+        const kept = i >= 0 ? c.messages.slice(0, i) : c.messages;
+        return { ...c, messages: [...kept, res.message], failed_runs: c.failed_runs.filter((r) => r.id !== c.messages[i]?.run_id) };
+      });
+      if (content !== undefined) {
+        setInput("");
+        setAttachments([]);
+        setEditingId(null);
+      }
+      attach(res.run);
+      app.upsertConversation({ ...summary(conv), updated_at: new Date().toISOString() });
+    } catch (e) {
+      setSendError(errorMessage(e));
+      if (e instanceof ApiError && e.status === 409) setReloadKey((k) => k + 1);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const resend = (content: string) => retry(content);
+
+  const lastUser = [...(conv?.messages ?? [])].reverse().find((m) => m.role === "user" && !m.id.startsWith("pending-")) ?? null;
+  const canEditLast = Boolean(lastUser && writable && !running && !sending && (!lastUser.created_by || lastUser.created_by === app.me.user.id));
+
+  const startEdit = () => {
+    if (!lastUser || !canEditLast) return;
+    for (const c of uploadAborts.current.values()) c.abort();
+    uploadAborts.current.clear();
+    setEditingId(lastUser.id);
+    setInput(lastUser.content);
+    setAttachments(
+      attachmentsOf(lastUser.parts).map((a) => ({
+        key: a.id,
+        name: a.name,
+        size: a.size_bytes,
+        progress: 1,
+        assetId: a.id,
+        mime: a.mime,
+        kind: a.kind,
+        error: null,
+      })),
+    );
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setInput("");
+    setAttachments([]);
+  };
+
+  const addAttachments = (files: File[]) => {
+    const ws = workspaceId;
+    if (!ws) return;
+    for (const file of files) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const ctl = new AbortController();
+      uploadAborts.current.set(key, ctl);
+      setAttachments((list) => [
+        ...list,
+        { key, name: file.name, size: file.size, progress: 0, assetId: null, mime: file.type || "application/octet-stream", kind: "file", error: null },
+      ]);
+      uploadFile(ws, file, {
+        signal: ctl.signal,
+        onProgress: (loaded) =>
+          setAttachments((list) => list.map((a) => (a.key === key ? { ...a, progress: file.size ? loaded / file.size : 1 } : a))),
+      })
+        .then((asset) =>
+          setAttachments((list) =>
+            list.map((a) => (a.key === key ? { ...a, progress: 1, assetId: asset.id, mime: asset.mime, kind: asset.kind, size: asset.size_bytes } : a)),
+          ),
+        )
+        .catch((e) => {
+          if (isAbort(e)) return;
+          setAttachments((list) => list.map((a) => (a.key === key ? { ...a, error: errorMessage(e) } : a)));
+        })
+        .finally(() => uploadAborts.current.delete(key));
+    }
+  };
+
+  const removeAttachment = (key: string) => {
+    uploadAborts.current.get(key)?.abort();
+    uploadAborts.current.delete(key);
+    setAttachments((list) => list.filter((a) => a.key !== key));
+  };
+
+  // Uploads in flight are cancelled when the view goes away (the asset may still be created; it stays in Files).
+  useEffect(() => {
+    const aborts = uploadAborts.current;
+    return () => {
+      for (const c of aborts.values()) c.abort();
+      aborts.clear();
+    };
+  }, []);
+
+  // "/" focuses the message box from anywhere on the page (not while typing elsewhere).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target) && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        composerRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   const stop = async () => {
     if (!activeRun || stopping) return;
@@ -582,12 +728,36 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     if (notice) unplaced.delete(notice.id);
     const pending = m.id.startsWith("pending-");
     const n = counts?.messages[m.id] ?? 0;
+    const isLast = i === messages.length - 1;
+    const editable = m.id === lastUser?.id && canEditLast && editingId === null;
     return (
       <div key={m.id} id={`msg-${m.id}`} className="group/msg space-y-6 scroll-mt-4">
         {m.role === "user" ? (
-          <UserMessage content={m.content} pending={pending} />
+          <UserMessage
+            content={m.content}
+            pending={pending}
+            attachments={attachmentsOf(m.parts)}
+            workspaceId={workspaceId}
+            actions={
+              editable ? (
+                <button type="button" className="btn btn-ghost btn-sm h-7 px-2 text-xs text-muted" onClick={startEdit} title="Edit and resend (↑ in an empty message box)">
+                  <IconPencil size={13} /> Edit
+                </button>
+              ) : null
+            }
+          />
         ) : (
-          <AssistantMessage segments={segmentsFromMessage(m.parts, m.content)} />
+          <AssistantMessage
+            segments={segmentsFromMessage(m.parts, m.content)}
+            workspaceId={workspaceId}
+            actions={
+              isLast && writable && !running && !sending && editingId === null ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => retry()} title="Answer the last message again">
+                  <IconRefresh size={14} /> Regenerate
+                </button>
+              ) : null
+            }
+          />
         )}
         {!pending && conversationId ? (
           <div className={`-mt-5 flex ${m.role === "user" ? "justify-end" : "pl-10"}`}>
@@ -602,6 +772,13 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
           </div>
         ) : null}
         {notice ? <RunNotice run={notice} /> : null}
+        {notice && isLast && m.role === "user" && writable && !running && !sending && editingId === null ? (
+          <div className="-mt-3 flex pl-10">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => retry()}>
+              <IconRefresh size={14} /> Try again
+            </button>
+          </div>
+        ) : null}
       </div>
     );
   });
@@ -684,7 +861,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-6 pt-6 sm:px-6">
               {items}
-              {draft ? <AssistantMessage segments={draft.segments} streaming status={status} /> : null}
+              {draft ? <AssistantMessage segments={draft.segments} streaming status={status} workspaceId={workspaceId} /> : null}
               {activeRun ? <RunApprovals key={activeRun.id} runId={activeRun.id} nudge={approvalNudge} onPendingChange={setPendingApprovals} /> : null}
             </div>
           )}
@@ -720,6 +897,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
             </Alert>
           ) : null}
           <Composer
+            ref={composerRef}
             value={input}
             onChange={setInput}
             onSend={() => send(input)}
@@ -729,6 +907,12 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
             stopping={stopping}
             disabledReason={disabledReason}
             autoFocus={writable}
+            attachments={attachments}
+            onAttach={workspaceId ? addAttachments : undefined}
+            onRemoveAttachment={removeAttachment}
+            editing={editingId !== null}
+            onCancelEdit={cancelEdit}
+            onEditLast={canEditLast ? startEdit : undefined}
           />
         </div>
       </div>

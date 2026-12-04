@@ -50,7 +50,9 @@ export type Conversation = {
 export type ToolCallPart = { type: "tool_call"; id: string; name: string; args: unknown };
 export type ToolResultPart = { type: "tool_result"; id: string; name: string; content: string };
 export type ThinkingPart = { type: "thinking"; content: string };
-export type MessagePart = ToolCallPart | ToolResultPart | ThinkingPart;
+/** A file attached to a user message (an asset in the same workspace; the agent reads it with read_attachment). */
+export type AttachmentPart = { type: "attachment"; id: string; name: string; mime: string; kind: AssetKind; size_bytes: number };
+export type MessagePart = ToolCallPart | ToolResultPart | ThinkingPart | AttachmentPart;
 
 export type Message = {
   id: string;
@@ -58,6 +60,8 @@ export type Message = {
   content: string;
   parts: MessagePart[] | null;
   run_id: string | null;
+  /** The author of a user message (null for assistant messages). */
+  created_by?: string | null;
   created_at: string;
 };
 

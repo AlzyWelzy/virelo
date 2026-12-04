@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
 import { canManage, canWrite, ROLE_LABELS, type Conversation, type Workspace } from "@/lib/types";
+import { OPEN_SEARCH_EVENT, OPEN_SHORTCUTS_EVENT, useModKey } from "@/lib/workspaceui";
 import {
   IconBook,
   IconCode,
@@ -20,6 +21,7 @@ import {
   IconLogout,
   IconPencil,
   IconPlus,
+  IconSearch,
   IconSettings,
   IconShield,
   IconSparkle,
@@ -28,6 +30,7 @@ import {
   IconX,
 } from "./icons";
 import { IconFlow } from "./automation/icons";
+import { IconHome, IconKeyboard } from "./search/icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, DropdownMenu, Field, Logo, SubmitButton } from "./ui";
 
 /* ------------------------------------------------------------------ grouping */
@@ -342,6 +345,17 @@ function UserMenu() {
           <Link role="menuitem" className="menu-item" href="/settings" onClick={close}>
             <IconSettings size={16} /> Settings
           </Link>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              close();
+              window.dispatchEvent(new Event(OPEN_SHORTCUTS_EVENT));
+            }}
+          >
+            <IconKeyboard size={16} /> Keyboard shortcuts
+          </button>
           {me.user.is_superadmin ? (
             <a role="menuitem" className="menu-item" href="/admin">
               <IconShield size={16} /> Admin console
@@ -361,6 +375,7 @@ function UserMenu() {
 
 function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: string; pathname: string; onNavigate: () => void }) {
   const links = [
+    { href: `/w/${workspaceId}`, label: "Home", Icon: IconHome, exact: true },
     { href: `/w/${workspaceId}/studio`, label: "Studio", Icon: IconImage },
     { href: `/w/${workspaceId}/files`, label: "Files", Icon: IconFolder },
     { href: `/w/${workspaceId}/knowledge`, label: "Knowledge", Icon: IconBook },
@@ -374,8 +389,8 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
   return (
     <nav className="mt-3" aria-label="Workspace">
       <ul className="space-y-0.5">
-        {links.map(({ href, label, Icon }) => {
-          const active = pathname === href || pathname.startsWith(`${href}/`);
+        {links.map(({ href, label, Icon, exact }) => {
+          const active = pathname === href || (!exact && pathname.startsWith(`${href}/`));
           return (
             <li key={href}>
               <Link
@@ -406,7 +421,13 @@ export function Sidebar() {
   const [deleting, setDeleting] = useState<Conversation | null>(null);
   const activeId = pathname.startsWith("/c/") ? pathname.slice(3).split("/")[0] : null;
   const writable = canWrite(workspace?.role);
-  const groups = useMemo(() => groupConversations(conversations), [conversations]);
+  const [filter, setFilter] = useState("");
+  const mod = useModKey();
+  const shown = useMemo(() => {
+    const f = filter.trim().toLowerCase();
+    return f ? conversations.filter((c) => (c.title || "New conversation").toLowerCase().includes(f)) : conversations;
+  }, [conversations, filter]);
+  const groups = useMemo(() => groupConversations(shown), [shown]);
 
   return (
     <div className="flex h-full flex-col">
@@ -421,19 +442,57 @@ export function Sidebar() {
 
       <div className="px-3">
         <WorkspaceSwitcher />
-        <Link
-          href="/"
-          onClick={() => setSidebarOpen(false)}
-          className={`btn btn-primary btn-block mt-3 ${writable ? "" : "pointer-events-none opacity-55"}`}
-          aria-disabled={!writable}
-          tabIndex={writable ? undefined : -1}
-          title={writable ? undefined : "Viewers can't start conversations"}
-        >
-          <IconPlus size={16} /> New chat
-        </Link>
+        <div className="mt-3 flex gap-2">
+          <Link
+            href="/"
+            onClick={() => setSidebarOpen(false)}
+            className={`btn btn-primary min-w-0 flex-1 ${writable ? "" : "pointer-events-none opacity-55"}`}
+            aria-disabled={!writable}
+            tabIndex={writable ? undefined : -1}
+            title={writable ? `New chat (${mod}+Shift+O)` : "Viewers can't start conversations"}
+          >
+            <IconPlus size={16} /> New chat
+          </Link>
+          <button
+            type="button"
+            className="btn btn-secondary shrink-0 px-3"
+            onClick={() => {
+              setSidebarOpen(false);
+              window.dispatchEvent(new Event(OPEN_SEARCH_EVENT));
+            }}
+            aria-label={`Search (${mod}+K)`}
+            title={`Search (${mod}+K)`}
+            aria-keyshortcuts={mod === "⌘" ? "Meta+K" : "Control+K"}
+          >
+            <IconSearch size={16} />
+            <span className="kbd hidden text-[0.7rem] lg:inline">{mod}K</span>
+          </button>
+        </div>
         {workspace ? <WorkspaceNav workspaceId={workspace.id} pathname={pathname} onNavigate={() => setSidebarOpen(false)} /> : null}
       </div>
 
+      {workspace && conversations.length > 8 ? (
+        <div className="mt-4 px-3">
+          <label htmlFor="conv-filter" className="sr-only">
+            Filter conversations by title
+          </label>
+          <div className="relative">
+            <IconSearch size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle" />
+            <input
+              id="conv-filter"
+              type="search"
+              className="input min-h-8 py-1 pl-8 text-sm"
+              placeholder="Filter conversations"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setFilter("");
+              }}
+              autoComplete="off"
+            />
+          </div>
+        </div>
+      ) : null}
       <nav className="scroll-thin mt-4 min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Conversations">
         {conversationsLoading && conversations.length === 0 ? (
           <div className="space-y-2 px-2 pt-1" role="status" aria-label="Loading conversations">
@@ -449,6 +508,17 @@ export function Sidebar() {
           </div>
         ) : !workspace ? (
           <p className="px-3 py-6 text-center text-sm text-muted">Create a workspace to start chatting.</p>
+        ) : groups.length === 0 && filter.trim() ? (
+          <div className="px-3 py-6 text-center">
+            <p className="text-sm font-medium">No titles match “{filter.trim()}”</p>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm mt-2"
+              onClick={() => window.dispatchEvent(new Event(OPEN_SEARCH_EVENT))}
+            >
+              Search messages too ({mod}+K)
+            </button>
+          </div>
         ) : groups.length === 0 ? (
           <div className="px-3 py-8 text-center">
             <p className="text-sm font-medium">No conversations yet</p>
