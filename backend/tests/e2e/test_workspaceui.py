@@ -61,7 +61,7 @@ def signup_with_email(db, admin, email: str):
     return c
 
 
-def test_workspace_experience(owner_db):
+def test_workspace_experience(owner_db):  # noqa: F811  (pytest fixture)
     admin = admin_client(owner_db)
     _, alice = signup_and_activate(owner_db, admin, "alice")
     bob_email, bob = signup_and_activate(owner_db, admin, "bob")

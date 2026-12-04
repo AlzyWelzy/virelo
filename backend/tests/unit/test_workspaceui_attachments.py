@@ -55,7 +55,7 @@ def store(monkeypatch):
     async def get_bytes(key, max_bytes=None):
         return blobs[key][:max_bytes] if max_bytes else blobs[key]
 
-    import virelo.services.storage as storage
+    from virelo.services import storage
 
     monkeypatch.setattr(storage, "get_bytes", get_bytes)
     return blobs
