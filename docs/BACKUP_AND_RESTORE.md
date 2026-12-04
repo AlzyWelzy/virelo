@@ -3,8 +3,10 @@
 Virelo backs up to an encrypted, deduplicated [restic](https://restic.net/)
 repository **on the same machine**. That protects you against mistakes and
 bad updates. It does **not** protect you against losing the disk or the
-server: for that you must copy the repository and its password somewhere
-else yourself. Off-site backups are not built into Virelo.
+server. For that, set up an [off-site copy](#off-site-copies): every backup
+run then also copies its snapshots to a second restic repository somewhere
+else (SFTP, S3-compatible storage, Backblaze B2, a restic REST server, or
+anything rclone reaches). It is off until you configure it.
 
 Losing the whole server is covered in
 [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md). The short version of the
@@ -18,11 +20,17 @@ sudo ./backup.sh --list           # list snapshots
 sudo ./backup.sh --verify         # restore the latest snapshot's databases into a throwaway Postgres and compare
 sudo ./backup.sh --install-timer  # daily backup at about 03:30 (systemd timer virelo-backup.timer)
 sudo ./backup.sh --remove-timer   # stop the daily backup
+sudo ./backup.sh --offsite-setup <repo>  # copy every snapshot to an off-site restic repository from now on
+sudo ./backup.sh --offsite-list   # list the off-site snapshots
+sudo ./backup.sh --verify --offsite      # like --verify, from the latest OFF-SITE snapshot
+sudo ./backup.sh --offsite-remove # stop copying off-site (the remote repository is left alone)
 
 sudo ./restore.sh --list          # list snapshots
 sudo ./restore.sh latest          # restore the newest snapshot (asks you to type RESTORE)
 sudo ./restore.sh 1a2b3c4d        # restore a specific snapshot
 sudo ./restore.sh --yes 1a2b3c4d  # ... without asking (--yes / -y may come before or after the snapshot)
+sudo ./restore.sh --offsite --list   # list the off-site snapshots
+sudo ./restore.sh --offsite latest   # restore from the off-site copy
 ```
 
 `backup.sh` takes one option at a time. All of these need root.
@@ -89,35 +97,76 @@ Each run:
 3. applies the retention policy: **7 daily, 4 weekly and 6 monthly**
    snapshots, and prunes the rest;
 4. runs `restic check`, and warns if it reports problems;
-5. on success, touches `/srv/virelo/backups/last-success`.
+5. on success, touches `/srv/virelo/backups/last-success`;
+6. with an off-site repository configured, copies the snapshots there (see
+   below). If that fails, the run exits with status 3, so the timer unit
+   shows as failed, and the copy is retried on the next run.
 
 `doctor.sh` warns when the last successful backup is more than 36 hours old,
-or when there has been none.
+or when there has been none. It also warns when the last off-site copy is
+more than 36 hours old, and reminds you when there is no off-site copy.
 
 A backup needs the stack running: it dumps the databases from the `postgres`
 container. With the stack stopped, `backup.sh` fails at the first `pg_dump`.
 
-## Copy backups off the machine
+## Off-site copies
 
-This is your job; Virelo does not do it. The repository is encrypted, so
-the copy can sit on storage you do not fully trust, as long as the password
-is kept elsewhere.
+`backup.sh --offsite-setup <repository>` adds a second restic repository.
+From then on, every backup run copies the snapshots the off-site repository
+does not have yet (`restic copy`), applies the same retention there, and runs
+`restic check` on it. The off-site repository has **its own password**, so a
+leaked local password does not open it, and the other way round. The
+repository is encrypted, so it can sit on storage you do not fully trust.
 
-Copy the whole repository directory while no backup is running, for example
-an hour or more after the 03:30 timer:
+Repositories use restic's syntax:
+
+| Backend | Example |
+| --- | --- |
+| SFTP (a NAS, another server) | `sftp:backup@nas.example.org:/srv/backups/virelo` |
+| S3 and S3-compatible (AWS, MinIO, Garage, Wasabi, Cloudflare R2, ...) | `s3:https://s3.eu-central-1.amazonaws.com/my-bucket/virelo` |
+| Backblaze B2 | `b2:my-bucket:virelo` |
+| restic REST server | `rest:https://backup.example.org:8000/virelo` |
+| rclone (anything rclone supports) | `rclone:myremote:virelo` |
+
+Setting it up:
+
+1. Run `sudo ./backup.sh --offsite-setup <repository>`. It writes
+   `/srv/virelo/secrets/backup-offsite.env` and generates
+   `/srv/virelo/secrets/restic-offsite.password` (both root, mode 600).
+2. If the backend needs credentials, add them to `backup-offsite.env`, one
+   `KEY=VALUE` per line: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for
+   S3, `B2_ACCOUNT_ID` and `B2_ACCOUNT_KEY` for B2, `RESTIC_REST_USERNAME` and
+   `RESTIC_REST_PASSWORD` for a REST server. The file is read as data, never
+   run as a script, and only restic's own variables are accepted. SFTP uses
+   root's SSH key and `~/.ssh/config`: check `sudo ssh <host>` works first.
+3. Run `--offsite-setup` again if step 1 could not initialise the repository
+   for lack of credentials. Then run `sudo ./backup.sh` once to copy the
+   existing snapshots, and `sudo ./backup.sh --verify --offsite` to prove the
+   copy restores.
+4. **Copy `backup-offsite.env` and `restic-offsite.password` off the
+   machine** (a password manager is fine). They are never part of a
+   snapshot, because a snapshot must not hold the keys to its own off-site
+   copy. Without them, the off-site copy cannot be read.
+
+To restore from the off-site copy, for example on a new machine, see
+[DISASTER_RECOVERY.md](DISASTER_RECOVERY.md). `uninstall.sh --purge-data`
+keeps both files, and never touches the off-site repository.
+
+### Copying by hand instead
+
+If you prefer your own tooling, copy the whole repository directory while no
+backup is running, for example an hour or more after the 03:30 timer:
 
 ```sh
 sudo rsync -a --delete /srv/virelo/backups/restic/ backup@backup.example.org:/backups/virelo-restic/
 ```
 
-Or use restic's own `copy` command to another restic repository (see the
-restic documentation). Whatever you use:
+Whatever you use:
 
 - copy `restic.password` to a different place than the repository copy;
 - schedule the copy, and check it runs (a copy you forgot is the usual way
   this fails);
-- test a restore from the off-site copy now and then (see
-  [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md)).
+- test a restore from the off-site copy now and then.
 
 ## Test your backups
 
