@@ -70,7 +70,7 @@ END $$;
 
 -- administrator context: add a source
 SELECT set_config('virelo.user_id', '', true), set_config('virelo.is_admin', 'on', true);
-INSERT INTO hub_sources (id, url) VALUES ('a3a3a3a3-0000-0000-0000-0000000000e1', 'https://hub.example.org/index.json');
+INSERT INTO hub_sources (id, url) VALUES ('a3a3a3a3-0000-0000-0000-0000000000e1', 'https://rls-hub.example.org/index.json');
 UPDATE hub_publishers SET trust = 'trusted' WHERE fingerprint = repeat('ab', 32);
 
 -- V (viewer of WA): reads everything, changes nothing
@@ -78,10 +78,15 @@ SELECT set_config('virelo.user_id', '33333333-3333-3333-3333-3333333333e3', true
 DO $$
 DECLARE n int; t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['hub_installed_packages', 'hub_imports', 'hub_library_items', 'hub_sources', 'hub_publishers'] LOOP
+  FOREACH t IN ARRAY ARRAY['hub_installed_packages', 'hub_imports', 'hub_library_items'] LOOP
     EXECUTE format('SELECT count(*) FROM %I', t) INTO n;
     IF n <> 1 THEN RAISE EXCEPTION 'FAIL: viewer sees % rows of %', n, t; END IF;
   END LOOP;
+  -- installation-wide rows (other rows may exist on a used installation; only this test's rows are counted)
+  IF (SELECT count(*) FROM hub_sources WHERE id = 'a3a3a3a3-0000-0000-0000-0000000000e1') <> 1
+     OR (SELECT count(*) FROM hub_publishers WHERE fingerprint = repeat('ab', 32) AND trust = 'trusted') <> 1 THEN
+    RAISE EXCEPTION 'FAIL: viewer cannot read the test source or publisher';
+  END IF;
   FOREACH t IN ARRAY ARRAY['hub_installed_packages', 'hub_imports', 'hub_library_items'] LOOP
     EXECUTE format('DELETE FROM %I', t); GET DIAGNOSTICS n = ROW_COUNT;
     IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer deleted from %', t; END IF;
@@ -120,7 +125,8 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   -- installation-wide rows stay readable
-  IF (SELECT count(*) FROM hub_sources) <> 1 OR (SELECT count(*) FROM hub_publishers) <> 1 THEN
+  IF (SELECT count(*) FROM hub_sources WHERE id = 'a3a3a3a3-0000-0000-0000-0000000000e1') <> 1
+     OR (SELECT count(*) FROM hub_publishers WHERE fingerprint = repeat('ab', 32)) <> 1 THEN
     RAISE EXCEPTION 'FAIL: signed-in user cannot read sources or publishers';
   END IF;
 END $$;
