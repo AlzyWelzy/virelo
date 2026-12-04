@@ -41,7 +41,7 @@ Nothing on this page is assumed.
 | `doctor.sh` | VERIFIED | Runs on the server: 0 failures, warnings only for the public URL (DNS) and, before the first backup, backups. |
 | `backup.sh` (restic, local) + daily timer | VERIFIED | Snapshot created; `backup.sh --verify` restores the dumps into a throwaway Postgres with row counts equal to live; timer scheduled. |
 | `restore.sh` on the live install | NOT VERIFIED | The dump/restore path is proven by `--verify`. A full in-place restore replaces live data, so it was not run. |
-| `update.sh` | PARTLY VERIFIED | `sudo ./update.sh --no-pull --no-backup` on the server: host config re-applied, images rebuilt, stack restarted, doctor 0 failures. The `git pull` path needs the published repo checked out on the server. |
+| `update.sh` | VERIFIED | `sudo ./update.sh` on the server (a git checkout of this repository): backup taken, `git pull --ff-only`, host config re-applied, images rebuilt, stack restarted, doctor 0 failures. |
 | `uninstall.sh` | NOT VERIFIED | Destructive; shellcheck-clean only. |
 | CPU mode (llama.cpp) | NOT VERIFIED | Compose profile and entrypoint exist; the default GGUF path is a placeholder and has not been run. |
 | CI (GitHub Actions) | VERIFIED | All jobs green on GitHub: backend lint + unit tests, migrations + RLS on a fresh Postgres 19, web/admin typecheck + build, shellcheck + compose validation, SPDX/forbidden-content checks, source SBOM. |
