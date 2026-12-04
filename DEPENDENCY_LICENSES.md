@@ -47,6 +47,9 @@ where that field is missing).
 | jsonschema | ==4.26.0 | 4.26.0 | MIT |
 | regex | ==2026.12.2 | 2026.12.2 | Apache-2.0 AND CNRI-Python |
 | websockets | ==17.4 | 17.4 | BSD-3-Clause |
+| fonttools (brand-kit font checks, WOFF2 to TTF) | ==4.69.1 | 4.69.1 | MIT |
+| brotli (WOFF2 decompression for fonttools) | ==1.2.1 | 1.2.1 | MIT |
+| pillow (text overlays, watermarks, logo stamping) | ==13.0.0 | 13.0.0 | MIT-CMU |
 
 Notes:
 

@@ -6,6 +6,7 @@ from virelo.jobs.handlers import (
     agents,  # noqa: F401
     coding,  # noqa: F401
     collab,  # noqa: F401
+    creative,  # noqa: F401
     evals,  # noqa: F401  (eval.run)
     knowledge,  # noqa: F401
     media,  # noqa: F401

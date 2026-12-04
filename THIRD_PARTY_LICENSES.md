@@ -95,8 +95,12 @@ people build from them carries no obligations from Virelo.
 
 The backend image also installs these Debian packages: `aria2` (GPL-2.0-or-later,
 used as a separate program for parallel model downloads), `ca-certificates`
-(certificate data MPL-2.0, scripts GPL-2.0-or-later) and `curl` (curl licence,
-MIT-style).
+(certificate data MPL-2.0, scripts GPL-2.0-or-later), `curl` (curl licence,
+MIT-style), `ffmpeg` (Debian's build: GPL-2.0-or-later as a whole because it is
+built with GPL parts such as libx264; the FFmpeg libraries are LGPL-2.1-or-later;
+run as a separate program by the video renderer, see docs/CREATIVE.md) and
+`fonts-dejavu-core` (Bitstream Vera licence plus public-domain changes; the
+default font for captions and text overlays).
 
 ## Software that install.sh puts on the host
 

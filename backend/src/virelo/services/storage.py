@@ -101,6 +101,24 @@ async def put_bytes(key: str, data: bytes, mime: str) -> str:
     return digest
 
 
+async def put_file(key: str, path: str, mime: str) -> tuple[str, int]:
+    """Store a local file without reading it into memory (multipart for large files).
+
+    Returns the sha256 hex digest and the size in bytes."""
+    await ensure_bucket()
+
+    def run() -> tuple[str, int]:
+        h, n = hashlib.sha256(), 0
+        with open(path, "rb") as f:
+            while chunk := f.read(1024 * 1024):
+                h.update(chunk)
+                n += len(chunk)
+        _client().upload_file(path, _bucket(), key, ExtraArgs={"ContentType": mime})
+        return h.hexdigest(), n
+
+    return await asyncio.to_thread(run)
+
+
 async def get_bytes(key: str, max_bytes: int | None = None) -> bytes:
     def run() -> bytes:
         kw: dict[str, Any] = {"Bucket": _bucket(), "Key": key}
