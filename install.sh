@@ -330,7 +330,7 @@ start_stack() {
   [[ -f $VIRELO_ROOT/compose.yaml ]] || fail "compose.yaml missing in $VIRELO_ROOT"
   remove_inactive_profile_containers
   compose up -d --remove-orphans --wait --wait-timeout 900 || { compose ps; fail "Some services did not become healthy. Run ./doctor.sh"; }
-  install -m 644 /dev/stdin /etc/systemd/system/virelo.service <<EOF
+  write_file 644 /etc/systemd/system/virelo.service <<EOF
 [Unit]
 Description=Virelo AI stack
 Requires=docker.service

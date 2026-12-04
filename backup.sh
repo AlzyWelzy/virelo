@@ -42,7 +42,7 @@ ensure_restic() {
 }
 
 install_timer() {
-  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup.service <<UNIT
+  write_file 644 /etc/systemd/system/virelo-backup.service <<UNIT
 [Unit]
 Description=Virelo backup
 After=virelo.service
@@ -54,7 +54,7 @@ ExecStart=$VIRELO_ROOT/backup.sh
 Nice=10
 IOSchedulingClass=idle
 UNIT
-  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup.timer <<UNIT
+  write_file 644 /etc/systemd/system/virelo-backup.timer <<UNIT
 [Unit]
 Description=Daily Virelo backup
 
@@ -68,7 +68,7 @@ WantedBy=timers.target
 UNIT
   # Weekly restore test (decision D-40): restore the latest snapshot into a throwaway database and compare,
   # and the same from the off-site copy when one is configured.
-  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup-verify.service <<UNIT
+  write_file 644 /etc/systemd/system/virelo-backup-verify.service <<UNIT
 [Unit]
 Description=Virelo weekly restore test
 After=virelo.service
@@ -80,7 +80,7 @@ ExecStart=$VIRELO_ROOT/backup.sh --verify-scheduled
 Nice=10
 IOSchedulingClass=idle
 UNIT
-  install -m 644 /dev/stdin /etc/systemd/system/virelo-backup-verify.timer <<UNIT
+  write_file 644 /etc/systemd/system/virelo-backup-verify.timer <<UNIT
 [Unit]
 Description=Weekly Virelo restore test
 

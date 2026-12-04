@@ -62,6 +62,16 @@ apt_install() {
 
 random_secret() { head -c "${1:-32}" /dev/urandom | base64 | tr -d '\n/+=' | head -c "${2:-48}"; }
 
+# write_file MODE PATH [OWNER:GROUP] < content: write stdin to PATH atomically with this mode (and owner).
+# Not `install -m MODE /dev/stdin PATH`: uutils coreutils (Ubuntu 26.04) cannot read a here-document that way.
+write_file() {
+  local mode=$1 path=$2 owner=${3:-} tmp
+  tmp=$(mktemp "$(dirname "$path")/.tmp.XXXXXX")
+  cat >"$tmp" && chmod "$mode" "$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ -n $owner ]]; then chown "$owner" "$tmp" || { rm -f "$tmp"; return 1; }; fi
+  mv -f "$tmp" "$path"
+}
+
 # Key=value files (virelo.env, llm.env). Values are taken literally up to the end of the line.
 kv_get() { # kv_get FILE KEY -> value
   [[ -f "$1" ]] || return 0

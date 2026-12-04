@@ -57,7 +57,7 @@ offsite_setup() {
   [[ $repo == "$local_repo"* ]] && fail "the off-site repository must not be inside the local one"
   umask 077
   if [[ ! -s $OFFSITE_ENV ]]; then
-    install -m 600 -o root -g root /dev/stdin "$OFFSITE_ENV" <<'ENV'
+    write_file 600 "$OFFSITE_ENV" root:root <<'ENV'
 # Off-site backup repository for backup.sh (read as KEY=VALUE, never executed). Examples:
 #   VIRELO_OFFSITE_REPO=sftp:backup@nas.example.org:/srv/backups/virelo
 #   VIRELO_OFFSITE_REPO=s3:https://s3.eu-central-1.amazonaws.com/my-bucket/virelo

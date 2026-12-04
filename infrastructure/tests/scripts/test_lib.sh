@@ -47,6 +47,19 @@ t_eq /etc/cdi/nvidia.yaml "$CDI_ETC_SPEC" "fallback spec path"
 grep -q 'CDI_ETC_SPEC\|CDI_RUN_SPEC' "$VIRELO_ROOT/install.sh" && ! grep -qE 'cdi generate --output=/' "$VIRELO_ROOT/install.sh" "$VIRELO_ROOT/doctor.sh"
 t_ok "install.sh/doctor.sh use the shared CDI paths" test $? -eq 0
 
+# write_file: here-documents written atomically with a mode (uutils' install cannot read /dev/stdin).
+w=$T_TMP/unit.service
+write_file 640 "$w" <<UNIT
+[Unit]
+Description=$((1 + 1)) units
+UNIT
+t_eq "[Unit]
+Description=2 units" "$(cat "$w")" "write_file writes a here-document"
+t_eq 640 "$(stat -c %a "$w" 2>/dev/null || stat -f %Lp "$w")" "write_file sets the mode"
+echo replaced | write_file 600 "$w"
+t_eq replaced "$(cat "$w")" "write_file replaces an existing file"
+t_eq "" "$(find "$T_TMP" -name '.tmp.*')" "write_file leaves no temporary file"
+
 # Inactive-profile services, from the real compose file (needs the docker compose CLI, no daemon).
 if docker compose version >/dev/null 2>&1; then
   for k in POSTGRES_PASSWORD VIRELO_DB_APP_PASSWORD SEAWEEDFS_SECRET_KEY GRAFANA_ADMIN_PASSWORD VIRELO_SESSION_SECRET; do env_set "$k" x; done
