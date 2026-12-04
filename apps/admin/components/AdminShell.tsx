@@ -5,11 +5,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, errorMessage, redirectToMfaSetup } from "@/lib/api";
-import type { Me } from "@/lib/types";
+import { hasMfa, type Me } from "@/lib/types";
 import {
   IconActivity,
   IconArrowLeft,
   IconGauge,
+  IconKey,
   IconList,
   IconLogout,
   IconMail,
@@ -34,6 +35,7 @@ const NAV = [
   { href: "/audit", label: "Audit log", icon: IconList },
   { href: "/email", label: "Email", icon: IconMail },
   { href: "/signup", label: "Sign-up", icon: IconUserPlus },
+  { href: "/identity", label: "Sign-in providers", icon: IconKey },
 ];
 
 function isActive(pathname: string, href: string): boolean {
@@ -65,7 +67,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           setMe(m);
           return;
         }
-        if (!m.user.totp_enabled) {
+        if (!hasMfa(m)) {
           redirectToMfaSetup();
           return;
         }

@@ -448,6 +448,7 @@ WORKSPACE_SCOPED_TABLES = (
 )
 
 from virelo.db import models_agents as _models_agents  # noqa: F401  (registers agent tables)
+from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401
 
 # Developer platform tables (webhooks, events). Imported last so Base knows every model.
 from virelo.db.models_devplatform import *

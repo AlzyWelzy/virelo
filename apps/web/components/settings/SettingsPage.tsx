@@ -7,11 +7,14 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage, safeNext } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
 import { describeUserAgent, formatDate, formatDateTime, relativeTime } from "@/lib/format";
-import type { SessionInfo } from "@/lib/types";
+import { hasMfa, type SessionInfo } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import { IconCheckCircle, IconMonitor, IconShield } from "../icons";
 import { CodeInput, MIN_PASSWORD, PasswordHint, PasswordInput } from "../PasswordInput";
 import { Alert, Avatar, ConfirmDialog, CopyButton, ErrorState, Field, Section, SubmitButton } from "../ui";
+import { ApiKeys } from "./ApiKeys";
+import { ConnectedAccounts } from "./ConnectedAccounts";
+import { Passkeys } from "./Passkeys";
 
 const STATUS_LABEL: Record<string, string> = {
   active: "Active",
@@ -59,6 +62,7 @@ function Profile() {
 /* ------------------------------------------------------------------ password */
 
 function ChangePassword({ onChanged }: { onChanged: () => void }) {
+  const { me } = useApp();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -87,8 +91,22 @@ function ChangePassword({ onChanged }: { onChanged: () => void }) {
     }
   };
 
+  if (me.has_password === false) {
+    return (
+      <Section id="password" title="Password" description="You sign in with a connected account or a passkey.">
+        <p className="text-sm text-muted">
+          Your account has no password. To add one, use{" "}
+          <a href="/forgot-password" className="font-semibold">
+            Forgot password
+          </a>{" "}
+          with {me.user.email}: you&apos;ll get a link to set it.
+        </p>
+      </Section>
+    );
+  }
+
   return (
-    <Section title="Password" description="Changing your password signs you out on all other devices.">
+    <Section id="password" title="Password" description="Changing your password signs you out on all other devices.">
       <form onSubmit={submit} className="flex max-w-md flex-col gap-4">
         {error ? <Alert kind="danger">{error}</Alert> : null}
         {done ? <Alert kind="success">Password changed. Other sessions were signed out.</Alert> : null}
@@ -189,7 +207,7 @@ function TwoFactor({ onEnabled, continueHref }: { onEnabled: () => void; continu
       id="security"
       title={
         <span className="inline-flex items-center gap-2">
-          Two-factor authentication
+          Authenticator app
           {enabled ? <span className="badge badge-success">On</span> : <span className="badge">Off</span>}
         </span>
       }
@@ -213,10 +231,10 @@ function TwoFactor({ onEnabled, continueHref }: { onEnabled: () => void; continu
         ) : null}
 
         {enabled ? (
-          me.user.is_superadmin ? (
+          me.user.is_superadmin && !(me.mfa_methods ?? []).includes("passkey") ? (
             <Alert kind="info" title="Required for administrators">
-              Administrator accounts must keep two-factor authentication on. If you lose your device, another administrator can
-              reset it for you.
+              Administrator accounts must keep two-factor authentication on. To turn the authenticator app off, add a passkey
+              first. If you lose your device, another administrator can reset it for you.
             </Alert>
           ) : (
             <form onSubmit={disable} className="flex max-w-md flex-col gap-3">
@@ -301,7 +319,7 @@ function Sessions({ version }: { version: number }) {
   const others = sessions?.filter((s) => !s.current).length ?? 0;
 
   return (
-    <Section title="Active sessions" description="Devices where you're signed in to Virelo.">
+    <Section id="sessions" title="Active sessions" description="Devices where you're signed in to Virelo.">
       {error ? (
         <ErrorState title="Couldn't load sessions" message={error} onRetry={load} className="py-6" />
       ) : !sessions ? (
@@ -383,11 +401,28 @@ export function SettingsPage({ focus }: { focus?: "security" }) {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Account settings</h1>
-            <p className="mt-1 text-sm text-muted">Manage your profile, password, two-factor authentication and sessions.</p>
+            <p className="mt-1 text-sm text-muted">Manage your profile, sign-in methods, sessions and API keys.</p>
           </div>
 
+          {adminFlow ? null : (
+            <nav aria-label="Settings sections" className="-mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {[
+                ["#security", "Authenticator app"],
+                ["#passkeys", "Passkeys"],
+                ["#connected-accounts", "Connected accounts"],
+                ["#password", "Password"],
+                ["#sessions", "Sessions"],
+                ["#api-keys", "API keys"],
+              ].map(([href, label]) => (
+                <a key={href} href={href} className="font-medium text-muted hover:text-fg">
+                  {label}
+                </a>
+              ))}
+            </nav>
+          )}
+
           {adminFlow ? (
-            me.user.totp_enabled ? (
+            hasMfa(me) ? (
               <Alert
                 kind="success"
                 title="Two-factor authentication is on"
@@ -402,17 +437,29 @@ export function SettingsPage({ focus }: { focus?: "security" }) {
             ) : (
               <Alert kind="warning" title="Administrators must enable two-factor authentication">
                 {me.user.is_superadmin
-                  ? "To open the admin console, set up an authenticator app below first. This protects the whole installation if your password leaks."
+                  ? "To open the admin console, add a passkey or set up an authenticator app below first. This protects the whole installation if your password leaks."
                   : "The admin console is only available to administrators."}
               </Alert>
             )
           ) : null}
 
-          {adminFlow ? <TwoFactor onEnabled={bump} continueHref={me.user.is_superadmin ? next : null} /> : null}
+          {adminFlow ? (
+            <>
+              <Passkeys onChanged={bump} />
+              <TwoFactor onEnabled={bump} continueHref={me.user.is_superadmin ? next : null} />
+            </>
+          ) : null}
           <Profile />
-          {adminFlow ? null : <TwoFactor onEnabled={bump} continueHref={null} />}
+          {adminFlow ? null : (
+            <>
+              <TwoFactor onEnabled={bump} continueHref={null} />
+              <Passkeys onChanged={bump} />
+            </>
+          )}
+          <ConnectedAccounts />
           <ChangePassword onChanged={bump} />
           <Sessions version={sessionsVersion} />
+          <ApiKeys />
 
           <p className="pb-4 text-center text-xs text-subtle">Virelo · Free and open-source · self-hosted · AGPL-3.0</p>
         </div>

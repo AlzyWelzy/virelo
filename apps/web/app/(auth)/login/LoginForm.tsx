@@ -6,9 +6,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AuthCard, AuthLoading } from "@/components/AuthCard";
 import { CodeInput, PasswordInput } from "@/components/PasswordInput";
+import { IconKey } from "@/components/icons";
+import { ProviderMark } from "@/components/ProviderMark";
 import { Alert, Field, SubmitButton } from "@/components/ui";
 import { api, ApiError, errorMessage, isExternalAppPath, safeNext } from "@/lib/api";
-import type { Me } from "@/lib/types";
+import { hasMfa, type Me, type SsoProvider } from "@/lib/types";
+import { getPasskey, passkeysSupported, webauthnErrorMessage, type PasskeyRequestOptions } from "@/lib/webauthn";
 
 type Step = "checking" | "credentials" | "mfa" | "not_admin";
 
@@ -17,6 +20,53 @@ const STATUS_TITLES: Record<string, { title: string; kind: "warning" | "danger" 
   pending_approval: { title: "Waiting for approval", kind: "warning" },
   suspended: { title: "Account suspended", kind: "danger" },
   rejected: { title: "Account not approved", kind: "danger" },
+};
+
+/** Fixed messages for the `sso_error` codes the API puts on the redirect back from a provider. */
+const SSO_ERRORS: Record<string, { title: string; message: string; kind: "warning" | "danger" }> = {
+  expired: {
+    title: "Sign-in expired",
+    message: "The sign-in took too long or was finished in a different browser. Please try again.",
+    kind: "warning",
+  },
+  cancelled: { title: "Sign-in cancelled", message: "You cancelled signing in with the provider.", kind: "warning" },
+  sso_failed: {
+    title: "Single sign-on failed",
+    message: "Signing in with that provider didn't work. Try again, or sign in another way.",
+    kind: "danger",
+  },
+  provider_unavailable: { title: "Not available", message: "That sign-in option isn't available on this installation.", kind: "danger" },
+  domain_not_allowed: {
+    title: "Email domain not allowed",
+    message: "Accounts from your email domain can't sign in with this provider here.",
+    kind: "danger",
+  },
+  idp_email_unverified: {
+    title: "Email address not confirmed",
+    message:
+      "Your provider didn't confirm your email address. Sign in or sign up with email and password, then connect this provider in Settings.",
+    kind: "warning",
+  },
+  account_exists: {
+    title: "Sign in another way first",
+    message:
+      "A Virelo account already uses this email address, and this provider can't sign in to it on its own. Sign in with your password or passkey, then connect the provider under Settings → Connected accounts.",
+    kind: "warning",
+  },
+  email_conflict: {
+    title: "Account already connected",
+    message: "An account with this email is already connected to a different login at this provider. Sign in another way.",
+    kind: "danger",
+  },
+  invite_only: { title: "Invitation only", message: "Registration on this Virelo is by invitation only.", kind: "warning" },
+  pending_approval: {
+    title: "Waiting for approval",
+    message: "Your account is waiting for an administrator's approval. You'll get an email when it's approved.",
+    kind: "warning",
+  },
+  email_unverified: { title: "Confirm your email first", message: "Confirm your email address first: check your inbox.", kind: "warning" },
+  suspended: { title: "Account suspended", message: "This account is suspended.", kind: "danger" },
+  rejected: { title: "Account not approved", message: "This account request was not approved.", kind: "danger" },
 };
 
 export function LoginForm() {
@@ -30,6 +80,16 @@ export function LoginForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | Error | null>(null);
   const [me, setMe] = useState<Me | null>(null);
+  const [providers, setProviders] = useState<SsoProvider[]>([]);
+  const [canPasskey, setCanPasskey] = useState(false);
+  const ssoError = SSO_ERRORS[params.get("sso_error") ?? ""];
+
+  useEffect(() => {
+    setCanPasskey(passkeysSupported());
+    api<SsoProvider[]>("/auth/sso/providers", { redirectOn401: false })
+      .then(setProviders)
+      .catch(() => setProviders([]));
+  }, []);
 
   const proceed = useCallback(
     (m: Me) => {
@@ -39,7 +99,7 @@ export function LoginForm() {
           setStep("not_admin");
           return;
         }
-        if (!m.user.totp_enabled) {
+        if (!hasMfa(m)) {
           window.location.href = `/settings?admin=1&next=${encodeURIComponent(next)}`;
           return;
         }
@@ -86,6 +146,7 @@ export function LoginForm() {
       });
       if (res.mfa_required) {
         setCode("");
+        setMe(await api<Me>("/auth/me", { redirectOn401: false }));
         setStep("mfa");
       } else {
         await afterAuth();
@@ -110,6 +171,52 @@ export function LoginForm() {
       if (err instanceof ApiError && err.status === 401 && /sign in first/i.test(err.message)) {
         setStep("credentials");
         setError(new Error("Your sign-in expired. Enter your email and password again."));
+      } else setError(err instanceof Error ? err : new Error(errorMessage(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onPasskeyLogin = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const start = await api<{ flow_id: string; options: PasskeyRequestOptions }>("/auth/passkeys/login/options", {
+        method: "POST",
+        redirectOn401: false,
+      });
+      let credential;
+      try {
+        credential = await getPasskey(start.options);
+      } catch (e) {
+        throw new Error(webauthnErrorMessage(e));
+      }
+      await api("/auth/passkeys/login/verify", { body: { flow_id: start.flow_id, credential }, redirectOn401: false });
+      await afterAuth();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(errorMessage(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onPasskeyMfa = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const start = await api<{ options: PasskeyRequestOptions }>("/auth/passkeys/mfa/options", { method: "POST", redirectOn401: false });
+      let credential;
+      try {
+        credential = await getPasskey(start.options);
+      } catch (e) {
+        throw new Error(webauthnErrorMessage(e));
+      }
+      await api("/auth/passkeys/mfa/verify", { body: { credential }, redirectOn401: false });
+      await afterAuth();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && /sign in/i.test(err.message)) {
+        setStep("credentials");
+        setError(new Error("Your sign-in expired. Sign in again."));
       } else setError(err instanceof Error ? err : new Error(errorMessage(err)));
     } finally {
       setBusy(false);
@@ -151,10 +258,19 @@ export function LoginForm() {
   }
 
   if (step === "mfa") {
+    const methods = me?.mfa_methods ?? (me?.user.totp_enabled ? ["totp"] : []);
+    const usePasskey = methods.includes("passkey");
+    const useTotp = methods.includes("totp") || methods.length === 0;
     return (
       <AuthCard
         title="Two-factor authentication"
-        description="Enter the 6-digit code from your authenticator app."
+        description={
+          usePasskey && useTotp
+            ? "Confirm with your passkey, or enter the 6-digit code from your authenticator app."
+            : usePasskey
+              ? "Confirm it's you with your passkey."
+              : "Enter the 6-digit code from your authenticator app."
+        }
         footer={
           <button type="button" className="btn btn-ghost btn-sm" onClick={switchAccount} disabled={busy}>
             Use a different account
@@ -168,12 +284,29 @@ export function LoginForm() {
             </p>
           ) : null}
           {error ? <Alert kind="danger">{error.message}</Alert> : null}
-          <Field label="Authentication code" htmlFor="mfa-code">
-            <CodeInput id="mfa-code" value={code} onChange={setCode} />
-          </Field>
-          <SubmitButton busy={busy} disabled={code.length !== 6} className="btn btn-primary btn-lg btn-block">
-            Verify
-          </SubmitButton>
+          {usePasskey ? (
+            <button
+              type="button"
+              className={`btn ${useTotp ? "btn-secondary" : "btn-primary"} btn-lg btn-block`}
+              onClick={onPasskeyMfa}
+              disabled={busy || !canPasskey}
+            >
+              {busy && !useTotp ? <span className="spinner" aria-hidden="true" /> : <IconKey size={16} />}
+              Use your passkey
+            </button>
+          ) : null}
+          {usePasskey && !canPasskey ? <p className="text-xs text-muted">This browser doesn&apos;t support passkeys.</p> : null}
+          {usePasskey && useTotp ? <Divider label="or enter a code" /> : null}
+          {useTotp ? (
+            <>
+              <Field label="Authentication code" htmlFor="mfa-code">
+                <CodeInput id="mfa-code" value={code} onChange={setCode} autoFocus={!usePasskey} />
+              </Field>
+              <SubmitButton busy={busy} disabled={code.length !== 6} className="btn btn-primary btn-lg btn-block">
+                Verify
+              </SubmitButton>
+            </>
+          ) : null}
         </form>
       </AuthCard>
     );
@@ -195,6 +328,11 @@ export function LoginForm() {
       }
     >
       <form onSubmit={onCredentials} className="flex flex-col gap-4">
+        {ssoError && !error ? (
+          <Alert kind={ssoError.kind} title={ssoError.title}>
+            {ssoError.message}
+          </Alert>
+        ) : null}
         {error ? (
           status ? (
             <Alert kind={status.kind} title={status.title}>
@@ -231,6 +369,37 @@ export function LoginForm() {
           Sign in
         </SubmitButton>
       </form>
+      {canPasskey || providers.length ? (
+        <div className="mt-5 flex flex-col gap-2.5">
+          <Divider label="or" />
+          {canPasskey ? (
+            <button type="button" className="btn btn-secondary btn-lg btn-block" onClick={onPasskeyLogin} disabled={busy}>
+              <IconKey size={16} />
+              Sign in with a passkey
+            </button>
+          ) : null}
+          {providers.map((p) => (
+            <a
+              key={p.slug}
+              href={`/api/auth/sso/${encodeURIComponent(p.slug)}/start?next=${encodeURIComponent(next)}`}
+              className="btn btn-secondary btn-lg btn-block"
+            >
+              <ProviderMark kind={p.kind} />
+              Continue with {p.display_name}
+            </a>
+          ))}
+        </div>
+      ) : null}
     </AuthCard>
+  );
+}
+
+function Divider({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-3 text-xs text-subtle" role="separator" aria-label={label}>
+      <span className="h-px flex-1 bg-border" />
+      <span aria-hidden="true">{label}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
   );
 }

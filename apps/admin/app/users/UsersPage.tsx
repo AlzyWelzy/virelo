@@ -112,8 +112,8 @@ function confirmText(action: UserAction, u: AdminUser): { title: string; body: R
         title: "Reset two-factor authentication?",
         body: (
           <>
-            {who}&apos;s authenticator app will be removed and they will be signed out everywhere. They can sign in with just their
-            password and set up two-factor authentication again. Only do this after verifying their identity.
+            {who}&apos;s authenticator app and passkeys will be removed and they will be signed out everywhere. They can sign in with
+            just their password and set up two-factor authentication again. Only do this after verifying their identity.
           </>
         ),
         label: "Reset two-factor",

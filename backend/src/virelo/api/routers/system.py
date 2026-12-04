@@ -53,7 +53,7 @@ async def ready() -> JSONResponse:
 async def forward_auth_superadmin(request: Request) -> Response:
     """Called by Traefik for every /admin and /ops request; the original request's cookies are forwarded."""
     p = await load_principal(request)
-    ok = bool(p and p.session and p.user.is_superadmin and p.user.totp_enabled and p.mfa_ok)
+    ok = bool(p and p.session and p.user.is_superadmin and p.mfa_enrolled and p.mfa_ok)
     if ok:
         return Response(status_code=200, headers={"X-Virelo-User-Email": p.user.email})
     uri = request.headers.get("x-forwarded-uri", "/admin")
@@ -63,7 +63,7 @@ async def forward_auth_superadmin(request: Request) -> Response:
         # Absolute URL on the public origin: Traefik hands this Location to the browser as-is, and a
         # relative one gets resolved against the internal forward-auth address.
         base = get_settings().public_url.rstrip("/")
-        if p and p.user.is_superadmin and not p.user.totp_enabled:
+        if p and p.user.is_superadmin and not p.mfa_enrolled:
             return Response(
                 status_code=302, headers={"Location": f"{base}/settings/security?next={quote(uri)}&admin=1"}
             )

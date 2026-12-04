@@ -14,11 +14,20 @@ export type User = {
   created_at: string | null;
 };
 
+export type MfaMethod = "totp" | "passkey";
+
 export type Me = {
   user: User;
   mfa_verified: boolean;
+  /** Enrolled second factors. A passkey counts as one (it always verifies the user). */
+  mfa_methods?: MfaMethod[];
+  /** False for accounts created through single sign-on that never set a password. */
+  has_password?: boolean;
   workspaces: { id: string; name: string; role: Role }[];
 };
+
+/** True when the account has a second factor (authenticator app or passkey). */
+export const hasMfa = (m: Me) => m.user.totp_enabled || (m.mfa_methods ?? []).includes("passkey");
 
 export type Workspace = {
   id: string;
@@ -430,3 +439,42 @@ export type WebhookDelivery = {
 };
 
 export type WebhookEventType = { type: string; description: string };
+
+/* ------------------------------------------------------------------ identity (routers/auth.py, sso.py, passkeys.py) */
+
+export type ApiKey = {
+  id: string;
+  name: string;
+  /** First characters of the key, e.g. "vk_AbC123". */
+  prefix: string;
+  created_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+};
+
+/** Returned once, when a key is created. */
+export type NewApiKey = ApiKey & { key: string };
+
+export type Passkey = {
+  id: string;
+  name: string;
+  /** Synced passkey (e.g. iCloud Keychain, Google Password Manager) rather than bound to one device. */
+  backed_up: boolean;
+  transports: string[];
+  created_at: string | null;
+  last_used_at: string | null;
+};
+
+export type SsoProviderKind = "oidc" | "google" | "microsoft" | "github";
+
+export type SsoProvider = { slug: string; display_name: string; kind: SsoProviderKind };
+
+export type LinkedIdentity = {
+  id: string;
+  /** null when the provider was disabled by an administrator. */
+  provider: SsoProvider | null;
+  email: string;
+  display_name: string;
+  created_at: string | null;
+  last_login_at: string | null;
+};
