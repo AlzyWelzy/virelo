@@ -16,6 +16,7 @@ from virelo.api.routers import (
     admin_identity,
     admin_models,
     admin_ops,
+    admin_social,
     agents,
     assets,
     auth,
@@ -31,6 +32,7 @@ from virelo.api.routers import (
     knowledge,
     media,
     passkeys,
+    social,
     sso,
     system,
     webhooks,
@@ -82,6 +84,8 @@ def create_app() -> FastAPI:
         evals.router,
         coding_router.router,
         creative.router,
+        social.router,
+        admin_social.router,
     ):
         app.include_router(r, prefix="/api")
 

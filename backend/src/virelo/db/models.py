@@ -454,6 +454,7 @@ from virelo.db import models_coding as _models_coding  # noqa: F401  (coding pla
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
 from virelo.db import models_creative as _models_creative  # noqa: F401  (brand kits, video projects)
 from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
+from virelo.db import models_social as _models_social  # noqa: F401  (social media tables)
 from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401
 
 # Developer platform tables (webhooks, events). Imported last so Base knows every model.
