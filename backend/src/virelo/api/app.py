@@ -34,6 +34,7 @@ from virelo.api.routers import (
     system,
     webhooks,
     workspaces,
+    workspaceui,
 )
 from virelo.api.routers import coding as coding_router
 from virelo.api.routers import ops as ops_router
@@ -80,6 +81,7 @@ def create_app() -> FastAPI:
         admin_ops.router,
         evals.router,
         coding_router.router,
+        workspaceui.router,
     ):
         app.include_router(r, prefix="/api")
 

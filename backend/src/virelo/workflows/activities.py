@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from virelo.agents.attachment_tools import attachment_note
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
@@ -63,9 +64,15 @@ async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
         run = await s.get(Run, uuid.UUID(inp.run_id))
         if run is None:
             raise ApplicationError("run not found or not accessible", non_retryable=True)
-        prompt = await s.scalar(
-            select(Message.content).where(Message.run_id == run.id, Message.role == "user").limit(1)
-        )
+        row = (
+            await s.execute(
+                select(Message.content, Message.parts)
+                .where(Message.run_id == run.id, Message.role == "user")
+                .limit(1)
+            )
+        ).first()
+        # Files attached to the message are listed for the agent, which reads them with read_attachment.
+        prompt = (row[0] + attachment_note(row[1])) if row else ""
         prior = (
             await s.scalars(
                 select(Run.model_messages)
