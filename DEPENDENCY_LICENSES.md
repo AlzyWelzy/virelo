@@ -38,6 +38,8 @@ where that field is missing).
 | prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
 | huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+| opentelemetry-api, opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http | ==1.45.3 | 1.45.3 | Apache-2.0 |
+| opentelemetry-instrumentation-fastapi, -httpx, -sqlalchemy | ==0.66b3 | 0.66b3 | Apache-2.0 |
 
 Notes:
 
