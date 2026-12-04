@@ -38,6 +38,7 @@ where that field is missing).
 | prometheus-client | >=0.26 | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | sse-starlette | >=3.7,<3.8 | 3.7.1 | BSD-3-Clause |
 | huggingface-hub | >=1.0 | 2.5.0 | Apache-2.0 |
+| mcp (MCP server at /api/mcp) | ==2.3.0 | 2.3.0 | MIT |
 
 Notes:
 
@@ -49,6 +50,13 @@ Notes:
   `pydantic-ai-slim[openai]`, locked at 3.63.0, which is Apache-2.0). They
   are transitive; `backend/uv.lock` lists them all and the SBOM shows their
   licences.
+- **mcp** adds these transitive packages, all MIT: `mcp-types`, `pyjwt`,
+  `jsonschema`, `jsonschema-specifications`, `referencing`, `rpds-py` and
+  `attrs` (`pywin32`, PSF-2.0, only on Windows).
+- The client SDKs are separate packages. `sdk/python` depends on `httpx`
+  (BSD-3-Clause) and `typer` (MIT), see `sdk/python/uv.lock`. `sdk/typescript`
+  has no runtime dependencies; it builds with `typescript` (Apache-2.0) and
+  `@types/node` (MIT).
 
 ### Python development only (not shipped in the image)
 

@@ -189,3 +189,98 @@ def test_mount_registers_route_and_lifespan():
     mcp_server.mount(app)
     assert any(getattr(r, "path", None) == "/api/mcp" for r in app.router.routes)
     assert app.router.lifespan_context is not before
+
+
+async def _rpc(c: httpx.AsyncClient, method: str, params: dict, headers: dict) -> dict:
+    r = await c.post(
+        "/api/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        headers={"Accept": "application/json, text/event-stream", **headers},
+    )
+    assert r.status_code == 200, r.text
+    if r.headers["content-type"].startswith("text/event-stream"):
+        data = [line[6:] for line in r.text.splitlines() if line.startswith("data: ")]
+        return json.loads(data[-1])
+    return r.json()
+
+
+async def test_full_stack_tool_call_acts_as_the_key_user(monkeypatch):
+    """Through the mounted app: the gate puts the key's principal in scope and the tool receives exactly it."""
+    from fastapi import FastAPI
+
+    from virelo.api.deps import Principal
+    from virelo.api.routers import workspaces
+
+    principal = Principal(user=USER, session=None, via_api_key=True)  # type: ignore[arg-type]
+
+    async def load(request):
+        return principal if request.headers.get("authorization") == "Bearer vk_good" else None
+
+    async def no_limit(*a):
+        return None
+
+    seen = []
+
+    async def fake_list(p):
+        seen.append(p)
+        return [{"id": str(WS), "name": "Mine", "role": "owner"}]
+
+    monkeypatch.setattr(mcp_server, "load_principal", load)
+    monkeypatch.setattr(mcp_server, "rate_limit", no_limit)
+    monkeypatch.setattr(workspaces, "list_workspaces", fake_list)
+
+    app = FastAPI()
+    mcp_server.mount(app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        r = await c.post("/api/mcp", json={}, headers={"Cookie": "virelo_session=abc"})
+        assert r.status_code == 401
+        r = await c.post("/api/mcp", json={}, headers={"Authorization": "Bearer vk_bad"})
+        assert r.status_code == 401
+        auth = {"Authorization": "Bearer vk_good"}
+        init = await _rpc(
+            c,
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
+            },
+            auth,
+        )
+        assert init["result"]["serverInfo"]["name"] == "Virelo"
+        res = await _rpc(c, "tools/call", {"name": "list_workspaces", "arguments": {}}, auth)
+    assert not res["result"].get("isError"), res
+    assert seen == [principal]
+    assert str(WS) in json.dumps(res["result"])
+
+
+async def test_principal_must_come_from_an_api_key():
+    """A principal from a browser session (not an API key) is refused even if it somehow reached a tool."""
+    from virelo.api.deps import Principal
+
+    cookie_principal = Principal(user=USER, session=None, via_api_key=False)  # type: ignore[arg-type]
+    ctx = SimpleNamespace(
+        request_context=SimpleNamespace(
+            request=SimpleNamespace(scope={"state": {mcp_server.STATE_KEY: cookie_principal}})
+        )
+    )
+    with pytest.raises(Exception, match="API key"):
+        await mcp_server._principal(ctx)  # type: ignore[arg-type]
+    ctx.request_context.request = None
+    with pytest.raises(Exception, match="API key"):
+        await mcp_server._principal(ctx)  # type: ignore[arg-type]
+
+
+async def test_unexpected_errors_are_not_leaked(as_user, monkeypatch):
+    from virelo.api.routers import jobs
+
+    async def broken(job_id, p):
+        raise RuntimeError("password=hunter2 at postgres:5432")
+
+    monkeypatch.setattr(jobs, "get_job", broken)
+    async with Client(mcp_server.build_server()) as c:
+        r = await c.call_tool("job_status", {"job_id": str(uuid.uuid4())})
+    assert r.is_error and "hunter2" not in r.content[0].text and "Internal error" in r.content[0].text

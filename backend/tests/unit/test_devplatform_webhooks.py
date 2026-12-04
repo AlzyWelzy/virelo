@@ -82,6 +82,8 @@ def test_new_secret_and_hint():
     assert wh.new_secret() != s
     hint = wh.secret_hint(s)
     assert hint.startswith(s[:10]) and hint.endswith("…") and len(hint) <= 16
+    # A custom secret (no prefix) reveals only 4 characters.
+    assert wh.secret_hint("my-own-long-secret-value-123") == "my-o…"
 
 
 def test_secret_encrypted_with_per_webhook_purpose(tmp_path, monkeypatch):
@@ -316,3 +318,121 @@ def test_retry_schedule_spans_about_a_day():
     assert wh.RETRY_SCHEDULE[0] == 0
     assert list(wh.RETRY_SCHEDULE) == sorted(wh.RETRY_SCHEDULE)
     assert 18 * 3600 <= total <= 26 * 3600
+
+
+# ---------------------------------------------------------------------------- review hardening
+
+
+def test_verify_never_raises_on_hostile_headers():
+    body = b"{}"
+    for header in ("t=1,v1=é", "t=١٢٣,v1=ab", "t=,v1=", "v1=abc", "t=abc,v1=abc", "", "t=1"):
+        assert wh.verify(SECRET, body, header) is False
+    # Whitespace around parts is tolerated.
+    good = wh.sign(SECRET, body).replace(",", ", ")
+    assert wh.verify(SECRET, body, good)
+
+
+async def test_dns_rebinding_is_refused_at_delivery_time(monkeypatch):
+    """The name resolves to a public address when the webhook is saved and to a private one at delivery:
+    the guarded transport resolves again at connect time and refuses."""
+    import asyncio
+    import socket
+
+    answers = iter(["93.184.215.14", "10.0.0.5", "10.0.0.5"])
+    asked: list[str] = []
+
+    async def fake_getaddrinfo(self, host, port, *a, **kw):
+        asked.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), port or 0))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", fake_getaddrinfo)
+    assert await wh.check_url("https://rebind.example/hook") == "https://rebind.example/hook"
+    res = await wh.attempt("https://rebind.example/hook", SECRET, PAYLOAD, delivery_id="d", attempt_no=1)
+    assert not res.ok and res.status is None
+    assert "private or internal" in res.error
+    assert asked[:2] == ["rebind.example", "rebind.example"]
+
+
+async def test_attempt_has_an_overall_deadline(monkeypatch):
+    """A receiver that trickles its response cannot hold the attempt open past the deadline."""
+    import asyncio
+
+    monkeypatch.setattr(wh, "ATTEMPT_DEADLINE_S", 0.3)
+
+    async def trickle():
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"."
+
+    async def handler(request):
+        return httpx.Response(200, content=trickle())
+
+    monkeypatch.setattr(wh, "MAX_RESPONSE_BYTES", 10**9)
+    res = await wh.attempt(
+        "https://h.example/x",
+        SECRET,
+        PAYLOAD,
+        delivery_id="d",
+        attempt_no=1,
+        transport=httpx.MockTransport(handler),
+    )
+    assert not res.ok and "Timed out" in res.error
+
+
+async def test_unexpected_client_errors_never_raise():
+    def boom(request):
+        raise RuntimeError("unexpected")
+
+    res = await wh.attempt(
+        "https://h.example/x",
+        SECRET,
+        PAYLOAD,
+        delivery_id="d",
+        attempt_no=1,
+        transport=httpx.MockTransport(boom),
+    )
+    assert not res.ok and "RuntimeError" in res.error
+
+
+async def test_delivery_that_cannot_be_queued_is_marked_failed(monkeypatch):
+    import virelo.temporal_client as tc
+
+    async def down():
+        raise ConnectionError("temporal is down")
+
+    marked: list[uuid.UUID] = []
+
+    async def mark(did):
+        marked.append(did)
+
+    monkeypatch.setattr(tc, "get_client", down)
+    monkeypatch.setattr(wh, "_mark_unqueued", mark)
+    did = uuid.uuid4()
+    assert await wh.start_delivery(did) is False
+    assert marked == [did]
+
+
+def test_hook_output_never_contains_the_secret():
+    from types import SimpleNamespace
+
+    from virelo.api.routers.webhooks import hook_out
+
+    h = SimpleNamespace(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        name="n",
+        url="https://h.example/x",
+        events=["*"],
+        active=True,
+        disabled_reason="",
+        failure_count=0,
+        secret_hint="whsec_abcd…",
+        secret_enc=b"ciphertext",
+        last_success_at=None,
+        last_failure_at=None,
+        created_at=None,
+        updated_at=None,
+    )
+    out = hook_out(h)  # type: ignore[arg-type]
+    assert "secret" not in out and "secret_enc" not in out
+    assert "ciphertext" not in json.dumps(out)

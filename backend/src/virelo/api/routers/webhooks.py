@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from virelo.api.deps import Principal, client_ip, current_principal
+from virelo.api.deps import Principal, client_ip, current_principal, rate_limit
 from virelo.api.routers.workspaces import MANAGERS, my_role
 from virelo.db import db_session
 from virelo.db.models_devplatform import Webhook, WebhookDelivery, WorkspaceEvent
@@ -27,6 +27,7 @@ from virelo.services.events import EVENT_TYPES, envelope, validate_filters
 router = APIRouter(tags=["webhooks"])
 
 MAX_WEBHOOKS_PER_WORKSPACE = 25
+MANUAL_SENDS_PER_MINUTE = 20
 
 
 def hook_out(h: Webhook) -> dict[str, Any]:
@@ -85,6 +86,11 @@ async def _hook(s, hook_id: uuid.UUID) -> Webhook:
     if h is None:  # RLS: other workspaces' webhooks (and, for members, all webhooks) look missing
         raise HTTPException(404, "Webhook not found")
     return h
+
+
+async def _send_limit(p: Principal) -> None:
+    """Manual sends (test pings, redeliveries) are rate limited so a webhook cannot be used to flood a URL."""
+    await rate_limit(f"webhook-send:{p.user.id}", MANUAL_SENDS_PER_MINUTE, 60)
 
 
 async def _checked_url(url: str) -> str:
@@ -205,6 +211,10 @@ async def update_webhook(
     hook_id: uuid.UUID, body: WebhookPatch, request: Request, p: Principal = Depends(current_principal)
 ) -> dict:
     events = _checked_filters(body.events) if body.events is not None else None
+    # Authorise before resolving the URL, so outsiders cannot use this endpoint as a DNS/SSRF oracle.
+    async with db_session(p.user.id) as s:
+        h = await _hook(s, hook_id)
+        await _manager(s, h.workspace_id, p)
     url = await _checked_url(body.url) if body.url is not None else None
     async with db_session(p.user.id) as s:
         h = await _hook(s, hook_id)
@@ -293,6 +303,7 @@ async def ping(hook_id: uuid.UUID, p: Principal = Depends(current_principal)) ->
     async with db_session(p.user.id) as s:
         h = await _hook(s, hook_id)
         await _manager(s, h.workspace_id, p)
+        await _send_limit(p)
         if not h.active:
             raise HTTPException(409, "Switch the webhook on before sending a test event.")
         body = envelope(
@@ -361,6 +372,7 @@ async def redeliver(
     """Send the same event again, now, as a new delivery with a single attempt."""
     async with db_session(p.user.id) as s:
         old = await _delivery(s, delivery_id, p)
+        await _send_limit(p)
         h = await _hook(s, old.webhook_id)
         if not h.active:
             raise HTTPException(409, "Switch the webhook on before redelivering.")
@@ -407,7 +419,7 @@ async def list_events(
         q = select(WorkspaceEvent).where(WorkspaceEvent.workspace_id == ws_id)
         if type:
             q = (
-                q.where(WorkspaceEvent.type.startswith(type[:-1]))
+                q.where(WorkspaceEvent.type.startswith(type[:-1], autoescape=True))
                 if type.endswith(".*")
                 else q.where(WorkspaceEvent.type == type)
             )

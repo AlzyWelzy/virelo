@@ -232,3 +232,49 @@ export type SearchHit = {
 export type SearchResponse = { query: string; results: SearchHit[] };
 
 export const isIndexing = (s: DocumentStatus) => s === "pending" || s === "processing";
+
+/* ------------------------------------------------------------------ webhooks */
+
+export type Webhook = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  url: string;
+  /** Exact event types, "prefix.*" or "*". */
+  events: string[];
+  active: boolean;
+  disabled_reason: string;
+  failure_count: number;
+  secret_hint: string;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  /** Only in the answers to create and rotate-secret. */
+  secret?: string;
+};
+
+export type WebhookDeliveryStatus = "pending" | "retrying" | "succeeded" | "failed" | "cancelled";
+
+export type WebhookDelivery = {
+  id: string;
+  webhook_id: string;
+  event_id: string | null;
+  event_type: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  max_attempts: number;
+  response_status: number | null;
+  error: string;
+  duration_ms: number | null;
+  redelivery_of: string | null;
+  created_at: string | null;
+  last_attempt_at: string | null;
+  next_attempt_at: string | null;
+  finished_at: string | null;
+  /** Only when fetching one delivery. */
+  payload?: Record<string, unknown>;
+  response_body?: string;
+};
+
+export type WebhookEventType = { type: string; description: string };

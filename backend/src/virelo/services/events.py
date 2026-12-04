@@ -105,13 +105,16 @@ def _bounded(data: dict[str, Any]) -> dict[str, Any]:
 
 
 async def emit_event(
-    workspace_id: uuid.UUID | str, type_: str, data: dict[str, Any] | None = None
+    workspace_id: uuid.UUID | str | None, type_: str, data: dict[str, Any] | None = None
 ) -> uuid.UUID | None:
     """Record an event and queue webhook deliveries for it. Returns the event id (None if it failed)."""
     from virelo.db.models_devplatform import Webhook, WorkspaceEvent
     from virelo.services import webhooks as wh
 
-    ws = uuid.UUID(str(workspace_id))
+    if workspace_id is None:  # installation-level work (no workspace) has no subscribers
+        return None
+    ws = workspace_id if isinstance(workspace_id, uuid.UUID) else uuid.UUID(str(workspace_id))
+    ids: list[uuid.UUID] = []
     try:
         payload = _bounded(dict(data or {}))
         async with db_session(is_admin=True) as s:

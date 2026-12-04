@@ -15,6 +15,7 @@ or a private network, not even through DNS rebinding. Redirects are not followed
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -43,6 +44,9 @@ RETRY_SCHEDULE: tuple[int, ...] = (0, 30, 120, 600, 1800, 3600, 3 * 3600, 6 * 36
 # Consecutive deliveries that fail after all retries before a webhook is switched off.
 AUTO_DISABLE_AFTER = 5
 TIMEOUT_S = 15.0
+# Hard cap on one whole attempt (connect + send + reading the capped response), so a receiver that trickles
+# its answer cannot hold an attempt open until the activity times out and is retried.
+ATTEMPT_DEADLINE_S = 30.0
 MAX_RESPONSE_BYTES = 2048
 USER_AGENT = f"Virelo-Webhooks/{__version__}"
 
@@ -55,7 +59,12 @@ def new_secret() -> str:
 
 
 def secret_hint(secret: str) -> str:
-    return secret[: len(SECRET_PREFIX) + 4] + "…"
+    """A recognisable but useless fragment: the whsec_ prefix (if any) plus 4 characters.
+
+    A secret the user chose has no prefix, so only its first 4 characters are shown, never 10.
+    """
+    head = SECRET_PREFIX if secret.startswith(SECRET_PREFIX) else ""
+    return head + secret[len(head) : len(head) + 4] + "…"
 
 
 def secret_purpose(webhook_id: uuid.UUID) -> str:
@@ -79,15 +88,20 @@ def sign(secret: str, body: bytes, timestamp: int | None = None) -> str:
 
 def verify(secret: str, body: bytes, header: str, tolerance_s: int = SIGNATURE_TOLERANCE_S) -> bool:
     """Reference verifier (the SDKs ship the same logic)."""
-    try:
-        parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
-        t = int(parts["t"])
-    except (KeyError, ValueError):
+    t: int | None = None
+    candidates: list[bytes] = []
+    for part in (header or "").split(","):
+        k, _, v = part.strip().partition("=")
+        if k == "t":
+            if not v.isascii() or not v.isdigit():
+                return False
+            t = int(v)
+        elif k == "v1" and v:
+            # Compare bytes: hmac.compare_digest raises TypeError on non-ASCII str input.
+            candidates.append(v.encode("utf-8", "replace"))
+    if t is None or not candidates or abs(time.time() - t) > tolerance_s:
         return False
-    if abs(time.time() - t) > tolerance_s:
-        return False
-    expected = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
-    candidates = [v for k, v in (p.split("=", 1) for p in header.split(",") if "=" in p) if k == "v1"]
+    expected = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest().encode()
     return any(hmac.compare_digest(expected, c) for c in candidates)
 
 
@@ -167,7 +181,30 @@ async def start_delivery(delivery_id: uuid.UUID) -> bool:
         return True
     except Exception as e:
         log.warning("could not start webhook delivery %s: %s", delivery_id, type(e).__name__)
+        await _mark_unqueued(delivery_id)
         return False
+
+
+async def _mark_unqueued(delivery_id: uuid.UUID) -> None:
+    """A delivery whose workflow could not be started is marked failed, so it can be redelivered."""
+    from sqlalchemy import func, update
+
+    from virelo.db import db_session
+    from virelo.db.models_devplatform import WebhookDelivery
+
+    try:
+        async with db_session(is_admin=True) as s:
+            await s.execute(
+                update(WebhookDelivery)
+                .where(WebhookDelivery.id == delivery_id, WebhookDelivery.status == "pending")
+                .values(
+                    status="failed",
+                    error="Could not be queued (the delivery system was unavailable). Redeliver it to retry.",
+                    finished_at=func.now(),
+                )
+            )
+    except Exception:
+        log.exception("could not mark webhook delivery %s as failed", delivery_id)
 
 
 async def prune_deliveries(s, workspace_id: uuid.UUID, cutoff: datetime) -> None:
@@ -221,6 +258,17 @@ async def attempt(
     }
     start = time.monotonic()
     try:
+        async with asyncio.timeout(ATTEMPT_DEADLINE_S):
+            return await _send(url, body, headers, transport, start)
+    except TimeoutError:
+        ms = int((time.monotonic() - start) * 1000)
+        return AttemptResult(False, None, "", f"Timed out after {int(ATTEMPT_DEADLINE_S)} s", ms)
+
+
+async def _send(
+    url: str, body: bytes, headers: dict[str, str], transport: httpx.AsyncBaseTransport | None, start: float
+) -> AttemptResult:
+    try:
         async with (
             httpx.AsyncClient(
                 timeout=httpx.Timeout(TIMEOUT_S),
@@ -249,3 +297,7 @@ async def attempt(
         if "private or internal" in msg:
             msg = "Refused: the host now resolves to a private or internal address."
         return AttemptResult(False, None, "", f"{type(e).__name__}: {msg}"[:500], ms)
+    except Exception as e:  # never let an unexpected client error fail the activity
+        log.warning("webhook attempt failed unexpectedly: %s", type(e).__name__)
+        ms = int((time.monotonic() - start) * 1000)
+        return AttemptResult(False, None, "", f"Delivery error: {type(e).__name__}", ms)

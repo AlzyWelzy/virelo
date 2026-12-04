@@ -34,10 +34,9 @@ def _parse(header: str) -> tuple[int, list[str]]:
     for part in (header or "").split(","):
         k, _, v = part.strip().partition("=")
         if k == "t":
-            try:
-                t = int(v)
-            except ValueError as e:
-                raise WebhookSignatureError("Malformed timestamp in the signature header") from e
+            if not (v.isascii() and v.isdigit()):
+                raise WebhookSignatureError("Malformed timestamp in the signature header")
+            t = int(v)
         elif k == "v1" and v:
             sigs.append(v)
     if t is None or not sigs:
@@ -59,7 +58,8 @@ def verify_signature(
     if tolerance and abs(current - t) > tolerance:
         raise WebhookSignatureError("The signature timestamp is outside the tolerance (possible replay)")
     expected = compute_signature(secret, raw, t)
-    if not any(hmac.compare_digest(expected, s) for s in sigs):
+    # Compare bytes: hmac.compare_digest raises TypeError for non-ASCII str input.
+    if not any(hmac.compare_digest(expected.encode(), s.encode("utf-8", "replace")) for s in sigs):
         raise WebhookSignatureError("The signature does not match")
 
 

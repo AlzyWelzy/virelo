@@ -92,6 +92,8 @@ def test_signature_matches_server_algorithm():
         _header(secret="whsec_other"),
         _header(t=int(time.time()) - 3600),
         _header(body=BODY + b" "),
+        f"t={int(time.time())},v1=\u00e9\u00e9",  # non-ASCII signature must not raise TypeError
+        "t=\u0661\u0662\u0663,v1=00",  # non-ASCII digits
     ],
 )
 def test_construct_event_rejects_bad_signatures(header):

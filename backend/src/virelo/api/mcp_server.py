@@ -56,14 +56,15 @@ T = TypeVar("T")
 
 
 async def _principal(ctx: Context) -> Principal:
+    """The API-key principal that ApiKeyAuth put in the request scope.
+
+    There is deliberately no fallback to `load_principal`: that would also accept a browser session cookie,
+    and this endpoint must only ever act for an API key.
+    """
     req = ctx.request_context.request
-    p = None
-    if req is not None:
-        state = getattr(req, "scope", {}).get("state") or {}
-        p = state.get(STATE_KEY)
-        if p is None and isinstance(req, Request):
-            p = await load_principal(req)
-    if p is None:
+    state = (getattr(req, "scope", None) or {}).get("state") or {}
+    p = state.get(STATE_KEY)
+    if not isinstance(p, Principal) or not p.via_api_key:
         raise ToolError("Not authenticated. Send a Virelo API key as 'Authorization: Bearer vk_...'.")
     return p
 
@@ -112,6 +113,12 @@ def tool_errors[T](fn: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T
             return await fn(*a, **kw)
         except HTTPException as e:
             raise ToolError(_detail(e)) from e
+        except ToolError:
+            raise
+        except Exception as e:
+            # Never hand internal details (SQL, stack traces, host names) to the client.
+            log.exception("MCP tool %s failed", fn.__name__)
+            raise ToolError("Internal error while running this tool.") from e
 
     return wrapper
 

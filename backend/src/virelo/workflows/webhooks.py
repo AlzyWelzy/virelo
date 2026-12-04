@@ -15,6 +15,7 @@ from datetime import timedelta
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from sqlalchemy import func
@@ -104,6 +105,16 @@ async def webhook_attempt(inp: AttemptInput) -> AttemptOutcome:
         return AttemptOutcome(True, "failed", max_attempts)
 
 
+@activity.defn
+async def webhook_give_up(delivery_id: str) -> None:
+    """Close a delivery whose attempts errored out without recording an outcome."""
+    async with db_session(is_admin=True) as s:
+        d = await s.get(WebhookDelivery, uuid.UUID(delivery_id), with_for_update=True)
+        if d is not None and d.status not in TERMINAL:
+            d.status, d.finished_at, d.next_attempt_at = "failed", func.now(), None
+            d.error = d.error or "Delivery could not be completed."
+
+
 ATTEMPT_ACTIVITY = dict(
     start_to_close_timeout=timedelta(seconds=90),
     retry_policy=RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5)),
@@ -112,20 +123,45 @@ ATTEMPT_ACTIVITY = dict(
 
 @workflow.defn(name="WebhookDelivery")
 class WebhookDeliveryWorkflow:
+    def __init__(self) -> None:
+        # Learned from the first recorded outcome (1 for pings and redeliveries).
+        self._max_attempts = len(wh.RETRY_SCHEDULE)
+
     @workflow.run
     async def run(self, delivery_id: str) -> str:
+        # Deterministic: the only inputs are activity results and the constant retry schedule; time passes
+        # only through workflow.sleep.
         n = 1
-        out: AttemptOutcome = await workflow.execute_activity(
-            webhook_attempt, AttemptInput(delivery_id, n), **ATTEMPT_ACTIVITY
-        )
+        out = await self._attempt(delivery_id, n)
         while not out.done and n < out.max_attempts:
             await workflow.sleep(timedelta(seconds=wh.RETRY_SCHEDULE[min(n, len(wh.RETRY_SCHEDULE) - 1)]))
             n += 1
-            out = await workflow.execute_activity(
+            out = await self._attempt(delivery_id, n)
+        if not out.done:  # the last attempt could not even record its outcome (database down)
+            await self._give_up(delivery_id)
+            return "failed"
+        return out.status
+
+    async def _attempt(self, delivery_id: str, n: int) -> AttemptOutcome:
+        try:
+            out: AttemptOutcome = await workflow.execute_activity(
                 webhook_attempt, AttemptInput(delivery_id, n), **ATTEMPT_ACTIVITY
             )
-        return out.status
+        except ActivityError:
+            # The activity itself kept failing (e.g. the database was unreachable): count it as a failed
+            # attempt and carry on with the schedule instead of failing the workflow with the row stuck.
+            workflow.logger.warning("webhook attempt %s of delivery %s errored", n, delivery_id)
+            return AttemptOutcome(False, "retrying", self._max_attempts)
+        if out.max_attempts:
+            self._max_attempts = out.max_attempts
+        return out
+
+    async def _give_up(self, delivery_id: str) -> None:
+        try:
+            await workflow.execute_activity(webhook_give_up, delivery_id, **ATTEMPT_ACTIVITY)
+        except ActivityError:
+            workflow.logger.error("could not mark webhook delivery %s as failed", delivery_id)
 
 
 WEBHOOK_WORKFLOWS = [WebhookDeliveryWorkflow]
-WEBHOOK_ACTIVITIES = [webhook_attempt]
+WEBHOOK_ACTIVITIES = [webhook_attempt, webhook_give_up]
