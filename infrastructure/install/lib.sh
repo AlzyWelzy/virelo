@@ -117,6 +117,11 @@ compose_profiles() { # compose_profiles "gpu,cpu" ARGS...: docker compose with e
   local args=(--project-directory "$VIRELO_ROOT" -f "$VIRELO_ROOT/compose.yaml") p
   release_mode && args+=(-f "$VIRELO_ROOT/compose.release.yaml")
   for p in ${list//,/ }; do args+=(--profile "$p"); done
+  # Release mode runs only the verified, signed images: never build one locally, whatever the compose version
+  # makes of the overlay's `build: !reset null`.
+  if release_mode && [[ ${1:-} =~ ^(up|create|run)$ ]]; then
+    set -- "$1" --no-build "${@:2}"
+  fi
   docker compose "${args[@]}" --env-file "$VIRELO_ENV_FILE" -p virelo "$@"
 }
 
