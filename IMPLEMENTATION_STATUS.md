@@ -1,6 +1,6 @@
 # Implementation status
 
-Milestone 1 (M1) state as of 2026-12-04, measured on the reference server (2× NVIDIA L4 24 GB, 16 vCPU,
+Milestone 1 (M1) and milestone 2 (M2) state as of 2026-12-04, measured on the reference server (2× NVIDIA L4 24 GB, 16 vCPU,
 60 GB RAM, Ubuntu 26.04).
 
 - **VERIFIED** means it was exercised on that server and the evidence is given.
@@ -21,6 +21,22 @@ Nothing on this page is assumed.
 | 7 | Jobs survive restarts | **VERIFIED** | `infrastructure/tests/durability.sh` runs `docker kill` on the worker mid-run. The run resumes, ends `succeeded`, and exactly one assistant message is saved. |
 | 8 | Isolation | **VERIFIED** | Postgres RLS test `tests/sql/rls_isolation.sql` reports PASS. e2e checks that another user gets 404 for the conversation, workspace, run, run events, delete, members and post; a cross-site Origin is refused (403); `/admin` and `/ops/*` refuse non-admins and non-MFA sessions. |
 | 9 | This file | **VERIFIED** | — |
+
+## M2 (knowledge, files, jobs, research, specialists)
+
+| Area | Status | Evidence |
+|------|--------|----------|
+| Schema 0003 (assets, uploads, jobs, usage, models, knowledge) with RLS | **VERIFIED** | Migration applied on the server; `tests/sql/rls_isolation.sql` extended to every new table (other user sees/changes nothing, cannot plant chunks; users cannot write usage events or the model registry) → PASS. |
+| Job system (per-resource Temporal queues) | **VERIFIED (startup)** | Worker serves `virelo-main` + gpu1-media, gpu1-speech, gpu1-embed, cpu-media, cpu-default, downloads. End-to-end job runs: see the knowledge row. |
+| Web search (SearXNG) and browser service | **VERIFIED** | e2e `test_research_agents.py`: the agent calls `web_search` and answers with a cited URL. The browser service passed 98 isolation tests (internal IPs, rebinding, redirects, subresources, WebSockets all refused). Both run on an internal `research` network plus egress-only internet; they have no route to backend services. |
+| Supervisor delegation to specialists | **VERIFIED** | Same e2e: `delegate` → planner specialist, result returned, `usage.delegations == 1`. Unit tests cover limits (4 per turn, depth 1). |
+| Durability after the specialist refactor | **VERIFIED** | `durability.sh` (worker killed mid-run) passes; M1 e2e passes. |
+| Assets and chunked uploads | **VERIFIED** | e2e `test_m2_flow.py`: byte-identical download, sha256, Range (206), HTML/SVG served as attachments, a two-part upload (32 MB + 1 MB) with resume status, `parts_missing` 409, abort, delete; another user gets 404 everywhere. |
+| Knowledge base: ingest, hybrid search, rerank | **VERIFIED** | Same test: Markdown and DOCX indexed through `knowledge.ingest` jobs (BGE-M3 on TEI, GPU1); the right document ranks first for two queries; reindex bumps the version; deleted documents disappear from results; the other user's searches see nothing. |
+| Grounded chat | **VERIFIED** | The agent calls `search_knowledge` and answers with the port and year from the uploaded file. |
+| API keys | **VERIFIED** | Shown once; act as the user (own workspace 200, other 404); cannot mint keys (403); revoked → 401. |
+| Model registry, capacity, usage events | **VERIFIED** | `/api/admin/models` lists catalog entries with on-disk status; `/api/admin/capacity` reports queues and disk; `embedding_chars` and `llm_tokens` usage rows recorded. |
+| Files and Knowledge web pages | PARTLY VERIFIED | Typecheck/build pass; flows exercised against a mock API in headless Chromium. Not yet against the live backend. |
 
 ## Components
 
@@ -58,5 +74,5 @@ Nothing on this page is assumed.
 1. **Egress for `fetch_url`.** The worker shares a network with internal services. Connections are pinned to checked public IPs, but a dedicated egress proxy or network would be defence in depth.
 2. **Single-host backups.** Backups sit on the same disk. Copy `/srv/virelo/backups/restic` and `secrets/restic.password` elsewhere; offsite backups are not built.
 3. **Client IP behind non-Cloudflare proxies.** Rate limits key on `CF-Connecting-IP`; another reverse proxy must strip that header (docs/cloudflare-tunnel.md).
-4. **GPU1 idle** until M2/M3 (embeddings, image, voice).
+4. **GPU1** now serves embeddings and reranking (TEI, ~1.4 GB each); image, video and voice come with the media services.
 5. **Not built yet:** OIDC SSO, BYO external API keys, tus uploads, RAG, image/voice/video, multi-agent system, coding sandbox, Community Hub (see ROADMAP.md).
