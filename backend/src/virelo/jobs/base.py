@@ -109,5 +109,12 @@ def job_kind(
     return deco
 
 
+def kind_available(kind: JobKind) -> bool:
+    """GPU queues have no backing services (ComfyUI, speech) on CPU-only installs."""
+    from virelo.config import get_settings
+
+    return not (QUEUES[kind.queue]["resource"].startswith("gpu") and get_settings().gpu_count <= 0)
+
+
 class JobFailed(Exception):
     """Raise from a handler for a clean, non-retryable failure with a user-facing message."""

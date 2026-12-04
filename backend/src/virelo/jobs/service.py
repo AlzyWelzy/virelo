@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Job, RunStatus
-from virelo.jobs.base import KINDS
+from virelo.jobs.base import KINDS, kind_available
 
 ACTIVE = (RunStatus.queued, RunStatus.running)
 # Defaults an administrator can override per user (users.quotas).
@@ -83,6 +83,8 @@ async def create_job(
     kind = KINDS.get(kind_name)
     if kind is None:
         raise HTTPException(400, f"Unknown job kind '{kind_name}'")
+    if not kind_available(kind):
+        raise HTTPException(409, f"'{kind_name}' needs a GPU, and this installation runs in CPU mode.")
     try:
         inp = kind.input_model.model_validate(payload)
     except Exception as e:

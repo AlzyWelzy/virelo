@@ -17,7 +17,7 @@ from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
 from virelo.db.models import Job
-from virelo.jobs.base import KINDS, QUEUES
+from virelo.jobs.base import KINDS, QUEUES, kind_available
 from virelo.jobs.service import ACTIVE, create_job, job_out
 from virelo.temporal_client import get_client
 
@@ -37,6 +37,7 @@ async def kinds(p: Principal = Depends(current_principal)) -> list[dict]:
             "kind": k.name,
             "queue": k.queue,
             "about": k.about,
+            "available": kind_available(k),
             "input_schema": k.input_model.model_json_schema(),
         }
         for k in KINDS.values()

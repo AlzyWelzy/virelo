@@ -37,8 +37,9 @@ def test_media_flow(owner_db):  # noqa: F811
     ws = alice.get("/api/auth/me").json()["workspaces"][0]["id"]
     bob_ws = bob.get("/api/auth/me").json()["workspaces"][0]["id"]
 
-    kinds = {k["name"]: k for k in alice.get("/api/jobs/kinds").json()}
+    kinds = {k["kind"]: k for k in alice.get("/api/jobs/kinds").json()}
     assert kinds["image.generate"]["queue"] == "gpu1-media" and kinds["speech.tts"]["queue"] == "gpu1-speech"
+    assert kinds["image.generate"]["available"] and kinds["knowledge.ingest"]["available"]
 
     # --- text to image (fast model), fixed seed recorded in provenance
     j = wait_job(

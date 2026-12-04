@@ -135,3 +135,16 @@ def test_link_comfy_files(tmp_path, monkeypatch):
     assert link.read_bytes() == b"w"
     assert registry.link_comfy_files("flux.1-schnell")  # idempotent
     assert registry.link_comfy_files("gpt-oss-20b") == []
+
+
+def test_gpu_kinds_unavailable_in_cpu_mode(monkeypatch):
+    from types import SimpleNamespace
+
+    from virelo import config
+    from virelo.jobs.base import kind_available
+
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(gpu_count=0))
+    assert not kind_available(KINDS["image.generate"]) and not kind_available(KINDS["speech.tts"])
+    assert kind_available(KINDS["knowledge.ingest"])
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(gpu_count=2))
+    assert kind_available(KINDS["video.generate"])
