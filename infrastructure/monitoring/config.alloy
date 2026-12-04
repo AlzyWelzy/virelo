@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ship container logs of the Virelo stack to Loki.
+discovery.docker "virelo" {
+  host = "tcp://socket-proxy:2375"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=virelo"]
+  }
+}
+discovery.relabel "virelo" {
+  targets = discovery.docker.virelo.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+loki.source.docker "virelo" {
+  host       = "tcp://socket-proxy:2375"
+  targets    = discovery.relabel.virelo.output
+  forward_to = [loki.write.local.receiver]
+}
+loki.write "local" {
+  endpoint { url = "http://loki:3100/loki/api/v1/push" }
+}

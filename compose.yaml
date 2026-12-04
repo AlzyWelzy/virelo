@@ -1,0 +1,452 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Virelo stack. Start with ./install.sh (or infrastructure/install/stack.sh up).
+# Every port binds to 127.0.0.1; put a tunnel or reverse proxy in front for remote access.
+
+name: virelo
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: virelo/backend:local
+  restart: unless-stopped
+  # Least privilege: containers get only the settings they use, never the whole env file. The database
+  # owner credentials (which bypass row-level security) go to the migrate job alone.
+  environment: &backend-env
+    VIRELO_PUBLIC_URL: ${VIRELO_PUBLIC_URL:-http://localhost:8080}
+    VIRELO_SIGNUP_MODE: ${VIRELO_SIGNUP_MODE:-approval}
+    VIRELO_SESSION_SECRET: ${VIRELO_SESSION_SECRET:?run install.sh}
+    VIRELO_INITIAL_ADMIN_EMAIL: ${VIRELO_INITIAL_ADMIN_EMAIL:-}
+    VIRELO_GPU_COUNT: ${VIRELO_GPU_COUNT:-0}
+    VIRELO_DATABASE_URL: postgresql+psycopg://virelo_app:${VIRELO_DB_APP_PASSWORD}@postgres:5432/virelo
+    VIRELO_VALKEY_URL: redis://valkey:6379/0
+    VIRELO_TEMPORAL_ADDRESS: temporal:7233
+    VIRELO_LLM_BASE_URL: ${VIRELO_LLM_BASE_URL:-http://llm:8000/v1}
+    VIRELO_S3_ENDPOINT: http://seaweedfs:8333
+    VIRELO_SECRETS_DIR: /run/virelo-secrets
+    VIRELO_MODELS_DIR: /models
+    HF_HOME: /models/hf
+  volumes:
+    - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
+    - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
+  networks: [backend]
+  logging: &logging
+    driver: json-file
+    options: { max-size: 20m, max-file: "5" }
+
+services:
+  # ---------------------------------------------------------------- edge
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.4.2
+    restart: unless-stopped
+    environment: { CONTAINERS: 1, NETWORKS: 1, SERVICES: 0, TASKS: 0, POST: 0 }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    networks: [socket]
+    logging: *logging
+    mem_limit: 64m
+
+  traefik:
+    image: traefik:v3.8.0
+    restart: unless-stopped
+    depends_on: [socket-proxy]
+    command:
+      - --entrypoints.web.address=:8000
+      - --entrypoints.web.forwardedHeaders.insecure=true
+      - --entrypoints.web.http.aliasHeadersStrategy=delete
+      - --global.checkNewVersion=false
+      - --global.sendAnonymousUsage=false
+      - --entrypoints.web.transport.respondingTimeouts.readTimeout=0
+      - --providers.docker=true
+      - --providers.docker.endpoint=tcp://socket-proxy:2375
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=virelo_edge
+      - --providers.docker.constraints=Label(`virelo.stack`,`virelo`)
+      - --api.dashboard=true
+      - --api.basePath=/ops/traefik
+      - --ping=true
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entryPoint=web
+      - --accesslog=true
+      - --accesslog.format=json
+      - --log.level=INFO
+    ports: ["127.0.0.1:${VIRELO_HTTP_PORT:-8080}:8000"]
+    networks: [edge, socket]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.traefik.rule: PathPrefix(`/ops/traefik`)
+      traefik.http.routers.traefik.service: api@internal
+      traefik.http.routers.traefik.middlewares: virelo-superadmin@docker
+    logging: *logging
+    mem_limit: 256m
+
+  # ---------------------------------------------------------------- data
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg19
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: virelo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: virelo
+      VIRELO_DB_APP_PASSWORD: ${VIRELO_DB_APP_PASSWORD}
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/postgres:/var/lib/postgresql
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=1GB", "-c", "wal_level=replica"]
+    shm_size: 512m
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U virelo -d virelo && psql -U virelo -d virelo -tAc 'select 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    logging: *logging
+    mem_limit: 6g
+
+  valkey:
+    image: valkey/valkey:9.2-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
+    volumes: ["${VIRELO_DATA_DIR:-/srv/virelo}/data/valkey:/data"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+    mem_limit: 1536m
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-latest}
+    restart: unless-stopped
+    command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=1024", "-volume.max=0"]
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/objects:/data
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/config/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && wget -q -S -O /dev/null http://127.0.0.1:8333/status 2>&1 | grep -q 200 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    logging: *logging
+    mem_limit: 2g
+
+  # ---------------------------------------------------------------- durable execution
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.2
+    restart: "no"
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      SQL_PLUGIN: postgres12
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_USER: virelo
+      SQL_PASSWORD: ${POSTGRES_PASSWORD}
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    volumes: ["./infrastructure/temporal/setup-schema.sh:/setup.sh:ro"]
+    networks: [backend]
+    logging: *logging
+
+  temporal:
+    image: temporalio/server:1.32.2
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      temporal-schema: { condition: service_completed_successfully }
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: virelo
+      POSTGRES_PWD: ${POSTGRES_PASSWORD}
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig/virelo.yaml
+      BIND_ON_IP: 0.0.0.0
+      TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
+    volumes: ["./infrastructure/temporal/dynamicconfig:/etc/temporal/dynamicconfig:ro"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7243/api/v1/system-info"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    logging: *logging
+    mem_limit: 2g
+
+  temporal-namespace:
+    image: temporalio/admin-tools:1.32.2
+    restart: "no"
+    depends_on: { temporal: { condition: service_healthy } }
+    entrypoint: ["/bin/sh", "-c", "temporal operator namespace describe -n virelo --address temporal:7233 >/dev/null 2>&1 || temporal operator namespace create -n virelo --retention 720h --address temporal:7233"]
+    networks: [backend]
+    logging: *logging
+
+  temporal-ui:
+    image: temporalio/ui:2.59.0
+    restart: unless-stopped
+    depends_on: { temporal: { condition: service_healthy } }
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_UI_PUBLIC_PATH: /ops/temporal
+      TEMPORAL_DEFAULT_NAMESPACE: virelo
+      TEMPORAL_CORS_ORIGINS: ${VIRELO_PUBLIC_URL}
+    networks: [backend, edge]
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.temporal-ui.rule: PathPrefix(`/ops/temporal`)
+      traefik.http.routers.temporal-ui.middlewares: virelo-superadmin@docker
+      traefik.http.services.temporal-ui.loadbalancer.server.port: "8080"
+    logging: *logging
+    mem_limit: 256m
+
+  # ---------------------------------------------------------------- AI inference
+  llm:
+    profiles: [gpu]
+    image: vllm/vllm-openai:${VLLM_VERSION:-v0.34.0}
+    restart: unless-stopped
+    environment:
+      HF_HOME: /models/hf
+      HF_HUB_OFFLINE: ${VIRELO_HF_OFFLINE:-1}
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+    entrypoint: ["/bin/bash", "/virelo/llm-entrypoint.sh"]
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
+      - ./infrastructure/inference/llm-entrypoint.sh:/virelo/llm-entrypoint.sh:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/config/llm.env:/virelo/llm.env:ro
+    ipc: host
+    devices: ["nvidia.com/gpu=${VIRELO_LLM_GPU:-0}"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)\""]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 900s
+    logging: *logging
+
+  llm-cpu:
+    profiles: [cpu]
+    image: ghcr.io/ggml-org/llama.cpp:${LLAMACPP_VERSION:-server}
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/virelo/llm-cpu-entrypoint.sh"]
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
+      - ./infrastructure/inference/llm-cpu-entrypoint.sh:/virelo/llm-cpu-entrypoint.sh:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/config/llm.env:/virelo/llm.env:ro
+    networks:
+      backend:
+        aliases: [llm]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 300s
+    logging: *logging
+
+  # ---------------------------------------------------------------- application
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["virelo-cli", "db", "upgrade"]
+    environment:
+      <<: *backend-env
+      VIRELO_DATABASE_OWNER_URL: postgresql+psycopg://virelo:${POSTGRES_PASSWORD}@postgres:5432/virelo
+      VIRELO_DB_APP_PASSWORD: ${VIRELO_DB_APP_PASSWORD}
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    <<: *backend
+    command: ["virelo-api"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
+      seaweedfs: { condition: service_healthy }
+    networks: [backend, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 20s
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.api.rule: PathPrefix(`/api`) || Path(`/docs/api`)
+      traefik.http.routers.api.priority: "100"
+      traefik.http.services.api.loadbalancer.server.port: "8000"
+      # Forward-auth gate for /admin and /ops: only signed-in superadmins with MFA pass.
+      traefik.http.middlewares.virelo-superadmin.forwardauth.address: http://api:8000/api/internal/forward-auth/superadmin
+      traefik.http.middlewares.virelo-superadmin.forwardauth.authResponseHeaders: X-Virelo-User-Email
+    mem_limit: 2g
+
+  worker:
+    <<: *backend
+    command: ["virelo-worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    mem_limit: 4g
+
+  web:
+    build: { context: ./apps/web }
+    image: virelo/web:local
+    restart: unless-stopped
+    depends_on: { api: { condition: service_healthy } }
+    environment: { VIRELO_API_INTERNAL_URL: "http://api:8000" }
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.web.rule: PathPrefix(`/`)
+      traefik.http.routers.web.priority: "1"
+      traefik.http.services.web.loadbalancer.server.port: "3000"
+    logging: *logging
+    mem_limit: 768m
+
+  admin:
+    build: { context: ./apps/admin }
+    image: virelo/admin:local
+    restart: unless-stopped
+    depends_on: { api: { condition: service_healthy } }
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/admin/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.admin.rule: PathPrefix(`/admin`)
+      traefik.http.routers.admin.priority: "50"
+      traefik.http.routers.admin.middlewares: virelo-superadmin@docker
+      traefik.http.services.admin.loadbalancer.server.port: "3000"
+    logging: *logging
+    mem_limit: 512m
+
+  # ---------------------------------------------------------------- observability
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/prometheus:/prometheus
+    networks: [backend, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+    mem_limit: 1g
+
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes: ["/:/host:ro,rslave"]
+    networks: [backend]
+    logging: *logging
+    mem_limit: 128m
+
+  dcgm-exporter:
+    profiles: [gpu]
+    image: nvidia/dcgm-exporter:${DCGM_EXPORTER_VERSION:-4.10.0}
+    restart: unless-stopped
+    cap_add: [SYS_ADMIN]
+    devices: ["nvidia.com/gpu=all"]
+    networks: [backend]
+    logging: *logging
+    mem_limit: 512m
+
+  loki:
+    image: grafana/loki:3.7.9
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/config.yaml"]
+    volumes:
+      - ./infrastructure/monitoring/loki.yaml:/etc/loki/config.yaml:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/loki:/loki
+    networks: [backend]
+    logging: *logging
+    mem_limit: 1g
+
+  alloy:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    # --disable-reporting: Alloy otherwise sends anonymous usage stats to Grafana Labs (FOSS_POLICY: no telemetry).
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
+    depends_on: [socket-proxy]
+    volumes:
+      - ./infrastructure/monitoring/config.alloy:/etc/alloy/config.alloy:ro
+    # Reads container lists and logs through the read-only socket proxy, never the Docker socket itself.
+    networks: [backend, socket]
+    logging: *logging
+    mem_limit: 512m
+
+  grafana:
+    image: grafana/grafana:13.0.14
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: ${VIRELO_PUBLIC_URL}/ops/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: X-Virelo-User-Email
+      GF_AUTH_PROXY_HEADER_PROPERTY: email
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      # No outbound calls: no Gravatar, no external snapshot service, no news feed.
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/grafana:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks: [backend, edge]
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.grafana.rule: PathPrefix(`/ops/grafana`)
+      traefik.http.routers.grafana.middlewares: virelo-superadmin@docker
+      traefik.http.services.grafana.loadbalancer.server.port: "3000"
+    logging: *logging
+    mem_limit: 512m
+
+networks:
+  edge: { name: virelo_edge }
+  backend: { name: virelo_backend }
+  socket: { name: virelo_socket, internal: true }

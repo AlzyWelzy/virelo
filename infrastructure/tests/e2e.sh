@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Run the backend test suites inside the stack (needs a running stack; run as a docker-group user).
+#
+#   infrastructure/tests/e2e.sh            # unit + end-to-end
+#   infrastructure/tests/e2e.sh tests/unit # any pytest arguments
+#
+# The e2e tests create and clean up their own @example.com accounts, so they need the database owner
+# connection that normal app containers do not get. It is passed through the environment, not argv.
+source "$(dirname "$0")/../install/lib.sh"
+cd "$VIRELO_ROOT" || exit 1
+VIRELO_DATABASE_OWNER_URL="postgresql+psycopg://virelo:$(env_get POSTGRES_PASSWORD)@postgres:5432/virelo"
+export VIRELO_DATABASE_OWNER_URL
+args=("$@"); (( ${#args[@]} )) || args=(tests/unit tests/e2e)
+compose run --rm --no-deps --user 0 -e VIRELO_DATABASE_OWNER_URL -e VIRELO_DURABILITY_TEST -e VIRELO_DURABILITY_SIGNAL \
+  -v "$VIRELO_ROOT/backend/tests:/app/tests" api \
+  sh -c 'uv pip install -q pytest pytest-asyncio >/dev/null 2>&1 && pytest -q -p no:cacheprovider -W ignore "$@"' _ "${args[@]}"

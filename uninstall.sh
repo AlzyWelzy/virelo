@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Remove Virelo from this machine.
+#
+#   sudo ./uninstall.sh                    # stop and remove containers and the boot service; keep all data
+#   sudo ./uninstall.sh --remove-images    # also remove Virelo's container images
+#   sudo ./uninstall.sh --purge-data       # ALSO delete $VIRELO_DATA_DIR except backups/ and models/ (asks to confirm)
+#   sudo ./uninstall.sh --purge-everything # delete $VIRELO_DATA_DIR including backups and models
+#
+# Docker, the NVIDIA driver/toolkit and gVisor are left installed: other software may use them.
+source "$(dirname "$0")/infrastructure/install/lib.sh"
+require_root "$@"
+IMAGES=0; PURGE=0; ALL=0; YES=0
+for a in "$@"; do case $a in
+  --remove-images) IMAGES=1 ;; --purge-data) PURGE=1 ;; --purge-everything) PURGE=1; ALL=1 ;;
+  -y|--yes) YES=1 ;; *) fail "unknown option: $a" ;; esac; done
+
+if (( PURGE && ! YES )); then
+  what="$VIRELO_DATA_DIR (databases, files, secrets$( ((ALL)) && echo ', models AND backups'))"
+  warn "This permanently deletes $what. It cannot be undone."
+  read -r -p "Type DELETE to continue: " answer; [[ $answer == DELETE ]] || fail "aborted"
+fi
+
+step "Stopping Virelo"
+systemctl disable --now virelo.service 2>/dev/null || true
+systemctl disable --now virelo-backup.timer 2>/dev/null || true
+rm -f /etc/systemd/system/virelo.service /etc/systemd/system/virelo-backup.{service,timer}
+systemctl daemon-reload
+if [[ -r $VIRELO_ENV_FILE ]]; then
+  down_args=(--remove-orphans); (( IMAGES )) && down_args+=(--rmi all)
+  compose down "${down_args[@]}" || warn "compose down reported errors"
+fi
+ok "Containers and boot service removed"
+
+if (( PURGE )); then
+  step "Deleting data"
+  if (( ALL )); then rm -rf --one-file-system "$VIRELO_DATA_DIR"
+  else find "$VIRELO_DATA_DIR" -mindepth 1 -maxdepth 1 ! -name backups ! -name models -exec rm -rf --one-file-system {} +
+       info "Kept $VIRELO_DATA_DIR/backups and $VIRELO_DATA_DIR/models"; fi
+  ok "Data deleted"
+else
+  info "Data kept in $VIRELO_DATA_DIR. Reinstall with: sudo ./install.sh"
+fi

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Virelo health check. Read-only: it reports problems and how to fix them, and changes nothing.
+#
+#   ./doctor.sh            # run as the install user (member of the docker group) or with sudo
+#   ./doctor.sh --json     # machine-readable summary
+source "$(dirname "$0")/infrastructure/install/lib.sh"
+set +e
+
+JSON=0; [[ ${1:-} == --json ]] && JSON=1
+FAILS=0; WARNS=0; RESULTS=()
+pass_() { RESULTS+=("ok|$1|$2");   (( JSON )) || ok "$1: $2"; }
+warn_() { RESULTS+=("warn|$1|$2"); WARNS=$((WARNS+1)); (( JSON )) || warn "$1: $2"; }
+fail_() { RESULTS+=("fail|$1|$2"); FAILS=$((FAILS+1)); (( JSON )) || printf '    %s✗%s %s: %s\n' "$C_RED" "$C_RESET" "$1" "$2"; }
+section() { (( JSON )) || step "$*"; }
+
+section "Host"
+. /etc/os-release 2>/dev/null; pass_ os "${PRETTY_NAME:-unknown}"
+free_gb=$(df -BG --output=avail "$VIRELO_DATA_DIR" 2>/dev/null | tail -1 | tr -dc 0-9)
+if [[ -z $free_gb ]]; then fail_ disk "$VIRELO_DATA_DIR not found: run sudo ./install.sh"
+elif (( free_gb < 20 )); then fail_ disk "only ${free_gb} GB free on $VIRELO_DATA_DIR"
+elif (( free_gb < 60 )); then warn_ disk "${free_gb} GB free on $VIRELO_DATA_DIR (models and backups need room)"
+else pass_ disk "${free_gb} GB free on $VIRELO_DATA_DIR"; fi
+mem_gb=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo)
+(( mem_gb >= 4 )) && pass_ memory "${mem_gb} GB available" || warn_ memory "only ${mem_gb} GB available"
+
+section "Docker"
+if ! have docker; then fail_ docker "not installed: run sudo ./install.sh"
+elif ! docker info >/dev/null 2>&1; then fail_ docker "daemon not reachable (is it running? is $(id -un) in the docker group?)"
+else pass_ docker "$(docker version --format '{{.Server.Version}}') / compose $(docker compose version --short 2>/dev/null)"; fi
+[[ -r $VIRELO_ENV_FILE ]] && pass_ config "$VIRELO_ENV_FILE" || fail_ config "$VIRELO_ENV_FILE missing or unreadable"
+
+section "GPU"
+mode_profiles=$(env_get VIRELO_PROFILES)
+if [[ $mode_profiles == *gpu* ]]; then
+  if nvidia_driver_loaded; then
+    pass_ driver "$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1), $(gpu_count) GPU(s)"
+    while IFS=, read -r idx name used total temp; do
+      pass_ "gpu$idx" "$name, ${used// /}/${total// /} MiB used, ${temp// /}°C"
+    done < <(nvidia-smi --query-gpu=index,name,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits)
+    if docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L >/dev/null 2>&1; then
+      pass_ gpu-containers "containers can use the GPUs (CDI)"
+    else fail_ gpu-containers "containers cannot see GPUs: sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml"; fi
+  else fail_ driver "GPU mode configured but nvidia-smi fails: reboot after a driver install, or re-run sudo ./install.sh"; fi
+else pass_ mode "CPU mode (reduced features)"; fi
+
+section "Services"
+if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then
+  mapfile -t rows < <(compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null)
+  mapfile -t want < <(compose config --services 2>/dev/null | grep -vE '^(migrate|temporal-schema|temporal-namespace)$')
+  for svc in "${want[@]}"; do
+    row=$(printf '%s\n' "${rows[@]}" | grep "^$svc|" | head -1)
+    state=$(cut -d'|' -f2 <<<"$row"); health=$(cut -d'|' -f3 <<<"$row")
+    if [[ -z $row ]]; then fail_ "$svc" "not created: ./infrastructure/install/stack.sh up"
+    elif [[ $state != running ]]; then fail_ "$svc" "$state: ./infrastructure/install/stack.sh logs --tail 50 $svc"
+    elif [[ $health == unhealthy ]]; then fail_ "$svc" "unhealthy: ./infrastructure/install/stack.sh logs --tail 50 $svc"
+    elif [[ $health == starting ]]; then warn_ "$svc" "starting"
+    else pass_ "$svc" "running${health:+ ($health)}"; fi
+  done
+fi
+if have systemctl && [[ -f /etc/systemd/system/virelo.service ]]; then
+  [[ $(systemctl is-enabled virelo 2>/dev/null) == enabled ]] && pass_ boot "virelo.service enabled" \
+    || warn_ boot "virelo.service not enabled: sudo systemctl enable virelo"
+else warn_ boot "no systemd unit: Virelo will not start at boot (run sudo ./install.sh)"; fi
+
+section "Endpoints"
+port=$(env_get VIRELO_HTTP_PORT); port=${port:-8080}
+ready=$(curl -s --max-time 10 "http://127.0.0.1:$port/api/health/ready")
+if [[ $ready == *'"ready"'* ]]; then pass_ api "ready"
+else fail_ api "not ready: ${ready:-no answer on 127.0.0.1:$port}"; fi
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$port/login")
+[[ $code == 200 ]] && pass_ web "login page 200" || fail_ web "login page returned $code"
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Accept: application/json' "http://127.0.0.1:$port/admin")
+[[ $code == 401 ]] && pass_ admin-gate "/admin refuses anonymous requests" || fail_ admin-gate "/admin returned $code to an anonymous request (expected 401)"
+llm=$(compose exec -T api python -c "import httpx,os;print(httpx.get(os.environ['VIRELO_LLM_BASE_URL'].rstrip('/')+'/models',timeout=10).json()['data'][0]['id'])" 2>/dev/null)
+[[ -n $llm ]] && pass_ llm "serving $llm" || fail_ llm "language model not answering: ./infrastructure/install/stack.sh logs --tail 80 llm"
+public=$(env_get VIRELO_PUBLIC_URL)
+if [[ $public == https://* ]]; then
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$public/api/health/live")
+  [[ $code == 200 ]] && pass_ public-url "$public reachable" \
+    || warn_ public-url "$public/api/health/live returned $code (check the tunnel / reverse proxy and DNS)"
+fi
+
+section "Security and backups"
+if [[ -r $VIRELO_SECRETS_DIR ]] || [[ $EUID -eq 0 ]]; then
+  perm=$(stat -c '%a %U:%G' "$VIRELO_SECRETS_DIR" 2>/dev/null)
+  [[ $perm == "750 root:"* ]] && pass_ secrets "$VIRELO_SECRETS_DIR $perm" || warn_ secrets "$VIRELO_SECRETS_DIR is $perm (expected 750 root:10001)"
+else pass_ secrets "$VIRELO_SECRETS_DIR not readable by $(id -un) (good)"; fi
+[[ $(env_get VIRELO_SIGNUP_MODE) == open ]] && warn_ signup "open sign-up: anyone can create an account" || pass_ signup "mode: $(env_get VIRELO_SIGNUP_MODE)"
+stamp=$VIRELO_DATA_DIR/backups/last-success
+if [[ -f $stamp ]]; then
+  age=$(( ($(date +%s) - $(stat -c %Y "$stamp")) / 3600 ))
+  (( age <= 36 )) && pass_ backup "last successful backup ${age}h ago" || warn_ backup "last successful backup ${age}h ago"
+else warn_ backup "no backup yet: sudo ./backup.sh (and sudo ./backup.sh --install-timer)"; fi
+
+if (( JSON )); then
+  printf '{"failures":%d,"warnings":%d,"checks":[' "$FAILS" "$WARNS"
+  sep=""; for r in "${RESULTS[@]}"; do
+    IFS='|' read -r st name msg <<<"$r"
+    printf '%s{"status":"%s","check":"%s","detail":%s}' "$sep" "$st" "$name" "$(jq -Rn --arg m "$msg" '$m')"; sep=,
+  done; printf ']}\n'
+else
+  step "Summary"
+  (( FAILS == 0 )) && ok "No failures ($WARNS warning(s))" || info "${C_RED}$FAILS failure(s)${C_RESET}, $WARNS warning(s)"
+fi
+exit $(( FAILS > 0 ))
