@@ -79,7 +79,7 @@ CREATE POLICY wsinv_update_manager ON workspace_invitations FOR UPDATE
   WITH CHECK (app_is_admin() OR (app_ws_role(workspace_id) IN ('owner', 'admin')
                                  AND (role <> 'owner' OR app_ws_role(workspace_id) = 'owner')));
 CREATE POLICY wsinv_update_invitee ON workspace_invitations FOR UPDATE
-  USING (lower(email) = app_user_email() AND status = 'pending')
+  USING (lower(email) = app_user_email() AND status = 'pending' AND expires_at > now())
   WITH CHECK (lower(email) = app_user_email() AND status IN ('accepted', 'declined'));
 CREATE POLICY wsinv_delete ON workspace_invitations FOR DELETE
   USING (app_is_admin() OR app_ws_role(workspace_id) IN ('owner', 'admin'));
