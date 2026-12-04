@@ -229,7 +229,11 @@ prepare_data_dirs() {
   env_default GRAFANA_ADMIN_PASSWORD "$(random_secret 18 24)"
   env_default VIRELO_SIGNUP_MODE approval
   if (( CPU_ONLY )); then env_set VIRELO_PROFILES cpu; env_set VIRELO_GPU_COUNT 0
-  else env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"; fi
+  else
+    env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"
+    # GPU 0 serves the language model; small models and media use GPU 1 when there is one.
+    if (( $(gpu_count) > 1 )); then env_default VIRELO_MEDIA_GPU 1; else env_default VIRELO_MEDIA_GPU 0; fi
+  fi
   [[ -z $ADMIN_EMAIL ]] || env_set VIRELO_INITIAL_ADMIN_EMAIL "$ADMIN_EMAIL"
   # Object storage credentials (SeaweedFS S3 gateway, internal only).
   local s3=$VIRELO_DATA_DIR/config/seaweedfs-s3.json
@@ -255,6 +259,8 @@ VIRELO_LLM_MAX_LEN=65536
 VIRELO_LLM_GPU_MEMORY=0.90
 VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss"
 LLM
+      # With a single GPU the embedding and reranking models share it with the language model.
+      (( $(gpu_count) > 1 )) || sed -i 's/^VIRELO_LLM_GPU_MEMORY=.*/VIRELO_LLM_GPU_MEMORY=0.78/' "$llm"
     fi
     chmod 644 "$llm"
   fi
@@ -276,6 +282,17 @@ pull_default_model() {
   step "Downloading the default language model (openai/gpt-oss-20b, ~14 GB)"
   compose build migrate
   compose run --rm --no-deps migrate virelo-cli models pull openai/gpt-oss-20b --exclude 'original/*' --exclude 'metal/*'
+}
+
+# Embedding and reranking models for the knowledge base (BAAI/bge-m3 MIT, bge-reranker-v2-m3 Apache-2.0).
+pull_support_models() {
+  local repo
+  for repo in BAAI/bge-m3 BAAI/bge-reranker-v2-m3; do
+    [[ -f $VIRELO_DATA_DIR/models/$repo/.virelo-model.json ]] && { ok "Model present: $repo"; continue; }
+    step "Downloading $repo (~2.3 GB)"
+    compose build migrate
+    compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.bin'
+  done
 }
 
 start_stack() {
@@ -329,6 +346,7 @@ prepare_data_dirs
 if (( HOST_ONLY )); then step "Host is ready"; exit 0; fi
 (( SKIP_STACK )) && { step "Configuration ready; stack not started (--skip-stack)"; exit 0; }
 pull_default_model
+pull_support_models
 start_stack
 enable_backups
 create_admin

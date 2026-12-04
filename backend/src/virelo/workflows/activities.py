@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
 from virelo.services import email as email_service
@@ -108,6 +109,22 @@ async def save_chat_turn(res: TurnResult) -> None:
             conv.updated_at = func.now()
             if res.title_hint and conv.title == "New conversation":
                 conv.title = res.title_hint
+        ws_id = run.workspace_id
+    # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server.
+    from virelo.services.assets import record_usage
+
+    tokens = int(res.usage.get("input_tokens") or 0) + int(res.usage.get("output_tokens") or 0)
+    async with db_session(is_admin=True) as s:
+        await record_usage(
+            s,
+            workspace_id=ws_id,
+            user_id=uuid.UUID(res.user_id),
+            kind="llm_tokens",
+            quantity=tokens,
+            unit="tokens",
+            model=get_settings().llm_model,
+            run_id=uuid.UUID(res.run_id),
+        )
 
 
 @activity.defn

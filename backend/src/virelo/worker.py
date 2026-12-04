@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import pathlib
 import signal
@@ -11,6 +12,9 @@ import signal
 from temporalio.worker import Worker
 
 from virelo.config import get_settings
+from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
+from virelo.jobs.base import QUEUES
+from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
 from virelo.temporal_client import get_client
 from virelo.workflows.activities import ALL_ACTIVITIES
 from virelo.workflows.definitions import ALL_WORKFLOWS
@@ -19,9 +23,9 @@ ALIVE = pathlib.Path("/tmp/virelo-worker-alive")
 log = logging.getLogger("virelo.worker")
 
 
-async def _heartbeat(worker: Worker) -> None:
+async def _heartbeat(workers: list[Worker]) -> None:
     while True:
-        if not worker.is_shutdown:
+        if not any(w.is_shutdown for w in workers):
             ALIVE.touch()
         await asyncio.sleep(15)
 
@@ -29,20 +33,39 @@ async def _heartbeat(worker: Worker) -> None:
 async def run() -> None:
     s = get_settings()
     client = await get_client()
-    worker = Worker(
-        client,
-        task_queue=s.temporal_task_queue,
-        workflows=ALL_WORKFLOWS,
-        activities=ALL_ACTIVITIES,
-        max_concurrent_activities=64,
-    )
+    workers = [
+        Worker(
+            client,
+            task_queue=s.temporal_task_queue,
+            workflows=[*ALL_WORKFLOWS, JobWorkflow],
+            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES],
+            max_concurrent_activities=64,
+        )
+    ]
+    # One worker per resource queue. Its concurrency is the scheduling limit for that resource; a queue
+    # can be left out (VIRELO_WORKER_QUEUES) so another host or a GPU-less install serves only some.
+    wanted = [q.strip() for q in s.worker_queues.split(",") if q.strip()] if s.worker_queues else list(QUEUES)
+    for name in wanted:
+        if name not in QUEUES:
+            log.warning("ignoring unknown queue %s", name)
+            continue
+        workers.append(
+            Worker(
+                client,
+                task_queue=name,
+                activities=QUEUE_ACTIVITIES,
+                max_concurrent_activities=int(QUEUES[name]["concurrency"]),
+            )
+        )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    hb = asyncio.create_task(_heartbeat(worker))
-    log.info("worker started on task queue %s", s.temporal_task_queue)
-    async with worker:
+    hb = asyncio.create_task(_heartbeat(workers))
+    log.info("worker started: %s + queues %s", s.temporal_task_queue, ", ".join(wanted))
+    async with contextlib.AsyncExitStack() as stack:
+        for w in workers:
+            await stack.enter_async_context(w)
         await stop.wait()
     hb.cancel()
 

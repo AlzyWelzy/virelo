@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Object storage (SeaweedFS S3 gateway, or any S3-compatible store).
+
+Objects are private: the browser never talks to storage directly. Downloads stream through the
+authenticated API, which checks workspace access first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from collections.abc import AsyncIterator
+from functools import lru_cache
+from typing import Any
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from virelo.config import get_settings
+
+
+@lru_cache
+def _client() -> Any:
+    s = get_settings()
+    return boto3.client(
+        "s3",
+        endpoint_url=s.s3_endpoint,
+        aws_access_key_id=s.s3_access_key or "virelo",
+        aws_secret_access_key=s.s3_secret_key or "virelo",
+        region_name="us-east-1",
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 5}),
+    )
+
+
+def _bucket() -> str:
+    return get_settings().s3_bucket
+
+
+_bucket_ready = False
+
+
+async def ensure_bucket() -> None:
+    global _bucket_ready
+    if _bucket_ready:
+        return
+
+    def run() -> None:
+        c = _client()
+        try:
+            c.head_bucket(Bucket=_bucket())
+        except ClientError:
+            c.create_bucket(Bucket=_bucket())
+
+    await asyncio.to_thread(run)
+    _bucket_ready = True
+
+
+async def put_bytes(key: str, data: bytes, mime: str) -> str:
+    """Store bytes; returns the sha256 hex digest."""
+    await ensure_bucket()
+    digest = hashlib.sha256(data).hexdigest()
+    await asyncio.to_thread(_client().put_object, Bucket=_bucket(), Key=key, Body=data, ContentType=mime)
+    return digest
+
+
+async def get_bytes(key: str, max_bytes: int | None = None) -> bytes:
+    def run() -> bytes:
+        kw: dict[str, Any] = {"Bucket": _bucket(), "Key": key}
+        if max_bytes:
+            kw["Range"] = f"bytes=0-{max_bytes - 1}"
+        return _client().get_object(**kw)["Body"].read()
+
+    return await asyncio.to_thread(run)
+
+
+async def stream(key: str, chunk: int = 1024 * 1024, byte_range: str | None = None) -> AsyncIterator[bytes]:
+    kw: dict[str, Any] = {"Bucket": _bucket(), "Key": key}
+    if byte_range:
+        kw["Range"] = byte_range
+    obj = await asyncio.to_thread(_client().get_object, **kw)
+    body = obj["Body"]
+    try:
+        while True:
+            data = await asyncio.to_thread(body.read, chunk)
+            if not data:
+                break
+            yield data
+    finally:
+        body.close()
+
+
+async def delete(key: str) -> None:
+    await asyncio.to_thread(_client().delete_object, Bucket=_bucket(), Key=key)
+
+
+# --- multipart (chunked, resumable uploads)
+
+
+async def multipart_start(key: str, mime: str) -> str:
+    await ensure_bucket()
+    r = await asyncio.to_thread(
+        _client().create_multipart_upload, Bucket=_bucket(), Key=key, ContentType=mime
+    )
+    return r["UploadId"]
+
+
+async def multipart_put(key: str, upload_id: str, part: int, data: bytes) -> str:
+    r = await asyncio.to_thread(
+        _client().upload_part, Bucket=_bucket(), Key=key, UploadId=upload_id, PartNumber=part, Body=data
+    )
+    return r["ETag"]
+
+
+async def multipart_complete(key: str, upload_id: str, parts: dict[int, str]) -> None:
+    await asyncio.to_thread(
+        _client().complete_multipart_upload,
+        Bucket=_bucket(),
+        Key=key,
+        UploadId=upload_id,
+        MultipartUpload={"Parts": [{"PartNumber": n, "ETag": parts[n]} for n in sorted(parts)]},
+    )
+
+
+async def multipart_abort(key: str, upload_id: str) -> None:
+    await asyncio.to_thread(_client().abort_multipart_upload, Bucket=_bucket(), Key=key, UploadId=upload_id)
+
+
+async def sha256_of(key: str) -> tuple[str, int]:
+    """Hash an object by streaming it (used after multipart uploads)."""
+    h = hashlib.sha256()
+    n = 0
+    async for chunk in stream(key):
+        h.update(chunk)
+        n += len(chunk)
+    return h.hexdigest(), n

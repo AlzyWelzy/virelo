@@ -29,6 +29,20 @@ class Settings(BaseSettings):
     secrets_dir: Path = Path("/run/virelo-secrets")
     models_dir: Path = Path("/models")
     s3_endpoint: str = "http://seaweedfs:8333"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_bucket: str = "virelo"
+    max_upload_bytes: int = 5 * 1024**3  # per file
+    upload_part_bytes: int = 32 * 1024**2  # stays well under the 100 MB per-request proxy limit
+
+    embed_base_url: str = "http://embed:80"
+    rerank_base_url: str = "http://rerank:80"
+    comfyui_base_url: str = "http://comfyui:8188"
+    speech_base_url: str = "http://speech:8000"
+    searxng_base_url: str = "http://searxng:8080"
+    browser_base_url: str = "http://browser:8000"
+    # Comma-separated resource queues this worker serves; empty = all.
+    worker_queues: str = ""
 
     signup_mode: Literal["approval", "open", "invite"] = "approval"
     session_days: int = 14

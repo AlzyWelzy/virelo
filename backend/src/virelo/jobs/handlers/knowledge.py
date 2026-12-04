@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""knowledge.ingest: parse a document (uploaded asset or URL), chunk, embed and index it."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+import httpx
+from pydantic import BaseModel
+from sqlalchemy import delete, insert
+
+from virelo.agents.tools import _public_transport, _resolve_public
+from virelo.db import db_session
+from virelo.db.models import Asset, KnowledgeChunk, KnowledgeDocument
+from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.knowledge.embed import embed
+from virelo.knowledge.parse import UnsupportedDocument, chunk, parse
+from virelo.services import storage
+from virelo.services.assets import record_usage
+from virelo.services.files import sniff
+
+MAX_DOC_BYTES = 200 * 1024**2
+MAX_URL_BYTES = 20 * 1024**2
+
+
+class IngestIn(BaseModel):
+    document_id: uuid.UUID
+
+
+async def _fetch(url: str) -> tuple[bytes, str, str]:
+    await _resolve_public(httpx.URL(url).host)
+    async with (
+        httpx.AsyncClient(
+            timeout=30,
+            follow_redirects=True,
+            max_redirects=5,
+            trust_env=False,
+            transport=_public_transport(),
+            headers={"User-Agent": "VireloBot/0.1 (+self-hosted AI assistant)"},
+        ) as c,
+        c.stream("GET", url) as r,
+    ):
+        r.raise_for_status()
+        body = bytearray()
+        async for b in r.aiter_bytes():
+            body += b
+            if len(body) > MAX_URL_BYTES:
+                raise JobFailed("The page is larger than 20 MB.")
+        return bytes(body), r.headers.get("content-type", "").split(";")[0].strip(), str(r.url)
+
+
+@job_kind(
+    "knowledge.ingest",
+    queue="cpu-default",
+    input_model=IngestIn,
+    timeout_s=3600,
+    about="Index a document into a knowledge collection",
+)
+async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
+    async with db_session(is_admin=True) as s:
+        doc = await s.get(KnowledgeDocument, inp.document_id)
+        if doc is None:
+            raise JobFailed("Document no longer exists.")
+        doc.status = "processing"
+        asset = await s.get(Asset, doc.asset_id) if doc.asset_id else None
+        source_url, title = doc.source_url, doc.title
+        key = asset.storage_key if asset else None
+        mime, name = (asset.mime, asset.name) if asset else ("", title)
+    await ctx.progress(0.05, "reading")
+    try:
+        if key:
+            data = await storage.get_bytes(key, max_bytes=MAX_DOC_BYTES)
+        elif source_url:
+            data, ctype, final = await _fetch(source_url)
+            mime = (
+                ctype
+                if ctype.startswith(("text/", "application/pdf", "application/json"))
+                else sniff(data[:8192], final)
+            )
+            if ctype == "text/html" or mime == "text/html":
+                mime = "text/html"
+        else:
+            raise JobFailed("Nothing to index.")
+        sections = await asyncio.to_thread(parse, data, mime, name)
+    except UnsupportedDocument as e:
+        await _fail(inp.document_id, str(e))
+        raise JobFailed(str(e)) from e
+    except JobFailed as e:
+        await _fail(inp.document_id, str(e))
+        raise
+    chunks = chunk(sections)
+    if not chunks:
+        await _fail(inp.document_id, "No text found.")
+        raise JobFailed("No text found in the document.")
+    await ctx.progress(0.15, f"{len(chunks)} chunks")
+    vectors: list[list[float]] = []
+    step = 64
+    for i in range(0, len(chunks), step):
+        vectors += await embed([c.text for c in chunks[i : i + step]])
+        await ctx.progress(0.15 + 0.75 * min(1.0, (i + step) / len(chunks)), "embedding")
+    async with db_session(is_admin=True) as s:
+        doc = await s.get(KnowledgeDocument, inp.document_id)
+        if doc is None:
+            raise JobFailed("Document was deleted while indexing.")
+        await s.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))
+        await s.execute(
+            insert(KnowledgeChunk),
+            [
+                {
+                    "workspace_id": doc.workspace_id,
+                    "collection_id": doc.collection_id,
+                    "document_id": doc.id,
+                    "seq": i,
+                    "text": c.text,
+                    "meta": c.meta,
+                    "embedding": v,
+                }
+                for i, (c, v) in enumerate(zip(chunks, vectors, strict=True))
+            ],
+        )
+        doc.status, doc.error, doc.chunk_count = "ready", "", len(chunks)
+        doc.meta = {**doc.meta, "chars": sum(len(c.text) for c in chunks), "mime": mime}
+        await record_usage(
+            s,
+            workspace_id=doc.workspace_id,
+            user_id=ctx.user_id,
+            kind="embedding_chars",
+            quantity=sum(len(c.text) for c in chunks),
+            unit="chars",
+            model="bge-m3",
+            job_id=ctx.job_id,
+        )
+    return {"document_id": str(inp.document_id), "chunks": len(chunks)}
+
+
+async def _fail(doc_id: uuid.UUID, msg: str) -> None:
+    async with db_session(is_admin=True) as s:
+        doc = await s.get(KnowledgeDocument, doc_id)
+        if doc:
+            doc.status, doc.error = "failed", msg[:2000]

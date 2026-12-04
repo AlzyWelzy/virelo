@@ -59,7 +59,12 @@ def db_upgrade() -> None:
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virelo_app"))
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO virelo_app"))
         c.execute(text("REVOKE ALL ON TABLE alembic_version FROM virelo_app"))
-    typer.echo("database is up to date")
+    import asyncio
+
+    from virelo.inference.registry import sync_catalog
+
+    asyncio.run(sync_catalog())
+    typer.echo("database is up to date; model catalog synced")
 
 
 @email_app.command("set")

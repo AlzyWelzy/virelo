@@ -26,6 +26,13 @@ dependencies = [
   "prometheus-client>=0.26",
   "sse-starlette>=3.7,<3.8",
   "huggingface-hub>=1.0",
+  "pgvector>=0.4",
+  "boto3>=1.40",
+  "pypdf>=6",
+  "python-docx>=1.2",
+  "python-pptx>=1.0",
+  "openpyxl>=3.1",
+  "python-multipart>=0.0.20",
 ]
 
 [project.scripts]

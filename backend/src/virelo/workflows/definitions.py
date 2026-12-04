@@ -21,6 +21,7 @@ with workflow.unsafe.imports_passed_through():
     )
 
     from virelo.agents.chat import chat_agent
+    from virelo.agents.deps import ChatDeps
     from virelo.config import get_settings
     from virelo.workflows.activities import (
         ChatTurnInput,
@@ -82,6 +83,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
                 result = await chat_agent.run(
                     ctx.prompt,
                     message_history=ModelMessagesTypeAdapter.validate_python(ctx.history),
+                    deps=ChatDeps(user_id=inp.user_id, workspace_id=inp.workspace_id),
                     usage_limits=UsageLimits(
                         request_limit=s.agent_request_limit, tool_calls_limit=s.agent_max_tool_calls
                     ),

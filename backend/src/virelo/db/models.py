@@ -13,11 +13,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Identity,
     Index,
@@ -254,4 +256,193 @@ class EmailOutbox(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-WORKSPACE_SCOPED_TABLES = ("workspace_members", "conversations", "messages", "runs")
+# ---------------------------------------------------------------------------- assets and jobs
+
+
+class Asset(Timestamped, Base):
+    """A file in object storage: uploads, generated media, fetched documents.
+
+    Provenance records where it came from (model, version, licence, settings, source URL, job); parent_id
+    records lineage (e.g. an upscaled image points at its original).
+    """
+
+    __tablename__ = "assets"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(20))  # image | video | audio | document | file
+    name: Mapped[str] = mapped_column(String(300))
+    mime: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    storage_key: Mapped[str] = mapped_column(String(300), unique=True)
+    source: Mapped[str] = mapped_column(String(20), default="upload")  # upload | generated | fetched
+    provenance: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    meta: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+
+    __table_args__ = (
+        Index("assets_ws_created_idx", "workspace_id", "created_at"),
+        Index("assets_sha_idx", "workspace_id", "sha256"),
+    )
+
+
+class Upload(Base):
+    """An in-progress chunked upload (S3 multipart). Parts stay under the 100 MB proxy request limit."""
+
+    __tablename__ = "uploads"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(300))
+    mime: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    storage_key: Mapped[str] = mapped_column(String(300))
+    s3_upload_id: Mapped[str] = mapped_column(String(300))
+    parts: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Job(Base):
+    """A durable unit of background work with a persistent id (image, video, speech, ingestion, ...).
+
+    Each job runs as a Temporal workflow; GPU work is routed to per-GPU task queues, which is what
+    serialises and prioritises access to a GPU.
+    """
+
+    __tablename__ = "jobs"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(60))
+    status: Mapped[RunStatus] = mapped_column(_enum(RunStatus, "run_status"), default=RunStatus.queued)
+    priority: Mapped[int] = mapped_column(Integer, default=3)  # 1 (highest) .. 5
+    queue: Mapped[str] = mapped_column(String(60), default="")
+    input: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    output: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    workflow_id: Mapped[str] = mapped_column(String(200), default="")
+    usage: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("jobs_ws_created_idx", "workspace_id", "created_at"),
+        Index("jobs_status_idx", "status", "queue"),
+    )
+
+
+class UsageEvent(Base):
+    """Resource accounting for administration, capacity planning and local quotas. Never billing."""
+
+    __tablename__ = "usage_events"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(40))  # llm_tokens | image | video_seconds | tts_chars | ...
+    quantity: Mapped[float] = mapped_column(Float)
+    unit: Mapped[str] = mapped_column(String(20))
+    gpu_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    model: Mapped[str] = mapped_column(String(200), default="")
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+    __table_args__ = (
+        Index("usage_user_at_idx", "user_id", "at"),
+        Index("usage_ws_at_idx", "workspace_id", "at"),
+    )
+
+
+class AIModel(Base):
+    """Installation-wide model registry: what can be installed, what is installed, and how it performs."""
+
+    __tablename__ = "ai_models"
+    id: Mapped[str] = mapped_column(String(120), primary_key=True)  # e.g. "gpt-oss-20b"
+    task: Mapped[str] = mapped_column(String(30))  # chat | embedding | rerank | image | video | tts | asr
+    repo: Mapped[str] = mapped_column(String(200))
+    revision: Mapped[str] = mapped_column(String(80), default="main")
+    include: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    exclude: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    backend: Mapped[str] = mapped_column(String(30))  # vllm | llama.cpp | tei | comfyui | speech
+    license: Mapped[str] = mapped_column(String(80))
+    commercial_use: Mapped[bool] = mapped_column(Boolean, default=True)
+    size_gb: Mapped[float] = mapped_column(Float, default=0.0)
+    vram_gb: Mapped[float] = mapped_column(Float, default=0.0)
+    gpu: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(
+        String(20), default="available"
+    )  # available|queued|downloading|installed|failed
+    default_for_task: Mapped[bool] = mapped_column(Boolean, default=False)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    benchmark: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    error: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ---------------------------------------------------------------------------- knowledge
+
+EMBED_DIM = 1024  # BGE-M3 dense vectors
+
+
+class KnowledgeCollection(Timestamped, Base):
+    __tablename__ = "knowledge_collections"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class KnowledgeDocument(Timestamped, Base):
+    __tablename__ = "knowledge_documents"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    collection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_collections.id", ondelete="CASCADE")
+    )
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(300))
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|processing|ready|failed
+    error: Mapped[str] = mapped_column(Text, default="")
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    meta: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    __table_args__ = (Index("kdocs_collection_idx", "collection_id"),)
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    collection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_collections.id", ondelete="CASCADE")
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge_documents.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    meta: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    text: Mapped[str] = mapped_column(Text)  # shadows sqlalchemy.text below this line
+    embedding: Mapped[Any] = mapped_column(Vector(EMBED_DIM))
+
+    __table_args__ = (Index("kchunks_doc_idx", "document_id", "seq"),)
+
+
+WORKSPACE_SCOPED_TABLES = (
+    "workspace_members",
+    "conversations",
+    "messages",
+    "runs",
+    "assets",
+    "uploads",
+    "jobs",
+    "usage_events",
+    "knowledge_collections",
+    "knowledge_documents",
+    "knowledge_chunks",
+)
