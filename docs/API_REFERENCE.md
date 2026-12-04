@@ -158,6 +158,39 @@ semantic search (BGE-M3, pgvector HNSW) and keyword search (Postgres full text) 
 rank fusion, then reranked by bge-reranker-v2-m3. The chat agent uses the same search through its
 `search_knowledge` tool and cites passages as `[n]`.
 
+## Agents and departments
+
+Custom agents (instructions, tools, knowledge collections, limits, versions), departments, tool approvals and
+the workforce dashboard. The full table is in [AGENT_GUIDE.md](AGENT_GUIDE.md#api); the main endpoints are
+`GET/POST /workspaces/{ws}/agents`, `GET/PATCH/DELETE /agents/{id}`, `POST /agents/{id}/rollback`,
+`GET/POST /workspaces/{ws}/departments` and `POST /approvals/{id}`.
+
+## Webhooks and events
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/webhooks/event-types` | Event catalogue |
+| GET / POST | `/workspaces/{ws}/webhooks` | List or create (owners and admins). The signing secret is shown once. |
+| GET / PATCH / DELETE | `/webhooks/{id}` | |
+| POST | `/webhooks/{id}/rotate-secret` · `/webhooks/{id}/ping` | |
+| GET | `/webhooks/{id}/deliveries` · `/webhook-deliveries/{id}` | Delivery log |
+| POST | `/webhook-deliveries/{id}/redeliver` | |
+| GET | `/workspaces/{ws}/events?type=&after=` | The workspace event log (any member) |
+
+Deliveries are signed with HMAC-SHA256 (`Virelo-Signature: t=…,v1=…`) and retried for about 23 hours. See
+[WEBHOOKS.md](WEBHOOKS.md) for the payloads and how to verify them.
+
+## MCP server
+
+`POST /api/mcp` is a Model Context Protocol endpoint (Streamable HTTP) for AI clients. It accepts **API keys
+only** and acts as the key's user. Tools: `list_workspaces`, `search_knowledge`, `list_assets`,
+`get_asset_text`, `chat`, `list_job_kinds`, `submit_job`, `job_status`.
+
+## SDKs and CLI
+
+A Python SDK with a `virelo` command-line tool (`sdk/python`) and a dependency-free TypeScript SDK
+(`sdk/typescript`) wrap this API; see [SDK.md](SDK.md).
+
 ## Administration
 
 | Method | Path | Purpose |
