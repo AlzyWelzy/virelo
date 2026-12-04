@@ -10,11 +10,11 @@ SET LOCAL ROLE virelo_app;
 -- administrator context: create one row in every table
 SELECT set_config('virelo.user_id', '', true), set_config('virelo.is_admin', 'on', true);
 INSERT INTO ops_incidents (id, key, component, category, title, severity)
-  VALUES ('99999999-0000-0000-0000-000000000001', 'service:api', 'service:api', 'service', 'API down', 'critical');
+  VALUES ('99999999-0000-0000-0000-000000000001', 'service:rls-test', 'service:rls-test', 'service', 'API down', 'critical');
 INSERT INTO ops_incident_events (incident_id, kind, message)
   VALUES ('99999999-0000-0000-0000-000000000001', 'opened', 'x');
-INSERT INTO ops_components (component, category, status) VALUES ('service:api', 'service', 'critical');
-INSERT INTO ops_status_changes (component, new_status) VALUES ('service:api', 'critical');
+INSERT INTO ops_components (component, category, status) VALUES ('service:rls-test', 'service', 'critical');
+INSERT INTO ops_status_changes (component, new_status) VALUES ('service:rls-test', 'critical');
 INSERT INTO ops_actions (id, service, requested_by, result)
   VALUES ('99999999-0000-0000-0000-000000000002', 'api', 'auto', 'restarted');
 INSERT INTO ops_alerts (dedup_key, incident_id, severity)
@@ -28,7 +28,7 @@ END $$;
 DO $$ BEGIN
   BEGIN
     INSERT INTO ops_incidents (id, key, component, category, title, severity)
-      VALUES (gen_random_uuid(), 'service:api', 'service:api', 'service', 'dup', 'warning');
+      VALUES (gen_random_uuid(), 'service:rls-test', 'service:rls-test', 'service', 'dup', 'warning');
     RAISE EXCEPTION 'FAIL: two open incidents for one key';
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
@@ -69,7 +69,7 @@ END $$;
 -- back to admin: the rows are still there
 SELECT set_config('virelo.is_admin', 'on', true);
 DO $$ BEGIN
-  IF (SELECT count(*) FROM ops_incident_events) <> 1 THEN RAISE EXCEPTION 'FAIL: rows changed by non-admin'; END IF;
+  IF (SELECT count(*) FROM ops_incident_events WHERE incident_id = '99999999-0000-0000-0000-000000000001') <> 1 THEN RAISE EXCEPTION 'FAIL: rows changed by non-admin'; END IF;
 END $$;
 SELECT 'PASS';
 ROLLBACK;
