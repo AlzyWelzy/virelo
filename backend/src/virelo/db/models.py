@@ -446,3 +446,6 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_documents",
     "knowledge_chunks",
 )
+
+# Developer platform tables (webhooks, events). Imported last so Base knows every model.
+from virelo.db.models_devplatform import *

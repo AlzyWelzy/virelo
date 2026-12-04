@@ -54,7 +54,32 @@ async def create_asset(
     )
     s.add(a)
     await s.flush()
+    emit_asset_created(s, a)
     return a
+
+
+def emit_asset_created(s, a: Asset) -> None:
+    """Queue an `asset.created` event for when the caller's transaction commits."""
+    from virelo.services.events import emit_on_commit
+
+    emit_on_commit(
+        s,
+        a.workspace_id,
+        "asset.created",
+        {
+            "asset_id": str(a.id),
+            "name": a.name,
+            "kind": a.kind,
+            "mime": a.mime,
+            "size_bytes": a.size_bytes,
+            "sha256": a.sha256,
+            "source": a.source,
+            "job_id": str(a.job_id) if a.job_id else None,
+            "parent_id": str(a.parent_id) if a.parent_id else None,
+            "created_by": str(a.created_by) if a.created_by else None,
+            "url": f"/api/assets/{a.id}/content",
+        },
+    )
 
 
 async def storage_used_bytes(s, user_id: uuid.UUID) -> int:

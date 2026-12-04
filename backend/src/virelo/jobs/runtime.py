@@ -25,6 +25,7 @@ with workflow.unsafe.imports_passed_through():
     from virelo.db import db_session
     from virelo.db.models import Job, RunStatus
     from virelo.jobs.base import KINDS, JobContext, JobFailed
+    from virelo.services.events import emit_event
 
 
 @dataclass
@@ -105,6 +106,7 @@ async def job_end(end: JobEnd) -> None:
         job = await s.get(Job, uuid.UUID(end.job_id))
         if job is None:
             return
+        transitioned = job.status in (RunStatus.queued, RunStatus.running)
         job.status = RunStatus(end.status)
         if end.output:
             job.output = {k: v for k, v in end.output.items() if k != "note"}
@@ -112,6 +114,19 @@ async def job_end(end: JobEnd) -> None:
         job.progress = 1.0 if end.status == "succeeded" else job.progress
         job.finished_at = func.now()
         kind_name, raw_input = job.kind, dict(job.input or {})
+        ws_id, event = (
+            job.workspace_id,
+            {
+                "job_id": end.job_id,
+                "kind": job.kind,
+                "status": end.status,
+                "error": job.error,
+                "output": dict(job.output or {}),
+                "created_by": str(job.created_by) if job.created_by else None,
+            },
+        )
+    if transitioned:  # an activity retry after the outcome was saved must not emit a second event
+        await emit_event(ws_id, f"job.{end.status}", event)
     kind = KINDS.get(kind_name)
     if end.status != "succeeded" and kind and kind.on_unsuccessful:
         try:

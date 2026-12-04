@@ -15,6 +15,7 @@ from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
 from virelo.services import email as email_service
+from virelo.services.events import emit_event
 
 
 @dataclass
@@ -110,6 +111,8 @@ async def save_chat_turn(res: TurnResult) -> None:
             if res.title_hint and conv.title == "New conversation":
                 conv.title = res.title_hint
         ws_id = run.workspace_id
+        event = {**_run_event(run, "succeeded"), "output": res.output[:16000]}
+    await emit_event(ws_id, "run.succeeded", event)
     # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server.
     from virelo.services.assets import record_usage
 
@@ -130,11 +133,37 @@ async def save_chat_turn(res: TurnResult) -> None:
 @activity.defn
 async def fail_run(f: RunFailure) -> None:
     async with db_session(uuid.UUID(f.user_id)) as s:
-        await s.execute(
-            update(Run)
-            .where(Run.id == uuid.UUID(f.run_id), Run.status.in_([RunStatus.queued, RunStatus.running]))
-            .values(status=RunStatus(f.status), error=f.error[:4000], finished_at=func.now())
+        changed = (
+            await s.execute(
+                update(Run)
+                .where(Run.id == uuid.UUID(f.run_id), Run.status.in_([RunStatus.queued, RunStatus.running]))
+                .values(status=RunStatus(f.status), error=f.error[:4000], finished_at=func.now())
+                .returning(Run.workspace_id, Run.conversation_id, Run.created_by)
+            )
+        ).first()
+    if changed is not None:  # only the transition emits, so an activity retry does not emit twice
+        ws_id, conv_id, by = changed
+        await emit_event(
+            ws_id,
+            f"run.{f.status}",
+            {
+                "run_id": f.run_id,
+                "conversation_id": str(conv_id) if conv_id else None,
+                "status": f.status,
+                "error": f.error[:2000],
+                "created_by": str(by) if by else None,
+            },
         )
+
+
+def _run_event(run: Run, status: str) -> dict[str, Any]:
+    return {
+        "run_id": str(run.id),
+        "conversation_id": str(run.conversation_id) if run.conversation_id else None,
+        "status": status,
+        "usage": dict(run.usage or {}),
+        "created_by": str(run.created_by) if run.created_by else None,
+    }
 
 
 # ---------------------------------------------------------------------------- email

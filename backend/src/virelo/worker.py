@@ -18,6 +18,7 @@ from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
 from virelo.temporal_client import get_client
 from virelo.workflows.activities import ALL_ACTIVITIES
 from virelo.workflows.definitions import ALL_WORKFLOWS
+from virelo.workflows.webhooks import WEBHOOK_ACTIVITIES, WEBHOOK_WORKFLOWS
 
 ALIVE = pathlib.Path("/tmp/virelo-worker-alive")
 log = logging.getLogger("virelo.worker")
@@ -37,8 +38,8 @@ async def run() -> None:
         Worker(
             client,
             task_queue=s.temporal_task_queue,
-            workflows=[*ALL_WORKFLOWS, JobWorkflow],
-            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES],
+            workflows=[*ALL_WORKFLOWS, JobWorkflow, *WEBHOOK_WORKFLOWS],
+            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES, *WEBHOOK_ACTIVITIES],
             max_concurrent_activities=64,
         )
     ]
