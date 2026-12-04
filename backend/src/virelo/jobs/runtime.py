@@ -112,6 +112,9 @@ async def job_end(end: JobEnd) -> None:
         job.progress = 1.0 if end.status == "succeeded" else job.progress
         job.finished_at = func.now()
         kind_name, raw_input = job.kind, dict(job.input or {})
+    from virelo.collab.notifications import job_finished
+
+    await job_finished(uuid.UUID(end.job_id))  # opt-in notification; never raises
     kind = KINDS.get(kind_name)
     if end.status != "succeeded" and kind and kind.on_unsuccessful:
         try:

@@ -10,7 +10,20 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
 from starlette.responses import Response
 
 from virelo import __version__
-from virelo.api.routers import admin, admin_models, assets, auth, chat, jobs, knowledge, system, workspaces
+from virelo.api.routers import (
+    admin,
+    admin_models,
+    assets,
+    auth,
+    chat,
+    collab_comments,
+    collab_data,
+    collab_notifications,
+    jobs,
+    knowledge,
+    system,
+    workspaces,
+)
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 
 log = logging.getLogger("virelo.api")
@@ -38,6 +51,10 @@ def create_app() -> FastAPI:
         assets.router,
         jobs.router,
         knowledge.router,
+        collab_comments.router,
+        collab_notifications.router,
+        collab_data.router,
+        collab_data.admin_router,
     ):
         app.include_router(r, prefix="/api")
 

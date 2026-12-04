@@ -20,6 +20,7 @@ from virelo.api.deps import (
     load_principal,
     rate_limit,
 )
+from virelo.collab.maintenance import cancel_deletion_on_login
 from virelo.config import get_settings
 from virelo.db import db_session, set_actor
 from virelo.db.models import (
@@ -278,6 +279,10 @@ async def login(body: LoginIn, request: Request, response: Response) -> dict:
             code, msg = STATUS_MESSAGES[user.status]
             raise HTTPException(403, detail={"code": code, "message": msg})
         await set_actor(s, user.id)
+        # Signing in cancels a pending account deletion, but only once fully authenticated (after MFA).
+        deletion_cancelled = (
+            await cancel_deletion_on_login(s, user.id, ip) if not user.totp_enabled else False
+        )
         if needs_rehash(user.password_hash or ""):
             user.password_hash = hash_password(body.password)
         await create_session(s, response, request, user, mfa_verified=False)
@@ -286,7 +291,7 @@ async def login(body: LoginIn, request: Request, response: Response) -> dict:
             await ensure_personal_workspace(s, user)
         await audit(s, "auth.login", actor=user.id, ip=ip, mfa_pending=user.totp_enabled)
         mfa_required = user.totp_enabled
-    return {"mfa_required": mfa_required}
+    return {"mfa_required": mfa_required, **({"deletion_cancelled": True} if deletion_cancelled else {})}
 
 
 class CodeIn(BaseModel):
@@ -314,7 +319,8 @@ async def login_mfa(body: CodeIn, request: Request) -> dict:
         user.last_login_at = datetime.now(UTC)
         await ensure_personal_workspace(s, user)
         await audit(s, "auth.mfa_ok", actor=user.id, ip=client_ip(request))
-    return {"ok": True}
+        deletion_cancelled = await cancel_deletion_on_login(s, user.id, client_ip(request))
+    return {"ok": True, **({"deletion_cancelled": True} if deletion_cancelled else {})}
 
 
 @router.post("/logout")

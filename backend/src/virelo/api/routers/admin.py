@@ -22,6 +22,7 @@ from virelo.api.routers.auth import (
     send_email,
     user_public,
 )
+from virelo.collab import notifications
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import (
@@ -125,6 +126,8 @@ async def user_action(
         )
         out = user_public(u)
     await notify_after_commit(outbox)
+    if action == "approve":
+        await notifications.account_approved(user_id, p.user.id)
     return out
 
 

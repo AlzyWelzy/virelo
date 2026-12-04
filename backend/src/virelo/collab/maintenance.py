@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Data lifecycle: account deletion and purge, workspace retention, export expiry.
+
+All of it runs from Temporal (scheduled workflows or a workflow started by an administrator), never inside
+an API request, in an administrator database context, and every destructive step is audited.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import delete, func, select, text
+
+from virelo.db import db_session
+from virelo.db.models import (
+    Asset,
+    Conversation,
+    Run,
+    RunStatus,
+    Upload,
+    User,
+    UserStatus,
+    Workspace,
+    WorkspaceMember,
+    WorkspaceRole,
+)
+from virelo.db.models_collab import AccountDeletion, DataExport
+from virelo.services.audit import audit
+
+log = logging.getLogger("virelo.maintenance")
+
+GRACE_DAYS = 7
+EXPORT_TTL_DAYS = 7
+RETENTION_BATCH = 2000
+
+
+# ---------------------------------------------------------------------------- account deletion
+
+
+async def cancel_deletion_on_login(s, user_id: uuid.UUID, ip: str = "") -> bool:
+    """Signing in during the grace period cancels a pending deletion. Runs in the login transaction."""
+    row = await s.get(AccountDeletion, user_id, with_for_update=True)
+    if row is None or row.status != "pending":
+        return False
+    row.status = "cancelled"
+    row.finished_at = datetime.now(UTC)
+    await audit(s, "account.deletion_cancelled", actor=user_id, target_type="user", target_id=user_id, ip=ip)
+    return True
+
+
+def _role_rank(role: WorkspaceRole) -> int:
+    return {WorkspaceRole.admin: 0, WorkspaceRole.member: 1, WorkspaceRole.viewer: 2}.get(role, 3)
+
+
+async def purge_account(user_id: uuid.UUID, actor_id: uuid.UUID | None, reason: str) -> dict[str, Any]:
+    """Delete a user and their personal data.
+
+    - Workspaces where they are the only member are deleted with everything in them.
+    - In shared workspaces their membership is removed; if they were the only owner, the longest-standing
+      admin (else member, else viewer) becomes owner. Content they created there stays with the workspace.
+    - Sessions, API keys, email tokens, notifications, preferences and exports go with the user row.
+    - Object-storage files of deleted workspaces and of their exports are removed afterwards.
+    """
+    from virelo.services import storage
+    from virelo.services.email import enqueue
+
+    keys: list[str] = []
+    aborts: list[tuple[str, str]] = []
+    stats: dict[str, Any] = {"workspaces_deleted": 0, "ownership_transferred": 0, "files": 0}
+    outbox: str | None = None
+    async with db_session(is_admin=True) as s:
+        user = await s.get(User, user_id, with_for_update=True)
+        req = await s.get(AccountDeletion, user_id, with_for_update=True)
+        if user is None:
+            if req is not None and req.status != "purged":
+                req.status, req.finished_at = "purged", datetime.now(UTC)
+            return {"already_gone": True}
+        if user.is_superadmin and user.status == UserStatus.active:
+            others = await s.scalar(
+                select(func.count())
+                .select_from(User)
+                .where(User.is_superadmin, User.status == UserStatus.active, User.id != user_id)
+            )
+            if not others:
+                raise PurgeRefused(
+                    "This is the only active administrator; make someone else an administrator first."
+                )
+        memberships = (
+            await s.scalars(select(WorkspaceMember).where(WorkspaceMember.user_id == user_id))
+        ).all()
+        doomed: list[uuid.UUID] = []
+        for m in memberships:
+            others = (
+                await s.scalars(
+                    select(WorkspaceMember)
+                    .where(WorkspaceMember.workspace_id == m.workspace_id, WorkspaceMember.user_id != user_id)
+                    .order_by(WorkspaceMember.created_at)
+                )
+            ).all()
+            if not others:
+                doomed.append(m.workspace_id)
+                continue
+            if m.role == WorkspaceRole.owner and not any(o.role == WorkspaceRole.owner for o in others):
+                heir = min(others, key=lambda o: (_role_rank(o.role), o.created_at))
+                heir.role = WorkspaceRole.owner
+                stats["ownership_transferred"] += 1
+                await audit(
+                    s,
+                    "workspace.owner_transferred",
+                    actor=actor_id,
+                    target_type="user",
+                    target_id=heir.user_id,
+                    workspace_id=m.workspace_id,
+                    reason="previous owner's account was deleted",
+                )
+        if doomed:
+            keys += list(
+                (await s.scalars(select(Asset.storage_key).where(Asset.workspace_id.in_(doomed)))).all()
+            )
+            aborts += [
+                (u.storage_key, u.s3_upload_id)
+                for u in (await s.scalars(select(Upload).where(Upload.workspace_id.in_(doomed)))).all()
+            ]
+        owned_exports = DataExport.user_id == user_id
+        if doomed:
+            owned_exports = owned_exports | DataExport.workspace_id.in_(doomed)
+        keys += [k for k in (await s.scalars(select(DataExport.storage_key).where(owned_exports))).all() if k]
+        email = user.email
+        if doomed:
+            await s.execute(delete(Workspace).where(Workspace.id.in_(doomed)))
+        await s.delete(user)
+        stats["workspaces_deleted"] = len(doomed)
+        stats["files"] = len(keys)
+        if req is None:
+            req = AccountDeletion(user_id=user_id, purge_after=datetime.now(UTC), requested_by=actor_id)
+            s.add(req)
+        req.status, req.finished_at, req.stats = "purged", datetime.now(UTC), stats
+        await audit(
+            s, "account.purged", actor=actor_id, target_type="user", target_id=user_id, reason=reason, **stats
+        )
+        outbox = str(
+            await enqueue(
+                s,
+                email,
+                "Your Virelo account was deleted",
+                "Your account and your personal workspaces on this Virelo installation have been deleted.\n\n"
+                "Conversations and files you added to workspaces shared with other people stay with those "
+                "workspaces.\n",
+            )
+        )
+    failed = 0
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            failed += 1
+            log.warning("could not delete object %s", key, exc_info=True)
+    for key, upload_id in aborts:
+        try:
+            await storage.multipart_abort(key, upload_id)
+        except Exception:
+            log.info("multipart upload %s already gone", upload_id)
+    stats["file_delete_failures"] = failed
+    if outbox:
+        from virelo.collab.notifications import _start_emails
+
+        await _start_emails([outbox])
+    return stats
+
+
+class PurgeRefused(Exception):
+    pass
+
+
+async def due_deletions(now: datetime | None = None) -> list[uuid.UUID]:
+    now = now or datetime.now(UTC)
+    async with db_session(is_admin=True) as s:
+        return list(
+            (
+                await s.scalars(
+                    select(AccountDeletion.user_id)
+                    .where(AccountDeletion.status == "pending", AccountDeletion.purge_after <= now)
+                    .order_by(AccountDeletion.purge_after)
+                    .limit(100)
+                )
+            ).all()
+        )
+
+
+# ---------------------------------------------------------------------------- retention
+
+
+def retention_days(settings: dict[str, Any] | None) -> int | None:
+    v = ((settings or {}).get("retention") or {}).get("conversation_days")
+    return int(v) if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+
+async def apply_retention(now: datetime | None = None) -> dict[str, int]:
+    """Delete conversations untouched for longer than each workspace's retention period."""
+    now = now or datetime.now(UTC)
+    total = 0
+    touched = 0
+    async with db_session(is_admin=True) as s:
+        rows = (
+            await s.execute(
+                select(Workspace.id, Workspace.settings).where(
+                    text("(settings -> 'retention' ->> 'conversation_days') IS NOT NULL")
+                )
+            )
+        ).all()
+    for ws_id, settings in rows:
+        days = retention_days(settings)
+        if not days:
+            continue
+        cutoff = now - timedelta(days=days)
+        async with db_session(is_admin=True) as s:
+            busy = select(Run.conversation_id).where(
+                Run.workspace_id == ws_id, Run.status.in_([RunStatus.queued, RunStatus.running])
+            )
+            ids = (
+                await s.scalars(
+                    select(Conversation.id)
+                    .where(
+                        Conversation.workspace_id == ws_id,
+                        Conversation.updated_at < cutoff,
+                        Conversation.id.not_in(busy.where(Run.conversation_id.is_not(None))),
+                    )
+                    .limit(RETENTION_BATCH)
+                )
+            ).all()
+            if not ids:
+                continue
+            await s.execute(delete(Conversation).where(Conversation.id.in_(ids)))
+            await audit(
+                s,
+                "retention.conversations_deleted",
+                actor=None,
+                target_type="workspace",
+                target_id=ws_id,
+                workspace_id=ws_id,
+                count=len(ids),
+                older_than_days=days,
+            )
+            total += len(ids)
+            touched += 1
+    return {"workspaces": touched, "conversations_deleted": total}
+
+
+# ---------------------------------------------------------------------------- exports
+
+
+async def expire_exports(now: datetime | None = None) -> dict[str, int]:
+    """Delete export archives past their expiry (and failed ones after a day)."""
+    from virelo.services import storage
+
+    now = now or datetime.now(UTC)
+    async with db_session(is_admin=True) as s:
+        rows = (
+            await s.scalars(
+                select(DataExport)
+                .where(DataExport.status.in_(["ready", "failed"]))
+                .where(
+                    (DataExport.expires_at <= now)
+                    | ((DataExport.status == "failed") & (DataExport.created_at <= now - timedelta(days=1)))
+                )
+                .limit(1000)
+            )
+        ).all()
+        keys = [r.storage_key for r in rows if r.storage_key]
+        for r in rows:
+            r.status, r.storage_key, r.link_hash = "expired", "", ""
+    n = 0
+    for k in keys:
+        try:
+            await storage.delete(k)
+            n += 1
+        except Exception:
+            log.warning("could not delete export %s", k, exc_info=True)
+    return {"expired": len(rows), "objects_deleted": n}

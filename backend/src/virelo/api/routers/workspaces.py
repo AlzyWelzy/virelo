@@ -10,6 +10,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 
 from virelo.api.deps import Principal, current_principal
+from virelo.collab import notifications
 from virelo.db import db_session
 from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
 from virelo.services.audit import audit
@@ -178,6 +179,8 @@ async def add_member(ws_id: uuid.UUID, body: MemberIn, p: Principal = Depends(cu
             workspace_id=ws_id,
             role=body.role.value,
         )
+        ws_name = (await s.get(Workspace, ws_id)).name
+    await notifications.workspace_invite(user.id, ws_id, ws_name, p.user.id, body.role.value)
     return {"user_id": str(user.id), "email": user.email, "name": user.name, "role": body.role.value}
 
 
