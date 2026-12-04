@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Authentication and authorization dependencies."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from urllib.parse import urlparse
+
+import redis.asyncio as redis
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select, update
+
+from virelo.config import get_settings
+from virelo.db import db_session
+from virelo.db.models import ApiKey, Session, User, UserStatus
+from virelo.security.tokens import token_hash
+
+COOKIE = "virelo_session"
+
+
+@dataclass
+class Principal:
+    user: User
+    session: Session | None
+    via_api_key: bool = False
+
+    @property
+    def mfa_ok(self) -> bool:
+        if self.via_api_key:
+            return True
+        return bool(self.session and (self.session.mfa_verified or not self.user.totp_enabled))
+
+
+def client_ip(request: Request) -> str:
+    return (
+        request.headers.get("cf-connecting-ip")
+        or request.headers.get("x-real-ip")
+        or (request.client.host if request.client else "")
+    )
+
+
+@lru_cache
+def valkey() -> redis.Redis:
+    return redis.from_url(get_settings().valkey_url, decode_responses=True)
+
+
+async def rate_limit(key: str, limit: int, window_s: int) -> None:
+    """Fixed-window counter in Valkey. Raises 429 when exceeded."""
+    bucket = f"rl:{key}:{int(time.time() // window_s)}"
+    r = valkey()
+    n = await r.incr(bucket)
+    if n == 1:
+        await r.expire(bucket, window_s + 5)
+    if n > limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Try again shortly.")
+
+
+def check_origin(request: Request) -> None:
+    """Reject cross-site state-changing requests made with the session cookie."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    if request.headers.get("authorization", "").startswith("Bearer "):
+        return
+    origin = request.headers.get("origin")
+    if not origin:
+        # Browsers always send Origin on cross-site POSTs; same-origin fetches may omit it.
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Cross-site request refused")
+        return
+    allowed = urlparse(get_settings().public_url)
+    o = urlparse(origin)
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    if (o.scheme, o.netloc) != (allowed.scheme, allowed.netloc) and o.netloc != host:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cross-site request refused")
+
+
+async def load_principal(request: Request) -> Principal | None:
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer vk_"):
+        key = auth.removeprefix("Bearer ").strip()
+        async with db_session() as s:
+            ak = await s.scalar(
+                select(ApiKey).where(ApiKey.key_hash == token_hash(key), ApiKey.revoked_at.is_(None))
+            )
+            if not ak:
+                return None
+            user = await s.get(User, ak.user_id)
+            await s.execute(update(ApiKey).where(ApiKey.id == ak.id).values(last_used_at=datetime.now(UTC)))
+        if not user or user.status != UserStatus.active:
+            return None
+        return Principal(user=user, session=None, via_api_key=True)
+
+    token = request.cookies.get(COOKIE)
+    if not token:
+        return None
+    now = datetime.now(UTC)
+    async with db_session() as s:
+        sess = await s.get(Session, token_hash(token))
+        if not sess or sess.expires_at < now:
+            return None
+        user = await s.get(User, sess.user_id)
+        if not user or user.status != UserStatus.active:
+            return None
+        if now - sess.last_seen_at > timedelta(minutes=5):
+            sess.last_seen_at = now
+    return Principal(user=user, session=sess)
+
+
+async def current_principal(request: Request) -> Principal:
+    check_origin(request)
+    p = await load_principal(request)
+    if p is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in required")
+    if not p.mfa_ok:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, detail={"code": "mfa_required", "message": "Enter your MFA code"}
+        )
+    request.state.principal = p
+    return p
+
+
+async def superadmin(p: Principal = Depends(current_principal)) -> Principal:
+    if not p.user.is_superadmin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator access required")
+    if not p.via_api_key and not p.user.totp_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail={"code": "mfa_setup_required", "message": "Administrators must enable MFA first"},
+        )
+    return p

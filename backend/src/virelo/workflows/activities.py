@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Temporal activities: all database and network side effects of workflows live here."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import func, select, update
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from virelo.db import db_session
+from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
+from virelo.services import email as email_service
+
+
+@dataclass
+class ChatTurnInput:
+    run_id: str
+    workspace_id: str
+    conversation_id: str
+    user_id: str
+
+
+@dataclass
+class TurnContext:
+    prompt: str
+    history: list[Any]
+    first_turn: bool
+
+
+@dataclass
+class TurnResult:
+    run_id: str
+    user_id: str
+    output: str
+    new_messages: list[Any]
+    parts: list[dict[str, Any]]
+    usage: dict[str, Any]
+    title_hint: str = ""
+
+
+@dataclass
+class RunFailure:
+    run_id: str
+    user_id: str
+    status: str
+    error: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@activity.defn
+async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
+    uid = uuid.UUID(inp.user_id)
+    async with db_session(uid) as s:
+        run = await s.get(Run, uuid.UUID(inp.run_id))
+        if run is None:
+            raise ApplicationError("run not found or not accessible", non_retryable=True)
+        prompt = await s.scalar(
+            select(Message.content).where(Message.run_id == run.id, Message.role == "user").limit(1)
+        )
+        prior = (
+            await s.scalars(
+                select(Run.model_messages)
+                .where(
+                    Run.conversation_id == run.conversation_id,
+                    Run.status == RunStatus.succeeded,
+                    Run.id != run.id,
+                )
+                .order_by(Run.created_at)
+            )
+        ).all()
+        await s.execute(
+            update(Run)
+            .where(Run.id == run.id, Run.status == RunStatus.queued)
+            .values(status=RunStatus.running, started_at=func.now())
+        )
+    history: list[Any] = [m for msgs in prior for m in (msgs or [])]
+    return TurnContext(prompt=prompt or "", history=history, first_turn=not prior)
+
+
+@activity.defn
+async def save_chat_turn(res: TurnResult) -> None:
+    async with db_session(uuid.UUID(res.user_id)) as s:
+        run = await s.get(Run, uuid.UUID(res.run_id), with_for_update=True)
+        if run is None:
+            raise ApplicationError("run vanished", non_retryable=True)
+        if run.status == RunStatus.succeeded:  # idempotent on activity retry
+            return
+        s.add(
+            Message(
+                workspace_id=run.workspace_id,
+                conversation_id=run.conversation_id,
+                role="assistant",
+                content=res.output,
+                parts=res.parts,
+                run_id=run.id,
+            )
+        )
+        run.status = RunStatus.succeeded
+        run.model_messages = res.new_messages
+        run.usage = res.usage
+        run.finished_at = func.now()
+        conv = await s.get(Conversation, run.conversation_id)
+        if conv is not None:
+            conv.updated_at = func.now()
+            if res.title_hint and conv.title == "New conversation":
+                conv.title = res.title_hint
+
+
+@activity.defn
+async def fail_run(f: RunFailure) -> None:
+    async with db_session(uuid.UUID(f.user_id)) as s:
+        await s.execute(
+            update(Run)
+            .where(Run.id == uuid.UUID(f.run_id), Run.status.in_([RunStatus.queued, RunStatus.running]))
+            .values(status=RunStatus(f.status), error=f.error[:4000], finished_at=func.now())
+        )
+
+
+# ---------------------------------------------------------------------------- email
+
+
+@activity.defn
+async def deliver_email(outbox_id: str) -> str:
+    async with db_session(is_admin=True) as s:
+        row = await s.get(EmailOutbox, uuid.UUID(outbox_id), with_for_update=True)
+        if row is None or row.status == "sent":
+            return "skipped"
+        cfg, secret = await email_service.load_config(s)
+        to, subject, body = row.to_address, row.subject, row.body_text
+        row.attempts += 1
+    try:
+        provider = await email_service.deliver(cfg, secret, to, subject, body)
+    except email_service.EmailNotConfigured:
+        async with db_session(is_admin=True) as s:
+            await s.execute(
+                update(EmailOutbox)
+                .where(EmailOutbox.id == uuid.UUID(outbox_id))
+                .values(status="not_configured", error="No email provider configured")
+            )
+        return "not_configured"
+    except Exception as e:  # recorded, then retried by Temporal
+        async with db_session(is_admin=True) as s:
+            await s.execute(
+                update(EmailOutbox)
+                .where(EmailOutbox.id == uuid.UUID(outbox_id))
+                .values(status="failed", error=f"{type(e).__name__}: {e}"[:2000])
+            )
+        raise
+    async with db_session(is_admin=True) as s:
+        await s.execute(
+            update(EmailOutbox)
+            .where(EmailOutbox.id == uuid.UUID(outbox_id))
+            .values(status="sent", provider=provider, error="", sent_at=func.now())
+        )
+    return "sent"
+
+
+ALL_ACTIVITIES = [load_chat_turn, save_chat_turn, fail_run, deliver_email]

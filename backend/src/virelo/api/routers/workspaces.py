@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Workspaces and their members. Row-level security hides workspaces the user isn't a member of."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import func, select
+
+from virelo.api.deps import Principal, current_principal
+from virelo.db import db_session
+from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
+from virelo.services.audit import audit
+
+router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+
+MANAGERS = (WorkspaceRole.owner, WorkspaceRole.admin)
+WRITERS = (WorkspaceRole.owner, WorkspaceRole.admin, WorkspaceRole.member)
+
+
+async def my_role(s, ws_id: uuid.UUID, user_id: uuid.UUID) -> WorkspaceRole:
+    role = await s.scalar(
+        select(WorkspaceMember.role).where(
+            WorkspaceMember.workspace_id == ws_id, WorkspaceMember.user_id == user_id
+        )
+    )
+    if role is None:
+        raise HTTPException(404, "Workspace not found")
+    return role
+
+
+def ws_out(ws: Workspace, role: WorkspaceRole | None = None, members: int | None = None) -> dict:
+    return {
+        "id": str(ws.id),
+        "name": ws.name,
+        "role": role.value if role else None,
+        "created_at": ws.created_at.isoformat() if ws.created_at else None,
+        "member_count": members,
+    }
+
+
+class WorkspaceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+@router.get("")
+async def list_workspaces(p: Principal = Depends(current_principal)) -> list[dict]:
+    async with db_session(p.user.id) as s:
+        rows = (
+            await s.execute(
+                select(Workspace, WorkspaceMember.role)
+                .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+                .where(WorkspaceMember.user_id == p.user.id)
+                .order_by(Workspace.created_at)
+            )
+        ).all()
+    return [ws_out(w, r) for w, r in rows]
+
+
+@router.post("", status_code=201)
+async def create_workspace(body: WorkspaceIn, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        count = await s.scalar(
+            select(func.count())
+            .select_from(WorkspaceMember)
+            .where(WorkspaceMember.user_id == p.user.id, WorkspaceMember.role == WorkspaceRole.owner)
+        )
+        limit = int(p.user.quotas.get("max_workspaces", 20))
+        if count >= limit:
+            raise HTTPException(403, f"You can own at most {limit} workspaces on this installation.")
+        ws = Workspace(name=body.name.strip(), created_by=p.user.id)
+        s.add(ws)
+        await s.flush()
+        s.add(WorkspaceMember(workspace_id=ws.id, user_id=p.user.id, role=WorkspaceRole.owner))
+        await audit(
+            s,
+            "workspace.create",
+            actor=p.user.id,
+            target_type="workspace",
+            target_id=ws.id,
+            workspace_id=ws.id,
+        )
+    return ws_out(ws, WorkspaceRole.owner, 1)
+
+
+@router.get("/{ws_id}")
+async def get_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        role = await my_role(s, ws_id, p.user.id)
+        ws = await s.get(Workspace, ws_id)
+        n = await s.scalar(
+            select(func.count()).select_from(WorkspaceMember).where(WorkspaceMember.workspace_id == ws_id)
+        )
+    return ws_out(ws, role, n)
+
+
+@router.patch("/{ws_id}")
+async def rename_workspace(
+    ws_id: uuid.UUID, body: WorkspaceIn, p: Principal = Depends(current_principal)
+) -> dict:
+    async with db_session(p.user.id) as s:
+        role = await my_role(s, ws_id, p.user.id)
+        if role not in MANAGERS:
+            raise HTTPException(403, "Only workspace owners and admins can rename it.")
+        ws = await s.get(Workspace, ws_id)
+        ws.name = body.name.strip()
+        await audit(
+            s,
+            "workspace.rename",
+            actor=p.user.id,
+            target_type="workspace",
+            target_id=ws_id,
+            workspace_id=ws_id,
+        )
+    return ws_out(ws, role)
+
+
+@router.delete("/{ws_id}", status_code=204)
+async def delete_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
+    async with db_session(p.user.id) as s:
+        if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
+            raise HTTPException(403, "Only the owner can delete a workspace.")
+        await s.delete(await s.get(Workspace, ws_id))
+        await audit(s, "workspace.delete", actor=p.user.id, target_type="workspace", target_id=ws_id)
+
+
+# ---------------------------------------------------------------------------- members
+
+
+@router.get("/{ws_id}/members")
+async def list_members(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> list[dict]:
+    async with db_session(p.user.id) as s:
+        await my_role(s, ws_id, p.user.id)
+        rows = (
+            await s.scalars(
+                select(WorkspaceMember)
+                .where(WorkspaceMember.workspace_id == ws_id)
+                .order_by(WorkspaceMember.created_at)
+            )
+        ).all()
+    return [
+        {"user_id": str(m.user_id), "email": m.user.email, "name": m.user.name, "role": m.role.value}
+        for m in rows
+    ]
+
+
+class MemberIn(BaseModel):
+    email: EmailStr
+    role: WorkspaceRole = WorkspaceRole.member
+
+
+@router.post("/{ws_id}/members", status_code=201)
+async def add_member(ws_id: uuid.UUID, body: MemberIn, p: Principal = Depends(current_principal)) -> dict:
+    async with db_session(p.user.id) as s:
+        role = await my_role(s, ws_id, p.user.id)
+        if role not in MANAGERS:
+            raise HTTPException(403, "Only workspace owners and admins can add members.")
+        if body.role == WorkspaceRole.owner and role != WorkspaceRole.owner:
+            raise HTTPException(403, "Only an owner can add another owner.")
+        user = await s.scalar(
+            select(User).where(func.lower(User.email) == body.email.lower(), User.status == UserStatus.active)
+        )
+        if not user:
+            raise HTTPException(
+                404, "No active account with that email on this Virelo. Ask them to sign up first."
+            )
+        if await s.get(WorkspaceMember, (ws_id, user.id)):
+            raise HTTPException(409, "Already a member.")
+        s.add(WorkspaceMember(workspace_id=ws_id, user_id=user.id, role=body.role))
+        await audit(
+            s,
+            "workspace.member_add",
+            actor=p.user.id,
+            target_type="user",
+            target_id=user.id,
+            workspace_id=ws_id,
+            role=body.role.value,
+        )
+    return {"user_id": str(user.id), "email": user.email, "name": user.name, "role": body.role.value}
+
+
+class RoleIn(BaseModel):
+    role: WorkspaceRole
+
+
+@router.patch("/{ws_id}/members/{user_id}")
+async def change_role(
+    ws_id: uuid.UUID, user_id: uuid.UUID, body: RoleIn, p: Principal = Depends(current_principal)
+) -> dict:
+    async with db_session(p.user.id) as s:
+        role = await my_role(s, ws_id, p.user.id)
+        if role not in MANAGERS or (WorkspaceRole.owner in (body.role,) and role != WorkspaceRole.owner):
+            raise HTTPException(403, "Not allowed.")
+        m = await s.get(WorkspaceMember, (ws_id, user_id))
+        if not m:
+            raise HTTPException(404, "Not a member.")
+        if m.role == WorkspaceRole.owner and body.role != WorkspaceRole.owner:
+            owners = await s.scalar(
+                select(func.count())
+                .select_from(WorkspaceMember)
+                .where(WorkspaceMember.workspace_id == ws_id, WorkspaceMember.role == WorkspaceRole.owner)
+            )
+            if owners <= 1:
+                raise HTTPException(400, "A workspace needs at least one owner.")
+        m.role = body.role
+        await audit(
+            s,
+            "workspace.member_role",
+            actor=p.user.id,
+            target_type="user",
+            target_id=user_id,
+            workspace_id=ws_id,
+            role=body.role.value,
+        )
+    return {"user_id": str(user_id), "role": body.role.value}
+
+
+@router.delete("/{ws_id}/members/{user_id}", status_code=204)
+async def remove_member(
+    ws_id: uuid.UUID, user_id: uuid.UUID, p: Principal = Depends(current_principal)
+) -> None:
+    async with db_session(p.user.id) as s:
+        role = await my_role(s, ws_id, p.user.id)
+        if user_id != p.user.id and role not in MANAGERS:
+            raise HTTPException(403, "Not allowed.")
+        m = await s.get(WorkspaceMember, (ws_id, user_id))
+        if not m:
+            raise HTTPException(404, "Not a member.")
+        if m.role == WorkspaceRole.owner:
+            owners = await s.scalar(
+                select(func.count())
+                .select_from(WorkspaceMember)
+                .where(WorkspaceMember.workspace_id == ws_id, WorkspaceMember.role == WorkspaceRole.owner)
+            )
+            if owners <= 1:
+                raise HTTPException(400, "A workspace needs at least one owner.")
+        await s.delete(m)
+        await audit(
+            s,
+            "workspace.member_remove",
+            actor=p.user.id,
+            target_type="user",
+            target_id=user_id,
+            workspace_id=ws_id,
+        )

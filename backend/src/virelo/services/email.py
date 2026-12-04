@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Outbound email: SMTP (any provider, incl. Office 365 and Amazon SES SMTP), Resend, Brevo.
+
+Every message is first written to `email_outbox`; a Temporal workflow delivers it with retries. With no
+provider configured, messages stay in the outbox with status `not_configured`, visible to administrators,
+so a fresh installation still works (sign-up is then by invitation or admin action).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import smtplib
+import ssl
+import uuid
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
+from typing import Any
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from virelo.db.models import EmailOutbox
+from virelo.services.settings_store import get_setting
+
+SETTING_KEY = "email"
+PROVIDERS = ("smtp", "resend", "brevo", "ses_smtp")
+
+
+class EmailNotConfigured(Exception):
+    pass
+
+
+async def enqueue(session: AsyncSession, to: str, subject: str, body: str) -> uuid.UUID:
+    row = EmailOutbox(to_address=to, subject=subject, body_text=body)
+    session.add(row)
+    await session.flush()
+    return row.id
+
+
+def _smtp_send(cfg: dict[str, Any], secret: dict[str, Any], msg: EmailMessage) -> None:
+    host, port = cfg["host"], int(cfg.get("port", 587))
+    security = cfg.get("security", "starttls")  # starttls | ssl | none
+    ctx = ssl.create_default_context()
+    if security == "ssl":
+        server: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=30, context=ctx)
+    else:
+        server = smtplib.SMTP(host, port, timeout=30)
+    try:
+        server.ehlo()
+        if security == "starttls":
+            server.starttls(context=ctx)
+            server.ehlo()
+        if cfg.get("username"):
+            server.login(cfg["username"], secret.get("password", ""))
+        server.send_message(msg)
+    finally:
+        try:
+            server.quit()
+        except smtplib.SMTPException:
+            pass
+
+
+async def deliver(cfg: dict[str, Any], secret: dict[str, Any], to: str, subject: str, body: str) -> str:
+    """Send one message. Returns the provider name. Raises on failure."""
+    provider = cfg.get("provider")
+    if provider not in PROVIDERS:
+        raise EmailNotConfigured("no email provider configured")
+    from_addr = cfg.get("from_address") or cfg.get("username")
+    from_name = cfg.get("from_name", "Virelo")
+    if provider in ("smtp", "ses_smtp"):
+        msg = EmailMessage()
+        msg["From"] = formataddr((from_name, from_addr))
+        msg["To"] = to
+        msg["Subject"] = subject
+        msg["Message-ID"] = make_msgid(domain=(from_addr or "virelo.local").split("@")[-1])
+        msg.set_content(body)
+        await asyncio.to_thread(_smtp_send, cfg, secret, msg)
+    elif provider == "resend":
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {secret.get('api_key', '')}"},
+                json={
+                    "from": formataddr((from_name, from_addr)),
+                    "to": [to],
+                    "subject": subject,
+                    "text": body,
+                },
+            )
+            r.raise_for_status()
+    elif provider == "brevo":
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": secret.get("api_key", ""), "accept": "application/json"},
+                json={
+                    "sender": {"name": from_name, "email": from_addr},
+                    "to": [{"email": to}],
+                    "subject": subject,
+                    "textContent": body,
+                },
+            )
+            r.raise_for_status()
+    return provider
+
+
+async def load_config(session: AsyncSession) -> tuple[dict[str, Any], dict[str, Any]]:
+    return await get_setting(session, SETTING_KEY)

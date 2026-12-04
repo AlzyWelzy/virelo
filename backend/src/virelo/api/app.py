@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+from __future__ import annotations
+
+import logging
+import time
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from starlette.responses import Response
+
+from virelo import __version__
+from virelo.api.routers import admin, auth, chat, system, workspaces
+
+log = logging.getLogger("virelo.api")
+
+REQUESTS = Counter("virelo_http_requests_total", "HTTP requests", ["method", "route", "status"])
+LATENCY = Histogram("virelo_http_request_seconds", "HTTP request latency", ["method", "route"])
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Virelo API",
+        version=__version__,
+        description="Free, open-source, self-hosted AI operating system. License: AGPL-3.0-or-later.",
+        docs_url="/api/docs",
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+    for r in (system.router, auth.router, workspaces.router, chat.router, admin.router):
+        app.include_router(r, prefix="/api")
+
+    @app.middleware("http")
+    async def metrics_and_headers(request: Request, call_next):
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("unhandled error on %s %s", request.method, request.url.path)
+            response = JSONResponse({"detail": "Internal error"}, status_code=500)
+        route = request.scope.get("route")
+        path = getattr(route, "path", "unmatched")
+        REQUESTS.labels(request.method, path, response.status_code).inc()
+        LATENCY.labels(request.method, path).observe(time.perf_counter() - start)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/metrics", include_in_schema=False)
+    async def metrics(request: Request) -> Response:
+        # Only reachable from inside the stack (Prometheus); refuse requests that came through the proxy.
+        if request.headers.get("x-forwarded-for"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    @app.get("/docs/api", include_in_schema=False)
+    async def docs_redirect() -> RedirectResponse:
+        return RedirectResponse("/api/docs")
+
+    return app
