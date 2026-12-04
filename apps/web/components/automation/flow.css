@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* React Flow, themed with the app's design tokens (light and dark follow the page). */
+.automation-canvas .react-flow {
+  --xy-background-color: var(--bg);
+  --xy-background-pattern-color: var(--border-strong);
+  --xy-edge-stroke: var(--border-strong);
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-edge-stroke-width: 1.6;
+  --xy-connectionline-stroke: var(--accent);
+  --xy-edge-label-background-color: var(--surface);
+  --xy-edge-label-color: var(--fg-muted);
+  --xy-handle-background-color: var(--surface);
+  --xy-handle-border-color: var(--border-strong);
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--surface-2);
+  --xy-controls-button-color: var(--fg);
+  --xy-controls-button-color-hover: var(--fg);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: var(--shadow-sm);
+  --xy-minimap-background-color: var(--surface);
+  --xy-minimap-mask-background-color: rgb(127 127 160 / 0.18);
+  --xy-minimap-node-background-color: var(--surface-3);
+  --xy-attribution-background-color: transparent;
+  background: var(--bg);
+}
+.automation-canvas .react-flow__handle {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+}
+.automation-canvas .react-flow__handle.connectingto,
+.automation-canvas .react-flow__handle:hover {
+  border-color: var(--accent);
+}
+.automation-canvas .react-flow__edge-textbg {
+  fill: var(--surface);
+}
+.automation-canvas .react-flow__edge-text {
+  fill: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.automation-canvas .react-flow__node:focus-visible {
+  outline: none;
+}
+.automation-canvas .react-flow__node:focus-visible > .flow-node {
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.automation-canvas .react-flow__controls button svg {
+  fill: currentColor;
+}
+.flow-node[data-status="running"] {
+  animation: flow-pulse 1.4s ease-in-out infinite;
+}
+@keyframes flow-pulse {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 30%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-node[data-status="running"] {
+    animation: none;
+  }
+}

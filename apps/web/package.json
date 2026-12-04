@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@xyflow/react": "13.0.3",
     "next": "16.5.0",
     "qrcode": "1.5.4",
     "react": "19.3.1",
