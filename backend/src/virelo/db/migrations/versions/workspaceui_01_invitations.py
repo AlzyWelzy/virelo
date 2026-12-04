@@ -2,7 +2,7 @@
 """Workspace experience: invitations by email.
 
 Revision ID: workspaceui_01
-Revises: creative_01
+Revises: social_01
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql as pg
 
 revision = "workspaceui_01"
-down_revision = "creative_01"
+down_revision = "social_01"
 branch_labels = None
 depends_on = None
 

@@ -137,7 +137,7 @@ Open **Workspace settings & members** from the workspace menu.
 
 ### What this adds
 
-- Migration `workspaceui_01` (after `creative_01`): table `workspace_invitations` and the function
+- Migration `workspaceui_01` (after `social_01`): table `workspace_invitations` and the function
   `app_user_email()`; a new permissive insert policy on `workspace_members` (`wm_insert_invited`).
 - A low-risk agent tool `read_attachment` (in the supervisor and the custom-agent tool registry). Custom
   agents only get it when it is ticked in their tool list. **Restart the API and the worker** after upgrading,

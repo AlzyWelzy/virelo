@@ -32,6 +32,7 @@ import {
 } from "./icons";
 import { IconFlow } from "./automation/icons";
 import { IconHome, IconKeyboard } from "./search/icons";
+import { IconMegaphone } from "./social/icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, DropdownMenu, Field, Logo, SubmitButton } from "./ui";
 
 /* ------------------------------------------------------------------ grouping */
@@ -385,6 +386,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/departments`, label: "Departments", Icon: IconUsers },
     { href: `/w/${workspaceId}/workforce`, label: "Workforce", Icon: IconGauge },
     { href: `/w/${workspaceId}/automations`, label: "Automations", Icon: IconFlow },
+    { href: `/w/${workspaceId}/social`, label: "Social", Icon: IconMegaphone },
     { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
     { href: `/w/${workspaceId}/code`, label: "Code", Icon: IconCode },
   ];

@@ -254,6 +254,18 @@ templates at `/workspaces/{ws}/video-templates` and `/video-templates/{id}` (bui
 accepts `brand_kit_id` and `brand_logo`; `image.brand` stamps a kit's logo on an existing image. See
 [CREATIVE.md](CREATIVE.md).
 
+## Social media
+
+Platforms: `GET /social/platforms`. Per workspace under `/workspaces/{ws}/social/`: `accounts`,
+`accounts/connect` (starts OAuth; the callback `GET /social/oauth/callback` is bound to the browser that started
+it and single-use), `settings`, `pause`, `resume`, `posts`, `preview`, `assist`, `link-preview`, `media/prepare`,
+`analytics`, `people`. Accounts at `/social/accounts/{id}`; posts at `/social/posts/{id}` with `/schedule`,
+`/reschedule`, `/unschedule`, `/approve`, `/reject`, `/duplicate`, `/retry`, `/metrics`, `/package`. Media
+served to platforms at `/social/media/{token}/{name}`. Administrators: `GET /admin/social/platforms`,
+`PUT /admin/social/platforms/{key}` (app credentials, stored encrypted, never returned) and
+`PUT /admin/social/network` (self-hosted servers on private addresses that may be contacted). Tokens are
+never returned. See [SOCIAL_INTEGRATIONS.md](SOCIAL_INTEGRATIONS.md).
+
 ## Evaluation lab
 
 Datasets of test cases, runs against the chat agent, specialists, custom agents, departments or knowledge

@@ -49,7 +49,7 @@ where that field is missing).
 | websockets | ==17.4 | 17.4 | BSD-3-Clause |
 | fonttools (brand-kit font checks, WOFF2 to TTF) | ==4.69.1 | 4.69.1 | MIT |
 | brotli (WOFF2 decompression for fonttools) | ==1.2.1 | 1.2.1 | MIT |
-| pillow (text overlays, watermarks, logo stamping) | ==13.0.0 | 13.0.0 | MIT-CMU |
+| pillow (text overlays, watermarks, logo stamping; social image conversion) | ==13.0.0 | 13.0.0 | MIT-CMU |
 
 Notes:
 
@@ -76,6 +76,13 @@ Notes:
   no new package. **regex** (regular-expression checks, used for its
   match timeout) is Apache-2.0 for the module, with parts derived from
   CPython's `re` under the CNRI Python licence; both are AGPL-compatible.
+- **pillow** was already installed through `python-pptx`; it is a direct
+  dependency (creative overlays; the social module converts and resizes images
+  per platform), pinned to the locked version, so it adds no new package. Its
+  licence is MIT-CMU (Historical Permission Notice and Disclaimer), a
+  permissive licence compatible with the AGPL. The wheels bundle libjpeg-turbo,
+  libpng, zlib, libtiff, libwebp, freetype and others under their own
+  permissive licences (listed in Pillow's wheel `LICENSE` file).
 
 ### Python development only (not shipped in the image)
 

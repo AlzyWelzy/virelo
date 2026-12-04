@@ -11,4 +11,5 @@ from virelo.jobs.handlers import (
     knowledge,  # noqa: F401
     media,  # noqa: F401
     models_benchmark,  # noqa: F401  (models.benchmark)
+    social,  # noqa: F401  (social.assist, social.media.prepare, social.metrics)
 )

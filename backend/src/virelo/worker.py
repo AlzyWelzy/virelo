@@ -22,6 +22,9 @@ from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
 from virelo.ops import metrics as ops_metrics
 from virelo.ops.tracing import setup_tracing
 from virelo.ops.workflows import OPS_ACTIVITIES, OPS_WORKFLOWS, ensure_schedule
+from virelo.social.activities import SOCIAL_ACTIVITIES
+from virelo.social.workflow import SOCIAL_WORKFLOWS
+from virelo.social.workflow import ensure_schedules as ensure_social_schedules
 from virelo.temporal_client import get_client
 from virelo.workflows.activities import ALL_ACTIVITIES
 from virelo.workflows.collab import COLLAB_WORKFLOWS, ensure_schedules
@@ -59,6 +62,7 @@ async def run() -> None:
                 *COLLAB_WORKFLOWS,
                 *AUTOMATION_WORKFLOWS,
                 *OPS_WORKFLOWS,
+                *SOCIAL_WORKFLOWS,
             ],
             activities=[
                 *ALL_ACTIVITIES,
@@ -68,6 +72,7 @@ async def run() -> None:
                 *COLLAB_ACTIVITIES,
                 *AUTOMATION_ACTIVITIES,
                 *OPS_ACTIVITIES,
+                *SOCIAL_ACTIVITIES,
             ],
             max_concurrent_activities=64,
         )
@@ -92,6 +97,7 @@ async def run() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     await ensure_schedules(client, s.temporal_task_queue)
+    await ensure_social_schedules(client, s.temporal_task_queue)
     hb = asyncio.create_task(_heartbeat(workers))
     log.info("worker started: %s + queues %s", s.temporal_task_queue, ", ".join(wanted))
     async with contextlib.AsyncExitStack() as stack:
