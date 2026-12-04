@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/AlzyWelzy/virelo/security/advisories/new
+    about: Please report security problems privately, never in a public issue. See SECURITY.md.
+  - name: Ask a question
+    url: https://github.com/AlzyWelzy/virelo/discussions
+    about: Questions about installing, configuring or using Virelo go to GitHub Discussions.
+  - name: Troubleshooting guide
+    url: https://github.com/AlzyWelzy/virelo/blob/main/docs/TROUBLESHOOTING.md
+    about: Common problems, their causes and fixes. Run ./doctor.sh first.

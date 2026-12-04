@@ -157,13 +157,21 @@ API reference: `/docs/api`. More: [docs/operations.md](docs/operations.md).
 - [docs/architecture.md](docs/architecture.md): components, request flow, data model
 - [docs/installation.md](docs/installation.md): installer flags, data layout
 - [docs/operations.md](docs/operations.md): services, updates, backups, logs, monitoring
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): symptoms, causes and fixes
+- [docs/UPGRADE_GUIDE.md](docs/UPGRADE_GUIDE.md): what `update.sh` does, rollback, migrations
+- [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) and
+  [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md): backups, off-site copies, rebuilding a lost host
+- [docs/GPU_SETUP.md](docs/GPU_SETUP.md) and [docs/CPU_SETUP.md](docs/CPU_SETUP.md): drivers, CDI,
+  GPU assignment and memory planning; CPU-only mode
 - [docs/administration.md](docs/administration.md): users, approvals, quotas, email
 - [docs/security.md](docs/security.md): security model
 - [docs/cloudflare-tunnel.md](docs/cloudflare-tunnel.md): publishing with a Cloudflare Tunnel
 - [docs/models.md](docs/models.md): models, GPU and CPU modes;
   [MODEL_REGISTRY.md](MODEL_REGISTRY.md): benchmarks behind the model choices
 - [docs/development.md](docs/development.md): working on Virelo, running tests
+- [docs/TECHNICAL_DECISIONS.md](docs/TECHNICAL_DECISIONS.md): architecture decisions and why
 - [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
+- [SUPPORT.md](SUPPORT.md): where to ask for help, what to put in a bug report
 - [CONTRIBUTING.md](CONTRIBUTING.md), [GOVERNANCE.md](GOVERNANCE.md),
   [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md)
 

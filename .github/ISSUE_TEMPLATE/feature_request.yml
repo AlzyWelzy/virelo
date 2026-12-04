@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Feature request
+description: Suggest an improvement or a new feature.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check ROADMAP.md first: many large features are already planned. For big ideas, a discussion
+        is often a better start than an issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How you would like it to work.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Installer and operations scripts
+        - Accounts and administration
+        - Chat and agents
+        - Knowledge base, files, jobs
+        - Models and GPUs
+        - Monitoring
+        - Documentation
+        - Other
+  - type: checkboxes
+    id: foss
+    attributes:
+      label: FOSS policy
+      description: Virelo follows FOSS_POLICY.md. Requests that break it will be closed.
+      options:
+        - label: This does not need billing, payments, plans, licence keys, telemetry, a central account, or a paid external service enabled by default.
+          required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this myself.

@@ -67,15 +67,13 @@ Steps: back up with `backup.sh`; `git pull --ff-only` as the install user
 `install.sh --skip-stack` to apply host changes; pull third-party images and
 rebuild Virelo's images; `stack.sh up` (the `migrate` job applies database
 migrations before the API and worker start); run `doctor.sh`. If the health
-check fails, it prints the commit you came from, so you can roll back:
-
-```sh
-git checkout <previous commit>
-sudo ./restore.sh latest
-```
+check fails, it prints the commit you came from, so you can roll back.
+Rolling back needs the old images rebuilt as well as the code checked out;
+the steps are in [UPGRADE_GUIDE.md](UPGRADE_GUIDE.md#rolling-back).
 
 Updates follow the branch you have checked out. There are no tagged
-releases yet.
+releases yet. `update.sh` does not download new models; details and
+failure cases: [UPGRADE_GUIDE.md](UPGRADE_GUIDE.md).
 
 ## Backups
 
@@ -118,6 +116,10 @@ use.
 > yourself. Off-site backups are planned, not built.
 
 `doctor.sh` warns if the last successful backup is more than 36 hours old.
+
+Off-site copies, the secrets you need, and restoring after losing the
+machine: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) and
+[DISASTER_RECOVERY.md](DISASTER_RECOVERY.md).
 
 ## Restoring: restore.sh
 
@@ -189,6 +191,9 @@ Other operator tools, also behind the admin MFA gate:
 Downloading and switching models: [models.md](models.md).
 
 ## Troubleshooting
+
+The most common cases are below; the full guide is
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 | Symptom | Check |
 | --- | --- |

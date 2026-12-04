@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Bug report
+description: Something in Virelo does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Everything here is public: **redact hostnames, IP addresses, email
+        addresses, passwords, tokens, API keys and links** before you submit (see SUPPORT.md).
+        Security vulnerabilities must not be reported here; follow SECURITY.md instead.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and discussions.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true
+        - label: I removed secrets and personal data from everything I paste below.
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Virelo version
+      description: "Output of `git rev-parse --short HEAD` in your checkout."
+      placeholder: c7e88eb
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - GPU (vLLM)
+        - CPU only (llama.cpp)
+        - Not installed yet / install failed
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - install.sh
+        - update.sh
+        - backup.sh / restore.sh
+        - doctor.sh / uninstall.sh
+        - Sign-in, accounts, MFA
+        - Chat and agents
+        - Knowledge base, files, jobs
+        - Admin console
+        - Email
+        - Models and GPUs
+        - Monitoring (Grafana, Prometheus, Loki)
+        - Reverse proxy / Cloudflare Tunnel
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: host
+    attributes:
+      label: Host
+      description: Distribution and version, CPU, RAM, GPU model and count, NVIDIA driver version, install.sh flags (no email addresses).
+      placeholder: "Ubuntu 26.04, 16 vCPU, 64 GB RAM, 2x NVIDIA L4, driver 580.x, --public-url https://virelo.example.org"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: doctor.sh output
+      description: "Output of `./doctor.sh`, redacted. Replace your public URL with virelo.example.org."
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "Relevant logs, for example `./infrastructure/install/stack.sh logs --tail 100 api worker`, redacted."
+      render: shell
