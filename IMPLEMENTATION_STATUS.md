@@ -44,7 +44,7 @@ Nothing on this page is assumed.
 | `update.sh` | PARTLY VERIFIED | `sudo ./update.sh --no-pull --no-backup` on the server: host config re-applied, images rebuilt, stack restarted, doctor 0 failures. The `git pull` path needs the published repo checked out on the server. |
 | `uninstall.sh` | NOT VERIFIED | Destructive; shellcheck-clean only. |
 | CPU mode (llama.cpp) | NOT VERIFIED | Compose profile and entrypoint exist; the default GGUF path is a placeholder and has not been run. |
-| CI (GitHub Actions) | NOT VERIFIED | Workflow written. The backend job passes locally; the rest runs after the first push. |
+| CI (GitHub Actions) | VERIFIED | All jobs green on GitHub: backend lint + unit tests, migrations + RLS on a fresh Postgres 19, web/admin typecheck + build, shellcheck + compose validation, SPDX/forbidden-content checks, source SBOM. |
 | Reboot survival | NOT VERIFIED | See criterion 3. |
 
 ## Language models
