@@ -12,12 +12,14 @@ import signal
 from temporalio.worker import Worker
 
 from virelo.agents.activities import AGENT_ACTIVITIES
+from virelo.collab.activities import COLLAB_ACTIVITIES
 from virelo.config import get_settings
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 from virelo.jobs.base import QUEUES
 from virelo.jobs.runtime import JOB_ACTIVITIES, QUEUE_ACTIVITIES, JobWorkflow
 from virelo.temporal_client import get_client
 from virelo.workflows.activities import ALL_ACTIVITIES
+from virelo.workflows.collab import COLLAB_WORKFLOWS, ensure_schedules
 from virelo.workflows.definitions import ALL_WORKFLOWS
 from virelo.workflows.webhooks import WEBHOOK_ACTIVITIES, WEBHOOK_WORKFLOWS
 
@@ -39,8 +41,14 @@ async def run() -> None:
         Worker(
             client,
             task_queue=s.temporal_task_queue,
-            workflows=[*ALL_WORKFLOWS, JobWorkflow, *WEBHOOK_WORKFLOWS],
-            activities=[*ALL_ACTIVITIES, *JOB_ACTIVITIES, *AGENT_ACTIVITIES, *WEBHOOK_ACTIVITIES],
+            workflows=[*ALL_WORKFLOWS, JobWorkflow, *WEBHOOK_WORKFLOWS, *COLLAB_WORKFLOWS],
+            activities=[
+                *ALL_ACTIVITIES,
+                *JOB_ACTIVITIES,
+                *AGENT_ACTIVITIES,
+                *WEBHOOK_ACTIVITIES,
+                *COLLAB_ACTIVITIES,
+            ],
             max_concurrent_activities=64,
         )
     ]
@@ -63,6 +71,7 @@ async def run() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    await ensure_schedules(client, s.temporal_task_queue)
     hb = asyncio.create_task(_heartbeat(workers))
     log.info("worker started: %s + queues %s", s.temporal_task_queue, ", ".join(wanted))
     async with contextlib.AsyncExitStack() as stack:

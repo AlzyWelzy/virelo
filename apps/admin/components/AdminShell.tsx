@@ -15,6 +15,7 @@ import {
   IconLogout,
   IconMail,
   IconMenu,
+  IconTrash,
   IconUserPlus,
   IconUsers,
   IconX,
@@ -36,6 +37,7 @@ const NAV = [
   { href: "/email", label: "Email", icon: IconMail },
   { href: "/signup", label: "Sign-up", icon: IconUserPlus },
   { href: "/identity", label: "Sign-in providers", icon: IconKey },
+  { href: "/deletions", label: "Account deletions", icon: IconTrash },
 ];
 
 function isActive(pathname: string, href: string): boolean {

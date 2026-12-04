@@ -4,6 +4,7 @@
 import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { AppProvider, useApp } from "@/lib/app-context";
+import { NotificationBell } from "./collab/Notifications";
 import { IconMenu } from "./icons";
 import { Sidebar } from "./Sidebar";
 import { ErrorState, LogoMark } from "./ui";
@@ -55,7 +56,10 @@ export function TopBar({ title, children, border = true }: { title?: ReactNode; 
         <IconMenu size={20} />
       </button>
       <div className="min-w-0 flex-1 truncate text-[0.95rem] font-semibold">{title}</div>
-      {children ? <div className="flex shrink-0 items-center gap-1.5">{children}</div> : null}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {children}
+        <NotificationBell />
+      </div>
     </header>
   );
 }

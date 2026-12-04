@@ -19,6 +19,9 @@ from virelo.api.routers import (
     assets,
     auth,
     chat,
+    collab_comments,
+    collab_data,
+    collab_notifications,
     jobs,
     knowledge,
     passkeys,
@@ -59,6 +62,10 @@ def create_app() -> FastAPI:
         sso.router,
         passkeys.router,
         admin_identity.router,
+        collab_comments.router,
+        collab_notifications.router,
+        collab_data.router,
+        collab_data.admin_router,
     ):
         app.include_router(r, prefix="/api")
 

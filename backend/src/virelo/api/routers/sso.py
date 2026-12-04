@@ -57,6 +57,7 @@ from virelo.api.routers.auth import (
     send_email,
     signup_mode,
 )
+from virelo.collab.maintenance import cancel_deletion_on_login
 from virelo.config import get_settings
 from virelo.db import db_session, set_actor
 from virelo.db.models import ApiKey, EmailToken, Session, User, UserStatus
@@ -489,6 +490,7 @@ async def _finish_login(
                 if not mfa_pending:
                     user.last_login_at = now
                     await ensure_personal_workspace(s, user)
+                    await cancel_deletion_on_login(s, user.id, ip)  # signing in cancels a pending deletion
                 await audit(
                     s,
                     "auth.login",

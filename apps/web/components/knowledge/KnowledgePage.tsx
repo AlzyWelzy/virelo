@@ -100,9 +100,19 @@ function KnowledgeView({ ws }: { ws: Workspace }) {
   const [dialog, setDialog] = useState<{ editing: KnowledgeCollection | null } | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeCollection | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [docComment, setDocComment] = useState<string | null>(null);
   const [lastAdded, setLastAdded] = useState<{ doc: KnowledgeDocument; n: number } | null>(null);
   const addedSeq = useRef(0);
   const detailRef = useRef<HTMLDivElement>(null);
+
+  // Deep links from notifications: ?c=<collection>&doc=<document>[&comment=<id>]
+  const linkedDoc = useRef({ doc: params.get("doc"), comment: params.get("comment") });
+  useEffect(() => {
+    const { doc, comment } = linkedDoc.current;
+    if (!doc) return;
+    setViewing(doc);
+    setDocComment(comment);
+  }, []);
 
   const select = useCallback(
     (id: string | null, scroll = false) => {
@@ -290,7 +300,15 @@ function KnowledgeView({ ws }: { ws: Workspace }) {
         {deleting?.documents ? ` and its ${deleting.documents} document${deleting.documents === 1 ? "" : "s"}` : ""} will be removed
         from the knowledge base, along with the search index. The original files stay in Files.
       </ConfirmDialog>
-      <ChunkViewer documentId={viewing} onClose={() => setViewing(null)} />
+      <ChunkViewer
+        documentId={viewing}
+        workspaceId={ws.id}
+        highlightComment={docComment}
+        onClose={() => {
+          setViewing(null);
+          setDocComment(null);
+        }}
+      />
     </div>
   );
 }

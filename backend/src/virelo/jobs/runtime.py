@@ -127,6 +127,10 @@ async def job_end(end: JobEnd) -> None:
         )
     if transitioned:  # an activity retry after the outcome was saved must not emit a second event
         await emit_event(ws_id, f"job.{end.status}", event)
+    from virelo.collab.notifications import job_finished
+
+    if transitioned:
+        await job_finished(uuid.UUID(end.job_id))  # opt-in notification; never raises
     kind = KINDS.get(kind_name)
     if end.status != "succeeded" and kind and kind.on_unsuccessful:
         try:

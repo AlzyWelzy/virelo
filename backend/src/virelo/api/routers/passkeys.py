@@ -31,6 +31,7 @@ from virelo.api.deps import (
 )
 from virelo.api.routers.auth import STATUS_MESSAGES, create_session, ensure_personal_workspace
 from virelo.api.routers.sso import other_sign_in_methods
+from virelo.collab.maintenance import cancel_deletion_on_login
 from virelo.db import db_session, set_actor
 from virelo.db.models import Session, User
 from virelo.db.models_auth import Passkey
@@ -253,6 +254,7 @@ async def login_verify(body: LoginIn, request: Request, response: Response) -> d
     ip = client_ip(request)
     await rate_limit(f"passkey-login:{ip}", 30, 600)
     flow = await auth_state.take("passkey-login", body.flow_id)
+    cancelled = False
     if not flow:
         raise HTTPException(400, "The sign-in request expired. Try again.")
     try:
@@ -296,10 +298,13 @@ async def login_verify(body: LoginIn, request: Request, response: Response) -> d
             await create_session(s, response, request, user, mfa_verified=True)
             user.last_login_at = datetime.now(UTC)
             await ensure_personal_workspace(s, user)
+            cancelled = await cancel_deletion_on_login(
+                s, user.id, ip
+            )  # signing in cancels a pending deletion
             await audit(s, "auth.login", actor=user.id, ip=ip, method="passkey", passkey=str(k.id))
     if failure is not None:
         raise _rejected(failure)
-    return {"mfa_required": False}
+    return {"mfa_required": False, **({"deletion_cancelled": True} if cancelled else {})}
 
 
 # ---------------------------------------------------------------------------- second factor
@@ -327,6 +332,7 @@ async def mfa_verify(body: MfaIn, request: Request) -> dict:
     p = await _session_principal(request, mfa_pending_ok=True)
     ip = client_ip(request)
     flow = await auth_state.take("passkey-mfa", p.session.id)
+    cancelled = False
     if not flow:
         raise HTTPException(400, "The request expired. Try again.")
     try:
@@ -360,7 +366,8 @@ async def mfa_verify(body: MfaIn, request: Request) -> dict:
             user = await s.get(User, p.user.id)
             user.last_login_at = datetime.now(UTC)
             await ensure_personal_workspace(s, user)
+            cancelled = await cancel_deletion_on_login(s, user.id, ip)
             await audit(s, "auth.mfa_ok", actor=p.user.id, ip=ip, method="passkey")
     if failure is not None:
         raise _rejected(failure)
-    return {"ok": True}
+    return {"ok": True, **({"deletion_cancelled": True} if cancelled else {})}

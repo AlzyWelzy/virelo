@@ -8,6 +8,8 @@ import { useRouteWorkspace } from "@/lib/app-context";
 import { formatBytes, formatDateTime, relativeTime } from "@/lib/format";
 import { ASSET_KIND_LABELS, canWrite, type Asset, type AssetKind, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { CommentsPanel } from "../collab/Comments";
+import { ProvenancePanel } from "../collab/Provenance";
 import { IconDots, IconDownload, IconFile, IconFolder, IconImage, IconMusic, IconPencil, IconSearch, IconTrash, IconUpload, IconVideo, IconX } from "../icons";
 import { Alert, ConfirmDialog, CopyButton, Dialog, DropdownMenu, EmptyState, ErrorState, Field, PageHeader, SubmitButton, Tabs } from "../ui";
 import { DropZone, FilePickerButton, UploadList, useUploads } from "./Uploads";
@@ -78,12 +80,18 @@ function PreviewBody({ asset }: { asset: Asset }) {
   );
 }
 
-function PreviewDialog({ asset, writable, onClose, onRename, onDelete }: {
+type PreviewTab = "details" | "provenance" | "comments";
+
+function PreviewDialog({ asset, writable, onClose, onRename, onDelete, onOpen, tab, onTab, highlightComment }: {
   asset: Asset | null;
   writable: boolean;
   onClose: () => void;
   onRename: (a: Asset) => void;
   onDelete: (a: Asset) => void;
+  onOpen: (a: Asset) => void;
+  tab: PreviewTab;
+  onTab: (t: PreviewTab) => void;
+  highlightComment: string | null;
 }) {
   return (
     <Dialog
@@ -115,6 +123,29 @@ function PreviewDialog({ asset, writable, onClose, onRename, onDelete }: {
       {asset ? (
         <div className="flex flex-col gap-5">
           <PreviewBody asset={asset} />
+          <Tabs
+            tabs={[
+              { value: "details", label: "Details" },
+              { value: "provenance", label: "Provenance" },
+              { value: "comments", label: "Comments" },
+            ]}
+            value={tab}
+            onChange={onTab}
+            label="File information"
+            idBase="file-preview"
+          />
+          <div id="file-preview-panel" role="tabpanel" aria-labelledby={`file-preview-tab-${tab}`}>
+          {tab === "provenance" ? (
+            <ProvenancePanel asset={asset} onOpen={onOpen} />
+          ) : tab === "comments" ? (
+            <CommentsPanel
+              workspaceId={asset.workspace_id}
+              targetType="asset"
+              targetId={asset.id}
+              highlightId={highlightComment}
+              emptyHint="Start a thread about this file. Mention a member with @ to notify them."
+            />
+          ) : (
           <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-subtle">Type</dt>
@@ -138,6 +169,8 @@ function PreviewDialog({ asset, writable, onClose, onRename, onDelete }: {
               </dd>
             </div>
           </dl>
+          )}
+          </div>
         </div>
       ) : null}
     </Dialog>
@@ -223,6 +256,9 @@ function FilesView({ ws }: { ws: Workspace }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [preview, setPreview] = useState<Asset | null>(null);
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("details");
+  const [highlightComment, setHighlightComment] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Asset | null>(null);
   const [deleting, setDeleting] = useState<Asset | null>(null);
   const req = useRef(0);
@@ -261,6 +297,34 @@ function FilesView({ ws }: { ws: Workspace }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Deep links from notifications: ?asset=<id>[&comment=<id>]
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("asset");
+    if (!id) return;
+    const comment = params.get("comment");
+    let cancelled = false;
+    api<Asset>(`/assets/${id}`)
+      .then((a) => {
+        if (cancelled || a.workspace_id !== ws.id) return;
+        setPreviewTab(comment ? "comments" : "details");
+        setHighlightComment(comment);
+        setPreview(a);
+      })
+      .catch((e) => {
+        if (!cancelled) setLinkError(errorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ws.id]);
+
+  const openPreview = (a: Asset) => {
+    setPreviewTab("details");
+    setHighlightComment(null);
+    setPreview(a);
+  };
 
   const loadMore = async () => {
     const last = assets?.[assets.length - 1];
@@ -316,6 +380,20 @@ function FilesView({ ws }: { ws: Workspace }) {
             }
             actions={uploadButton}
           />
+
+          {linkError ? (
+            <Alert
+              kind="warning"
+              title="Couldn't open the linked file"
+              action={
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLinkError(null)}>
+                  Dismiss
+                </button>
+              }
+            >
+              {linkError}
+            </Alert>
+          ) : null}
 
           <UploadList
             items={uploads.items}
@@ -415,7 +493,7 @@ function FilesView({ ws }: { ws: Workspace }) {
                             <button
                               type="button"
                               className="flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md border-0 bg-transparent p-0 text-left text-fg"
-                              onClick={() => setPreview(a)}
+                              onClick={() => openPreview(a)}
                             >
                               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-muted" aria-hidden="true">
                                 <KindIcon kind={a.kind} />
@@ -447,7 +525,7 @@ function FilesView({ ws }: { ws: Workspace }) {
                                     className="menu-item"
                                     onClick={() => {
                                       close();
-                                      setPreview(a);
+                                      openPreview(a);
                                     }}
                                   >
                                     <KindIcon kind={a.kind} size={15} /> Preview
@@ -509,6 +587,13 @@ function FilesView({ ws }: { ws: Workspace }) {
       <PreviewDialog
         asset={preview}
         writable={writable}
+        tab={previewTab}
+        onTab={setPreviewTab}
+        highlightComment={highlightComment}
+        onOpen={(a) => {
+          setHighlightComment(null);
+          setPreview(a);
+        }}
         onClose={() => setPreview(null)}
         onRename={(a) => setRenaming(a)}
         onDelete={(a) => setDeleting(a)}

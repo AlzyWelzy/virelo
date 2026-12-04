@@ -10,6 +10,7 @@ import { formatDate } from "@/lib/format";
 import { canManage, ROLE_DESCRIPTIONS, ROLE_LABELS, type Member, type Role, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import { WebhooksSection } from "./WebhooksSection";
+import { WorkspaceData } from "../collab/WorkspaceData";
 import { IconArrowLeft, IconTrash, IconUserPlus, IconUsers } from "../icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, EmptyState, ErrorState, Field, LoadingState, Section, SubmitButton } from "../ui";
 
@@ -418,7 +419,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
             <div>
               <h1 className="text-2xl font-bold tracking-tight">{ws.name}</h1>
-              <p className="mt-1 text-sm text-muted">Workspace settings and members.</p>
+              <p className="mt-1 text-sm text-muted">Workspace settings, members and data.</p>
             </div>
             <General
               ws={ws}
@@ -429,6 +430,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
             />
             <Members ws={ws} onChanged={() => { load(); refreshWorkspaces(); }} onLeft={goneFromWorkspace} />
             {canManage(ws.role) ? <WebhooksSection ws={ws} /> : null}
+            <WorkspaceData ws={ws} />
             {ws.role === "owner" ? <DangerZone ws={ws} onDeleted={goneFromWorkspace} /> : null}
           </div>
         )}

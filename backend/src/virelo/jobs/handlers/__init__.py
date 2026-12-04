@@ -4,6 +4,7 @@
 from virelo.inference import registry  # noqa: F401
 from virelo.jobs.handlers import (
     agents,  # noqa: F401
+    collab,  # noqa: F401
     knowledge,  # noqa: F401
     media,  # noqa: F401
 )

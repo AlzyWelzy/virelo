@@ -10,10 +10,20 @@ import { IconKey } from "@/components/icons";
 import { ProviderMark } from "@/components/ProviderMark";
 import { Alert, Field, SubmitButton } from "@/components/ui";
 import { api, ApiError, errorMessage, isExternalAppPath, safeNext } from "@/lib/api";
+import { DELETION_NOTICE_KEY } from "@/lib/collab";
 import { hasMfa, type Me, type SsoProvider } from "@/lib/types";
 import { getPasskey, passkeysSupported, webauthnErrorMessage, type PasskeyRequestOptions } from "@/lib/webauthn";
 
 type Step = "checking" | "credentials" | "mfa" | "not_admin";
+
+/** Signing in cancelled a scheduled account deletion: the app shows a one-time notice after redirecting. */
+function rememberDeletionCancelled() {
+  try {
+    window.sessionStorage.setItem(DELETION_NOTICE_KEY, "1");
+  } catch {
+    /* storage unavailable: the notice is a courtesy */
+  }
+}
 
 const STATUS_TITLES: Record<string, { title: string; kind: "warning" | "danger" }> = {
   email_unverified: { title: "Confirm your email first", kind: "warning" },
@@ -140,10 +150,11 @@ export function LoginForm() {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ mfa_required: boolean }>("/auth/login", {
+      const res = await api<{ mfa_required: boolean; deletion_cancelled?: boolean }>("/auth/login", {
         body: { email: email.trim(), password },
         redirectOn401: false,
       });
+      if (res.deletion_cancelled) rememberDeletionCancelled();
       if (res.mfa_required) {
         setCode("");
         setMe(await api<Me>("/auth/me", { redirectOn401: false }));
@@ -164,7 +175,8 @@ export function LoginForm() {
     setBusy(true);
     setError(null);
     try {
-      await api("/auth/login/mfa", { body: { code }, redirectOn401: false });
+      const res = await api<{ ok: boolean; deletion_cancelled?: boolean }>("/auth/login/mfa", { body: { code }, redirectOn401: false });
+      if (res.deletion_cancelled) rememberDeletionCancelled();
       await afterAuth();
     } catch (err) {
       setCode("");
@@ -191,7 +203,8 @@ export function LoginForm() {
       } catch (e) {
         throw new Error(webauthnErrorMessage(e));
       }
-      await api("/auth/passkeys/login/verify", { body: { flow_id: start.flow_id, credential }, redirectOn401: false });
+      const done = await api<{ deletion_cancelled?: boolean }>("/auth/passkeys/login/verify", { body: { flow_id: start.flow_id, credential }, redirectOn401: false });
+      if (done.deletion_cancelled) rememberDeletionCancelled();
       await afterAuth();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(errorMessage(err)));
@@ -211,7 +224,8 @@ export function LoginForm() {
       } catch (e) {
         throw new Error(webauthnErrorMessage(e));
       }
-      await api("/auth/passkeys/mfa/verify", { body: { credential }, redirectOn401: false });
+      const done = await api<{ deletion_cancelled?: boolean }>("/auth/passkeys/mfa/verify", { body: { credential }, redirectOn401: false });
+      if (done.deletion_cancelled) rememberDeletionCancelled();
       await afterAuth();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401 && /sign in/i.test(err.message)) {

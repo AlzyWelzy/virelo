@@ -3,9 +3,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
+import type { CommentCounts } from "@/lib/collab";
 import {
   canWrite,
   isActiveRun,
@@ -17,6 +18,9 @@ import {
   type RunEvent,
 } from "@/lib/types";
 import { TopBar } from "../AppShell";
+import { CommentsPanel } from "../collab/Comments";
+import { CommentsDrawer } from "../collab/CommentsDrawer";
+import { IconComment } from "../collab/icons";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
 import { AgentAvatar } from "../agents/shared";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
@@ -178,6 +182,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const [agentBusy, setAgentBusy] = useState(false);
   const [approvalNudge, setApprovalNudge] = useState(0);
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  // Comments: null = drawer closed; "" = whole conversation; otherwise one message.
+  const [commentsOn, setCommentsOn] = useState<string | null>(null);
+  const [highlightComment, setHighlightComment] = useState<string | null>(null);
+  const [counts, setCounts] = useState<CommentCounts | null>(null);
 
   const convIdRef = useRef<string | null>(conversationId);
   const esRef = useRef<EventSource | null>(null);
@@ -355,6 +363,42 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       stopStreams();
     };
   }, [conversationId, reloadKey]);
+
+  const convReady = conv?.id === conversationId && conversationId !== null;
+  const loadCounts = useCallback(async () => {
+    if (!conversationId) return;
+    try {
+      setCounts(await api<CommentCounts>(`/comments/counts?target_type=conversation&target_id=${conversationId}`));
+    } catch {
+      setCounts(null);
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    setCounts(null);
+    setCommentsOn(null);
+    if (!convReady) return;
+    loadCounts();
+    const c = new URLSearchParams(window.location.search).get("comment");
+    if (c) {
+      setHighlightComment(c);
+      setCommentsOn("");
+    }
+  }, [convReady, loadCounts]);
+
+  const closeComments = useCallback(() => {
+    setCommentsOn(null);
+    setHighlightComment(null);
+  }, []);
+
+  const showMessage = (id: string) => {
+    setCommentsOn(null);
+    const el = document.getElementById(`msg-${id}`);
+    if (el) {
+      stickRef.current = false;
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
 
   useEffect(() => {
     const t = conv?.title;
@@ -535,15 +579,29 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         ? unplaced.get(m.run_id)
         : undefined;
     if (notice) unplaced.delete(notice.id);
+    const pending = m.id.startsWith("pending-");
+    const n = counts?.messages[m.id] ?? 0;
     return (
-      <Fragment key={m.id}>
+      <div key={m.id} id={`msg-${m.id}`} className="group/msg space-y-6 scroll-mt-4">
         {m.role === "user" ? (
-          <UserMessage content={m.content} pending={m.id.startsWith("pending-")} />
+          <UserMessage content={m.content} pending={pending} />
         ) : (
           <AssistantMessage segments={segmentsFromMessage(m.parts, m.content)} />
         )}
+        {!pending && conversationId ? (
+          <div className={`-mt-5 flex ${m.role === "user" ? "justify-end" : "pl-10"}`}>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm h-7 px-2 text-xs text-muted ${n ? "" : "opacity-0 focus-visible:opacity-100 group-hover/msg:opacity-100 max-md:opacity-100"}`}
+              onClick={() => setCommentsOn(m.id)}
+              aria-label={n ? `${n} comment${n === 1 ? "" : "s"} on this message` : "Comment on this message"}
+            >
+              <IconComment size={13} /> {n ? n : "Comment"}
+            </button>
+          </div>
+        ) : null}
         {notice ? <RunNotice run={notice} /> : null}
-      </Fragment>
+      </div>
     );
   });
   for (const r of unplaced.values()) items.push(<RunNotice key={`run-${r.id}`} run={r} />);
@@ -574,7 +632,46 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
             <IconLock size={12} /> View only
           </span>
         ) : null}
+        {convReady ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setCommentsOn((c) => (c === "" ? null : ""))}
+            aria-expanded={commentsOn !== null}
+            aria-label={counts?.total ? `Comments, ${counts.total}` : "Comments"}
+            title="Comments"
+          >
+            <IconComment size={16} />
+            <span className="max-sm:sr-only">{counts?.total ? counts.total : "Comments"}</span>
+          </button>
+        ) : null}
       </TopBar>
+      {convReady && conv && commentsOn !== null ? (
+        <CommentsDrawer
+          open
+          onClose={closeComments}
+          title={commentsOn ? "Comments on message" : "Comments"}
+          subtitle={
+            commentsOn ? (
+              <button type="button" className="text-xs text-accent hover:underline" onClick={() => setCommentsOn("")}>
+                Show all comments in this conversation
+              </button>
+            ) : (
+              conv.title
+            )
+          }
+        >
+          <CommentsPanel
+            workspaceId={conv.workspace_id}
+            targetType="conversation"
+            targetId={conv.id}
+            messageId={commentsOn || null}
+            highlightId={highlightComment}
+            onCount={loadCounts}
+            onOpenMessage={showMessage}
+          />
+        </CommentsDrawer>
+      ) : null}
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={scrollRef} onScroll={onScroll} className="scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto" aria-live="polite" aria-busy={running}>
