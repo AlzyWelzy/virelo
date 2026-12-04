@@ -168,7 +168,7 @@ schedule collects engagement for posts published in the last 30 days.
 
   ```
   ./infrastructure/install/stack.sh exec -T postgres \
-    psql -U virelo -d virelo -v ON_ERROR_STOP=1 -tA < backend/tests/sql/rls_social.sql
+    psql -U virelo -d virelo -v ON_ERROR_STOP=1 -tA < tests/sql/rls_social.sql
   ```
 
   It prints `PASS: social row-level security`.
