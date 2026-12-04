@@ -12,6 +12,7 @@ import {
   IconCheck,
   IconChevronDown,
   IconDots,
+  IconFlask,
   IconFolder,
   IconGauge,
   IconImage,
@@ -364,6 +365,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/agents`, label: "Agents", Icon: IconSparkle },
     { href: `/w/${workspaceId}/departments`, label: "Departments", Icon: IconUsers },
     { href: `/w/${workspaceId}/workforce`, label: "Workforce", Icon: IconGauge },
+    { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">

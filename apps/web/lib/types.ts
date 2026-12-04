@@ -478,3 +478,157 @@ export type LinkedIdentity = {
   created_at: string | null;
   last_login_at: string | null;
 };
+
+/* ------------------------------------------------------------------ evaluation lab (routers/evals.py) */
+
+export type EvalTargetType = "chat" | "specialist" | "agent" | "knowledge";
+
+/** `agent` is a custom agent's slug, or `dept:<slug>` for a department. */
+export type EvalTarget = { type: EvalTargetType; specialist?: string | null; agent?: string | null; k?: number; collection_ids?: string[]; rerank?: boolean };
+
+export type EvalTargetOption = { type: EvalTargetType; specialist?: string; agent?: string; label: string; about: string };
+
+export type EvalCheck =
+  | { type: "exact"; label?: string; value?: string | null; case_sensitive?: boolean }
+  | { type: "contains"; label?: string; values: string[]; mode?: "all" | "any"; case_sensitive?: boolean }
+  | { type: "not_contains"; label?: string; values: string[]; case_sensitive?: boolean }
+  | { type: "regex"; label?: string; pattern: string; ignore_case?: boolean }
+  | { type: "json_schema"; label?: string; schema: Record<string, unknown> };
+
+export type EvalCheckType = EvalCheck["type"];
+
+export type EvalDataset = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  case_count: number | null;
+  last_run: { id: string; status: JobStatus; pass_rate: number | null; regression: boolean | null; created_at: string } | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type EvalCase = {
+  id: string;
+  dataset_id: string;
+  seq: number;
+  input: string;
+  expected: string;
+  rubric: string;
+  checks: EvalCheck[];
+  tags: string[];
+  created_at: string | null;
+};
+
+export type EvalMetrics = {
+  cases: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  unscored: number;
+  pass_rate: number;
+  mean_score: number;
+  judge: { cases: number; mean: number | null; injection_suspected: number };
+  checks: Record<string, { passed: number; total: number; rate: number }>;
+  tags: Record<string, { cases: number; passed: number; pass_rate: number }>;
+  latency_s: { mean: number; p50: number; p95: number; max: number };
+  tokens: { input: number; output: number };
+  comparison?: EvalComparison & { baseline_run_id?: string };
+};
+
+export type EvalComparison = {
+  matched: number;
+  only_in_baseline: number;
+  only_in_run: number;
+  newly_failing: string[];
+  newly_passing: string[];
+  mean_score_delta: number;
+};
+
+export type EvalRun = {
+  id: string;
+  workspace_id: string;
+  dataset_id: string;
+  dataset_name: string | null;
+  name: string;
+  target: EvalTarget;
+  target_label: string;
+  judge: boolean;
+  status: JobStatus;
+  progress: number;
+  note: string | null;
+  job_id: string | null;
+  baseline_run_id: string | null;
+  config: {
+    prompt_version?: string | null;
+    tools?: string[];
+    llm_model?: string;
+    served_model?: string | null;
+    judge_prompt_version?: string;
+    judge_pass_score?: number;
+    agent_id?: string;
+    agent_name?: string;
+    agent_version?: number;
+    department?: string | null;
+    approval_tools?: string[];
+  } & Record<string, unknown>;
+  metrics: Partial<EvalMetrics>;
+  regression: boolean | null;
+  case_count: number;
+  error: string;
+  created_by: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+export type EvalCheckResult = { type: string; label: string; passed: boolean; detail: string };
+
+export type EvalJudgeResult = {
+  score?: number;
+  normalized?: number;
+  passed?: boolean;
+  reason?: string;
+  injection_suspected?: boolean;
+  error?: string;
+};
+
+export type EvalTraceStep = { type: "tool_call" | "tool_result"; name: string; args?: Record<string, unknown>; content?: string };
+
+export type EvalResult = {
+  id: string;
+  case_id: string | null;
+  seq: number;
+  input: string;
+  expected: string;
+  tags: string[];
+  output: string;
+  checks: EvalCheckResult[];
+  judge: EvalJudgeResult | null;
+  score: number;
+  passed: boolean;
+  latency_s: number;
+  usage: { input_tokens?: number; output_tokens?: number } | null;
+  trace: EvalTraceStep[] | null;
+  error: string;
+};
+
+export type EvalSide = Pick<EvalResult, "output" | "passed" | "score" | "checks" | "judge" | "error" | "latency_s">;
+
+export type EvalCompare = {
+  a: EvalRun;
+  b: EvalRun;
+  comparison: EvalComparison;
+  metrics_a: EvalMetrics;
+  metrics_b: EvalMetrics;
+  rows: {
+    case_id: string;
+    seq: number | null;
+    input: string;
+    expected: string;
+    tags: string[];
+    change: "newly_failing" | "newly_passing" | "same" | "only_a" | "only_b";
+    a: EvalSide | null;
+    b: EvalSide | null;
+  }[];
+};
