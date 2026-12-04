@@ -131,12 +131,14 @@ for edits, upscales, image-to-video and transcripts, `parent_id` pointing at the
 
 | Kind | Queue | Input (main fields) | Output |
 |------|-------|---------------------|--------|
-| `image.generate` | gpu1-media | `prompt`, `model` (`fast` = FLUX.1-schnell, `quality` = Qwen-Image), `width`, `height` (256–2048), `seed`, `count` (1–4), `negative` | `asset_ids`, `seeds` |
+| `image.generate` | gpu1-media | `prompt`, `model` (`fast` = FLUX.1-schnell, `quality` = Qwen-Image), `width`, `height` (256–2048), `seed`, `count` (1–4), `negative`, `brand_kit_id`, `brand_logo` | `asset_ids`, `seeds` |
 | `image.edit` | gpu1-media | `image_asset_id`, `prompt` (the instruction), `megapixels`, `seed` | `asset_ids` |
 | `image.upscale` | gpu1-media | `image_asset_id`, `factor` (2 or 4) | `asset_ids` |
 | `video.generate` | gpu1-media | `prompt`, `seconds` (0.5–5), `fps`, `orientation`, `steps`, `seed`; `image_asset_id` to animate an image | `asset_ids` (MP4) |
 | `speech.tts` | gpu1-speech | `text` (≤5000 characters), `voice`, `speed`, `lang`, `name` | `asset_ids` (WAV), `duration_s` |
 | `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles` | `.txt`, `.srt` and `.vtt` assets, `text`, `language` |
+| `video.render` | cpu-media (every install) | a video project's timeline and presets; started by `POST /video-projects/{id}/render` | `asset_ids` (MP4, H.264/AAC) |
+| `image.brand` | cpu-media (every install) | `image_asset_id`, `brand_kit_id`, `position` | `asset_ids` (PNG) |
 
 Input files must belong to the job's workspace. `GET /jobs/kinds` returns the full JSON schema of each input.
 
@@ -240,6 +242,17 @@ Code projects live in a per-project gVisor sandbox: `/code/config`, `/workspaces
 required; viewers are refused), `/conversations/{cid}/project` to attach a project to a chat, and `/code/github`
 for an optional personal GitHub token stored encrypted. Writes, runs and git changes need the editor role or
 above. See [CODING.md](CODING.md#api) for the full table.
+
+## Video editor and brand kits
+
+`GET /creative/presets` (platform presets); brand kits at `/workspaces/{ws}/brand-kits` and `/brand-kits/{id}`
+(fonts: `POST /brand-kits/{id}/fonts` multipart `file`, `role`; `DELETE /brand-kits/{id}/fonts/{asset_id}`);
+templates at `/workspaces/{ws}/video-templates` and `/video-templates/{id}` (built-in ids look like
+`builtin:<key>`); projects at `/workspaces/{ws}/video-projects` and `/video-projects/{id}` (PATCH takes
+`revision`; a stale one answers `409 revision_conflict`); `POST /video-projects/{id}/render` (`presets` up to
+4, `quality`, `trim_to_max`) starts `video.render` jobs; `GET /video-projects/{id}/renders`. `image.generate`
+accepts `brand_kit_id` and `brand_logo`; `image.brand` stamps a kit's logo on an existing image. See
+[CREATIVE.md](CREATIVE.md).
 
 ## Evaluation lab
 
