@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     speech_base_url: str = "http://speech:8000"
     searxng_base_url: str = "http://searxng:8080"
     browser_base_url: str = "http://browser:8000"
+    # Coding platform (docs/CODING.md). sandboxd is the only component that creates sandboxes.
+    sandboxd_url: str = "http://sandboxd:8000"
+    # May projects give their sandbox internet access? Off by default; each project must also opt in.
+    coding_allow_network: bool = False
+    # GitHub integration (personal access tokens, push, pull requests). Optional and off by default.
+    github_enabled: bool = False
+    github_api_url: str = "https://api.github.com"
     # Comma-separated resource queues this worker serves; empty = all.
     worker_queues: str = ""
 

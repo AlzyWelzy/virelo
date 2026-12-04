@@ -26,6 +26,7 @@ from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Conversation, Message, Run, RunStatus
+from virelo.services.quotas import effective_quotas, tokens_used_24h
 from virelo.temporal_client import get_client
 
 router = APIRouter(tags=["chat"])
@@ -170,7 +171,7 @@ class MessageIn(BaseModel):
 
 async def _admit(s, p: Principal) -> None:
     """Resource admission: concurrent runs and daily token budget per user (admin-configurable)."""
-    q = p.user.quotas or {}
+    q = await effective_quotas(s, p.user)
     max_active = int(q.get("max_concurrent_runs", 3))
     active = await s.scalar(
         select(func.count()).select_from(Run).where(Run.created_by == p.user.id, Run.status.in_(ACTIVE))
@@ -190,6 +191,8 @@ async def _admit(s, p: Principal) -> None:
                 )
             ).where(Run.created_by == p.user.id, Run.created_at > since)
         )
+        # Evaluations and benchmarks spend the same allowance (usage records without a chat run).
+        used += await tokens_used_24h(p.user.id, jobs_only=True)
         if used >= int(daily):
             raise HTTPException(429, "Your daily token allowance on this installation is used up.")
 

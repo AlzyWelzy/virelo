@@ -10,6 +10,7 @@ import { describeUserAgent, formatDate, formatDateTime, relativeTime } from "@/l
 import { hasMfa, type SessionInfo } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import { DeleteAccount, NotificationPreferences, PersonalExport } from "../collab/AccountData";
+import { GitHubSection } from "../code/GitHubSection";
 import { IconCheckCircle, IconMonitor, IconShield } from "../icons";
 import { CodeInput, MIN_PASSWORD, PasswordHint, PasswordInput } from "../PasswordInput";
 import { Alert, Avatar, ConfirmDialog, CopyButton, ErrorState, Field, Section, SubmitButton } from "../ui";
@@ -464,6 +465,7 @@ export function SettingsPage({ focus }: { focus?: "security" }) {
           <NotificationPreferences />
           <PersonalExport />
           <DeleteAccount />
+          <GitHubSection />
 
           <p className="pb-4 text-center text-xs text-subtle">Virelo · Free and open-source · self-hosted · AGPL-3.0</p>
         </div>

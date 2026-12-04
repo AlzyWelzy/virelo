@@ -57,6 +57,9 @@ jobs:
           - { name: web, context: apps/web, portable: true }
           - { name: admin, context: apps/admin, portable: true }
           - { name: browser, context: services/browser, portable: true }
+          - { name: recovery, context: services/recovery, portable: true }
+          - { name: sandboxd, context: services/sandboxd, portable: true }
+          - { name: sandbox-dev, context: services/sandbox-image, portable: true }
           # CUDA images: amd64 only
           - { name: comfyui, context: services/comfyui, portable: false }
           - { name: speech, context: services/speech, portable: false }

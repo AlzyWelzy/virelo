@@ -38,3 +38,6 @@ class ChatDeps:
     # For a department lead: the members it may assign work to, and how many assignments it made.
     members: list[dict[str, str]] = field(default_factory=list)
     assignments: int = 0
+    # Code project attached to the conversation (coding tools work on it); empty when none.
+    project_id: str = ""
+    project_name: str = ""

@@ -188,6 +188,7 @@ async def _install_unsuccessful(inp: InstallIn, status: str, error: str) -> None
     max_attempts=3,
     about="Download a model from the catalog into the local models directory",
     on_unsuccessful=_install_unsuccessful,
+    direct=False,  # administrators only: POST /api/admin/models/{id}/install
 )
 async def install(ctx: JobContext, inp: InstallIn) -> dict:
     from virelo.inference.downloader import _token_from_env, download

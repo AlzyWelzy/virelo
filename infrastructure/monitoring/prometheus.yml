@@ -2,6 +2,9 @@
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+# Alert rules: shown in Prometheus and Grafana; rules labelled ops_ingest="true" also become incidents in the
+# admin console (the ops monitor reads /api/v1/alerts every minute). No Alertmanager, no external receivers.
+rule_files: [/etc/prometheus/alerts.yml]
 scrape_configs:
   - job_name: prometheus
     static_configs: [{ targets: ["localhost:9090"] }]
@@ -18,3 +21,9 @@ scrape_configs:
     static_configs: [{ targets: ["temporal:9090"] }]
   - job_name: traefik
     static_configs: [{ targets: ["traefik:8000"] }]
+  - job_name: virelo-worker
+    static_configs: [{ targets: ["worker:9464"] }]
+  - job_name: temporal-sdk
+    static_configs: [{ targets: ["worker:9465"] }]
+  - job_name: tempo
+    static_configs: [{ targets: ["tempo:3200"] }]

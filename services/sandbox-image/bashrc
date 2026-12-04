@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Interactive shell defaults for the Virelo sandbox terminal.
+export PS1='\[\e[36m\]sandbox\[\e[0m\]:\[\e[34m\]\w\[\e[0m\]\$ '
+alias ll='ls -lah --color=auto'
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'

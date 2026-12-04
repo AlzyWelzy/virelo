@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: 0BSD
+export function greet(name) {
+  return `Hello, ${name}!`;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  console.log(greet("world"));
+}

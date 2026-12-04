@@ -38,3 +38,16 @@ services:
   speech:
     <<: *release
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-speech:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  recovery:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-recovery:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  sandboxd:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-sandboxd:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+    environment:
+      # sandboxd starts only images on this list, so it must name the verified release image.
+      SANDBOX_IMAGES: '{"dev": "${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-sandbox-dev:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}"}'
+  # Build-only service: in release mode it makes the installer verify and pull the sandbox image.
+  sandbox-image:
+    <<: *release
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-sandbox-dev:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}

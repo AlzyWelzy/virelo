@@ -447,8 +447,12 @@ WORKSPACE_SCOPED_TABLES = (
     "knowledge_chunks",
 )
 
+from virelo.db import models_admin as _models_admin  # noqa: F401  (evaluation lab tables)
 from virelo.db import models_agents as _models_agents  # noqa: F401  (registers agent tables)
+from virelo.db import models_automation as _models_automation  # noqa: F401  (registers automation tables)
+from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
+from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
 from virelo.db.models_auth import IdentityProvider, Passkey, ProviderKind, UserIdentity  # noqa: F401
 
 # Developer platform tables (webhooks, events). Imported last so Base knows every model.

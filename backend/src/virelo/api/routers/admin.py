@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr
 from sqlalchemy import delete, func, or_, select
 
 from virelo.api.deps import Principal, client_ip, superadmin, valkey
@@ -40,6 +40,7 @@ from virelo.db.models import (
 )
 from virelo.services import email as email_service
 from virelo.services.audit import audit
+from virelo.services.quotas import QuotaValues
 from virelo.services.settings_store import get_setting, put_setting
 from virelo.temporal_client import get_client
 
@@ -133,16 +134,11 @@ async def user_action(
     return out
 
 
-class QuotasIn(BaseModel):
-    max_concurrent_runs: int | None = Field(default=None, ge=0, le=100)
-    daily_tokens: int | None = Field(default=None, ge=0)
-    max_workspaces: int | None = Field(default=None, ge=0, le=1000)
-
-
 @router.put("/users/{user_id}/quotas")
 async def set_quotas(
-    user_id: uuid.UUID, body: QuotasIn, request: Request, p: Principal = Depends(superadmin)
+    user_id: uuid.UUID, body: QuotaValues, request: Request, p: Principal = Depends(superadmin)
 ) -> dict:
+    """Replace a user's own quota overrides. Omitted or null fields fall back to the installation defaults."""
     async with db_session(is_admin=True) as s:
         u = await s.get(User, user_id)
         if not u:

@@ -87,7 +87,12 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
     async def run(self, inp: ChatTurnInput) -> str:
         ctx = await workflow.execute_activity(load_chat_turn, inp, **DB_ACTIVITY)
         s = get_settings()
-        deps = ChatDeps(user_id=inp.user_id, workspace_id=inp.workspace_id)
+        deps = ChatDeps(
+            user_id=inp.user_id,
+            workspace_id=inp.workspace_id,
+            project_id=ctx.project_id,
+            project_name=ctx.project_name,
+        )
         agent, run_kwargs, rec = chat_agent, {}, None
         if workflow.patched(AGENTS_PATCH):
             turn = await workflow.execute_activity(

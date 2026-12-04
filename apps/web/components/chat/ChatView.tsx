@@ -21,6 +21,7 @@ import { TopBar } from "../AppShell";
 import { CommentsPanel } from "../collab/Comments";
 import { CommentsDrawer } from "../collab/CommentsDrawer";
 import { IconComment } from "../collab/icons";
+import { ProjectAttach } from "../code/ProjectAttach";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
 import { AgentAvatar } from "../agents/shared";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
@@ -627,6 +628,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         {workspaceId && loadState === "ready" ? (
           <AgentPicker workspaceId={workspaceId} value={agent} onChange={chooseAgent} disabled={!writable || running || sending} busy={agentBusy} />
         ) : null}
+        {conv ? <ProjectAttach conversationId={conv.id} workspaceId={conv.workspace_id} writable={writable} /> : null}
         {!writable ? (
           <span className="badge">
             <IconLock size={12} /> View only

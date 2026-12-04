@@ -27,8 +27,16 @@ x-backend: &backend
     # Largest file one upload may be (bytes, default 5 GiB). Uploads are chunked, so no proxy limit applies.
     VIRELO_MAX_UPLOAD_BYTES: ${VIRELO_MAX_UPLOAD_BYTES:-5368709120}
     VIRELO_SECRETS_DIR: /run/virelo-secrets
+    VIRELO_SANDBOXD_URL: http://sandboxd:8000
+    VIRELO_CODING_ALLOW_NETWORK: ${VIRELO_CODING_ALLOW_NETWORK:-false}
+    VIRELO_GITHUB_ENABLED: ${VIRELO_GITHUB_ENABLED:-false}
+    VIRELO_GITHUB_API_URL: ${VIRELO_GITHUB_API_URL:-https://api.github.com}
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
+    # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
+    VIRELO_OTEL_ENABLED: ${VIRELO_OTEL_ENABLED:-true}
+    VIRELO_OTEL_SAMPLE_RATIO: ${VIRELO_OTEL_SAMPLE_RATIO:-0.2}
+    PYDANTIC_AI_NO_BANNER: "1"
   volumes:
     - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
     - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
@@ -47,6 +55,56 @@ services:
     networks: [socket]
     logging: *logging
     mem_limit: 64m
+
+  # Recovery controller: the only component that may restart containers (allowlist, rate limits, audit).
+  # It reaches Docker through its own filtering proxy that permits listing containers and restarting one,
+  # nothing else (services/recovery/haproxy.cfg). Only the worker can call it (internal `ops` network).
+  recovery-proxy:
+    image: haproxy:3.2.28-alpine
+    restart: unless-stopped
+    # Unprivileged haproxy user; the docker socket's group (VIRELO_DOCKER_GID, set by install.sh/update.sh)
+    # is its only extra right. Read-only, no capabilities, no privilege escalation.
+    user: "99:99"
+    group_add: ["${VIRELO_DOCKER_GID:-0}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./services/recovery/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [recovery-socket]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
+
+  recovery:
+    build: { context: ./services/recovery }
+    image: virelo/recovery:local
+    restart: unless-stopped
+    depends_on: [recovery-proxy]
+    user: "10001:10001"
+    environment:
+      RECOVERY_TOKEN: ${VIRELO_RECOVERY_TOKEN:-}
+      RECOVERY_DOCKER_HOST: recovery-proxy
+      RECOVERY_PROJECT: virelo
+      RECOVERY_MAX_PER_HOUR: ${VIRELO_RECOVERY_MAX_PER_HOUR:-3}
+      RECOVERY_MAX_TOTAL_PER_HOUR: ${VIRELO_RECOVERY_MAX_TOTAL_PER_HOUR:-10}
+    volumes:
+      - recovery-state:/state
+      # Read-only: disk usage of the data filesystem and the last-success stamp of backup.sh.
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/backups:/srv-data/backups:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [ops, recovery-socket]
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
 
   traefik:
     image: traefik:v3.8.0
@@ -419,6 +477,77 @@ services:
     mem_limit: 2g
     pids_limit: 512
 
+  # ---------------------------------------------------------------- coding sandboxes (docs/CODING.md)
+  # The sandbox image is only built here; the container exits at once. sandboxd starts it per project
+  # under gVisor (runsc).
+  sandbox-image:
+    build: { context: ./services/sandbox-image }
+    image: virelo/sandbox-dev:local
+    restart: "no"
+    entrypoint: ["true"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    mem_limit: 32m
+
+  # A filtering Docker API proxy used by sandboxd alone: only container create/start/stop/remove/inspect and
+  # exec, only for containers named virelo-sbx-*, and only bind mounts from the projects directory.
+  sandbox-socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    restart: unless-stopped
+    user: "0:0"
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=sandboxd
+      - -loglevel=WARN
+      - -allowHEAD=^(/v1\.[0-9]+)?/_ping$$
+      - -allowGET=^(/v1\.[0-9]+)?/_ping$$|^/v1\.[0-9]+/(containers/json|containers/virelo-sbx-[a-z0-9-]+/json|exec/[a-f0-9]+/json)$$
+      - -allowPOST=^/v1\.[0-9]+/(containers/create|containers/virelo-sbx-[a-z0-9-]+/(start|stop|kill|exec)|exec/[a-f0-9]+/(start|resize))$$
+      - -allowDELETE=^/v1\.[0-9]+/containers/virelo-sbx-[a-z0-9-]+$$
+      - -allowbindmountfrom=${VIRELO_DATA_DIR:-/srv/virelo}/projects
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox-docker]
+    logging: *logging
+    mem_limit: 64m
+    pids_limit: 64
+
+  sandboxd:
+    build: { context: ./services/sandboxd }
+    image: virelo/sandboxd:local
+    restart: unless-stopped
+    depends_on:
+      sandbox-socket-proxy: { condition: service_started }
+      sandbox-image: { condition: service_completed_successfully }
+    environment:
+      SANDBOXD_TOKEN_FILE: /run/virelo-secrets/sandboxd.token
+      DOCKER_URL: http://sandbox-socket-proxy:2375
+      SANDBOX_IMAGES: '{"dev": "virelo/sandbox-dev:local"}'
+      SANDBOX_PROJECTS_HOST_DIR: ${VIRELO_DATA_DIR:-/srv/virelo}/projects
+      SANDBOX_EGRESS_NETWORK: virelo_egress
+      SANDBOX_CPUS: ${VIRELO_SANDBOX_CPUS:-2}
+      SANDBOX_MEMORY_MB: ${VIRELO_SANDBOX_MEMORY_MB:-2048}
+      SANDBOX_PIDS: ${VIRELO_SANDBOX_PIDS:-512}
+      SANDBOX_DISK_MB: ${VIRELO_SANDBOX_DISK_MB:-5120}
+      SANDBOX_MAX_RUNNING: ${VIRELO_SANDBOX_MAX_RUNNING:-8}
+      SANDBOX_IDLE_S: ${VIRELO_SANDBOX_IDLE_S:-1800}
+      SANDBOX_DNS: ${VIRELO_SANDBOX_DNS:-9.9.9.9,149.112.112.112}
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/projects:/projects
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets/sandboxd.token:/run/virelo-secrets/sandboxd.token:ro
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox, sandbox-docker]
+    logging: *logging
+    mem_limit: 256m
+    pids_limit: 256
+
   # ---------------------------------------------------------------- application
   migrate:
     <<: *backend
@@ -438,7 +567,7 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
-    networks: [backend, edge]
+    networks: [backend, edge, sandbox]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -464,6 +593,10 @@ services:
       VIRELO_COMFYUI_URL: http://comfyui:8188
       VIRELO_SPEECH_URL: http://speech:8000
       VIRELO_COMFYUI_WORKFLOWS_DIR: /opt/virelo/comfyui-workflows
+      # Shared secret for the recovery controller (the only service allowed to restart containers).
+      VIRELO_RECOVERY_TOKEN: ${VIRELO_RECOVERY_TOKEN:-}
+      VIRELO_OPS_METRICS_PORT: "9464"
+      VIRELO_TEMPORAL_METRICS_BIND: 0.0.0.0:9465
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets:/run/virelo-secrets:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models
@@ -472,7 +605,7 @@ services:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
-    networks: [backend, research]
+    networks: [backend, research, ops, sandbox]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -532,6 +665,7 @@ services:
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
     volumes:
       - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/prometheus:/prometheus
     networks: [backend, edge]
     healthcheck:
@@ -575,6 +709,24 @@ services:
     networks: [backend]
     logging: *logging
     mem_limit: 1g
+
+  # Traces from the API and the worker (OTLP/HTTP on the backend network only; never exported elsewhere).
+  tempo:
+    image: grafana/tempo:3.1.1
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infrastructure/monitoring/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/data/tempo:/var/tempo
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+    logging: *logging
+    mem_limit: 1g
+    pids_limit: 512
 
   alloy:
     image: grafana/alloy:v1.22.0
@@ -628,7 +780,20 @@ networks:
   socket: { name: virelo_socket, internal: true }
   # worker <-> searxng/browser only; no internet, no other services
   research: { name: virelo_research, internal: true }
-  # internet access for the research services; containers on it cannot reach each other
+  # api/worker <-> sandboxd only
+  sandbox: { name: virelo_sandbox, internal: true }
+  # sandboxd <-> its filtering Docker API proxy only
+  sandbox-docker: { name: virelo_sandbox_docker, internal: true }
+  # internet access for the research services (and code sandboxes whose project allows it);
+  # containers on it cannot reach each other
   egress:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }
+  # worker <-> recovery controller only
+  ops: { name: virelo_ops, internal: true }
+  # recovery controller <-> its restart-only Docker socket proxy
+  recovery-socket: { name: virelo_recovery_socket, internal: true }
+
+volumes:
+  # Restart history of the recovery controller, so its rate limits survive a restart.
+  recovery-state: { name: virelo_recovery_state }

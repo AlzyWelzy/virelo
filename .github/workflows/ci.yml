@@ -62,6 +62,8 @@ jobs:
         run: uv sync --locked && uv run virelo-cli db upgrade
       - name: Row-level security isolation
         run: psql -d virelo -v ON_ERROR_STOP=1 -tA < tests/sql/rls_isolation.sql | grep -q "PASS"
+      - name: Row-level security of the evaluation lab
+        run: psql -d virelo -v ON_ERROR_STOP=1 -tA < tests/sql/rls_evals.sql | grep -q "PASS"
 
   frontend:
     name: Frontend (${{ matrix.app }})

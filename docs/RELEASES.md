@@ -10,7 +10,7 @@ publishes:
 
 | What | Where |
 | --- | --- |
-| Container images `virelo-backend`, `virelo-web`, `virelo-admin`, `virelo-browser`, `virelo-comfyui`, `virelo-speech` | `ghcr.io/<owner>/virelo-<name>:<version>` (for this repository `ghcr.io/alzywelzy/…`) |
+| Container images `virelo-backend`, `virelo-web`, `virelo-admin`, `virelo-browser`, `virelo-recovery`, `virelo-sandboxd`, `virelo-sandbox-dev`, `virelo-comfyui`, `virelo-speech` | `ghcr.io/<owner>/virelo-<name>:<version>` (for this repository `ghcr.io/alzywelzy/…`) |
 | A cosign signature for each image | In the registry, next to the image (keyless: a Sigstore certificate issued to the release workflow, logged in the Rekor transparency log) |
 | A CycloneDX SBOM for each image (made with syft) | Attached to the GitHub release, and attested to the image with cosign (`--type cyclonedx`) |
 | The source tarball `virelo-<version>.tar.gz` | GitHub release |
@@ -18,7 +18,7 @@ publishes:
 | Release notes | The `## [<version>]` section of `CHANGELOG.md`, plus the image digests |
 
 Images are built for `linux/amd64`; the portable ones (backend, web, admin,
-browser) also for `linux/arm64` when the maintainers enable it. ComfyUI and
+browser, recovery, sandboxd, sandbox-dev) also for `linux/arm64` when the maintainers enable it. ComfyUI and
 speech are CUDA images, amd64 only. Nobody holds a signing key: the
 signature proves the image was built by this repository's release workflow
 for that tag.

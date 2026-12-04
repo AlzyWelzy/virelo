@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from virelo.agents.coding_tools import READ_TOOLS as CODE_READ_TOOLS
+from virelo.agents.coding_tools import WRITE_TOOLS as CODE_WRITE_TOOLS
 from virelo.agents.http_tool import http_request
 from virelo.agents.knowledge_tools import search_knowledge
 from virelo.agents.media_tools import create_image, create_speech, create_video
@@ -109,6 +111,30 @@ TOOLS: list[ToolInfo] = [
         "web",
         http_request,
     ),
+]
+
+# Coding tools work on the code project attached to the conversation (none attached: they say so).
+# Reading is low risk; anything that changes files, runs commands or commits needs approval by default.
+TOOLS += [
+    ToolInfo(
+        f.__name__,
+        f.__name__.replace("_", " ").capitalize(),
+        (f.__doc__ or "").strip().splitlines()[0] if f.__doc__ else f.__name__,
+        "low",
+        "code",
+        f,
+    )
+    for f in CODE_READ_TOOLS
+] + [
+    ToolInfo(
+        f.__name__,
+        f.__name__.replace("_", " ").capitalize(),
+        (f.__doc__ or "").strip().splitlines()[0] if f.__doc__ else f.__name__,
+        "high",
+        "code",
+        f,
+    )
+    for f in CODE_WRITE_TOOLS
 ]
 
 # Image, video and speech generation exist only on GPU installs (ComfyUI and speech services).

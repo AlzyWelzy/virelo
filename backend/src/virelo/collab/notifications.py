@@ -272,6 +272,8 @@ JOB_LABELS = {
     "workspace.export": "Workspace export",
     "workspace.import": "Workspace import",
     "models.install": "Model install",
+    "models.benchmark": "Model benchmark",
+    "eval.run": "Evaluation",
 }
 
 
@@ -280,6 +282,8 @@ def job_link(kind: str, workspace_id: uuid.UUID) -> str:
         return f"/w/{workspace_id}/knowledge"
     if kind.startswith("workspace."):
         return f"/w/{workspace_id}/settings#data"
+    if kind.startswith("eval."):
+        return f"/w/{workspace_id}/evals"
     return f"/w/{workspace_id}/files"
 
 

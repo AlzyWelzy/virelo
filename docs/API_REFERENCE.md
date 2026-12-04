@@ -191,6 +191,63 @@ only** and acts as the key's user. Tools: `list_workspaces`, `search_knowledge`,
 A Python SDK with a `virelo` command-line tool (`sdk/python`) and a dependency-free TypeScript SDK
 (`sdk/typescript`) wrap this API; see [SDK.md](SDK.md).
 
+## Comments and notifications
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET / POST | `/comments?target_type=&target_id=` | Threads on conversations, messages, files and knowledge documents; `@mentions` notify members |
+| GET | `/comments/counts` | Comment counts per target |
+| PATCH / DELETE | `/comments/{id}` | Your own comments (owners and admins can moderate) |
+| GET | `/workspaces/{ws}/mentionable` | Members for @-autocomplete |
+| GET | `/notifications` · `/notifications/unread-count` · `/notifications/stream` (SSE) | |
+| POST | `/notifications/{id}/read` · `/notifications/read-all` | |
+| GET / PUT | `/notifications/preferences` | In-app and email per notification type |
+
+## Your data: export, import, deletion, retention
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST / GET | `/account/export` · `/account/exports` | Personal export (ZIP); the owner downloads it with a short-lived link |
+| POST | `/exports/{id}/link` | A download link (`/exports/{id}/download?token=`, needs your session too) |
+| POST / GET | `/workspaces/{ws}/export` · `/workspaces/{ws}/exports` | Portable workspace export |
+| POST | `/workspaces/{ws}/import` | Import an export into this workspace (documents are re-indexed) |
+| GET / POST | `/account/deletion` | Request deletion (re-authentication; 7-day grace period; signing in cancels it) |
+| GET / PUT | `/workspaces/{ws}/retention` | Delete conversations older than N days |
+| GET | `/assets/{id}/lineage` | Ancestors and descendants of a file |
+
+See [COLLABORATION.md](COLLABORATION.md) for shapes and limits.
+
+## Automations
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/automation/node-types` · `/automation/templates` | Building blocks and starter templates |
+| GET / POST | `/workspaces/{ws}/automations` | |
+| GET / PUT / DELETE | `/automations/{id}` | A new version is kept on every change (`/automations/{id}/versions`) |
+| POST | `/automations/{id}/runs` · `/automation-runs/{run}/cancel` · `/automation-runs/{run}/rerun` | |
+| GET | `/automation-runs/{run}/events` | SSE: per-step status |
+| POST | `/automation-approvals/{id}/decide` | Approve or reject a waiting step |
+| PUT / DELETE | `/workspaces/{ws}/automation-secrets/{NAME}` | Secrets usable only in HTTPS request steps to allowed hosts |
+| POST | `/hooks/{token}` | Webhook trigger (the token is the credential) |
+
+See [AUTOMATION.md](AUTOMATION.md).
+
+## Code projects
+
+Code projects live in a per-project gVisor sandbox: `/code/config`, `/workspaces/{ws}/code/projects`,
+`/code/projects/{id}` (`/sandbox`, `/tree`, `/file`, `/mkdir`, `/move`, `/search`, `/run`, `/git/*`,
+`/github/push`, `/github/pulls`), the terminal WebSocket `/code/projects/{id}/terminal` (same-site Origin
+required; viewers are refused), `/conversations/{cid}/project` to attach a project to a chat, and `/code/github`
+for an optional personal GitHub token stored encrypted. Writes, runs and git changes need the editor role or
+above. See [CODING.md](CODING.md#api) for the full table.
+
+## Evaluation lab
+
+Datasets of test cases, runs against the chat agent, specialists, custom agents, departments or knowledge
+search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals/datasets/{id}` (`/cases`,
+`/import`, `/export`), `/workspaces/{ws}/evals/runs`, `/evals/runs/{id}` (`/results`, `/cancel`,
+`/compare?other=`). See [EVALUATION.md](EVALUATION.md).
+
 ## Administration
 
 | Method | Path | Purpose |
@@ -205,7 +262,15 @@ A Python SDK with a `virelo` command-line tool (`sdk/python`) and a dependency-f
 | POST | `/admin/outbox/{id}/resend` | |
 | GET | `/admin/models?sync=` | The model registry: catalog, licence, size, VRAM, install status, benchmarks |
 | POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue) |
-| GET | `/admin/capacity` | GPU memory and utilisation, disk, queue depth and installed models |
+| GET | `/admin/capacity` · `/admin/capacity/services` | GPU memory and utilisation, disk, queue depth, installed models; health of the model services |
+| PUT / POST | `/admin/models/{id}/default` · `/admin/models/{id}/benchmark` | Default model per task; measure a model (`models.benchmark` job) |
+| GET | `/admin/jobs` · `/admin/usage` · `/admin/usage.csv` · `/admin/storage` | Every job; usage by user, workspace and model; storage |
+| GET / PUT | `/admin/quotas/defaults` · GET `/admin/quotas/users` | Local limits |
+| GET | `/admin/ops/summary` · `/admin/ops/status` · `/admin/ops/incidents` | Service health, incidents with timelines and recovery actions |
+| POST | `/admin/ops/restart` · `/admin/ops/incidents/{id}/resolve` | Guarded restarts (allowlist, rate limits, circuit breaker; always audited) |
+| GET / PUT | `/admin/ops/admission` · `/admin/ops/maintenance` · `/admin/ops/alert-webhook` | Pause job admission, maintenance windows, signed alert webhook |
+| GET / POST | `/admin/account-deletions` · `/admin/account-deletions/{user}/purge` | |
+| GET / POST / PATCH / DELETE | `/admin/identity-providers` | OIDC/OAuth sign-in providers (see IDENTITY.md) |
 
 ## Health
 

@@ -15,13 +15,17 @@ from virelo.api.routers import (
     admin,
     admin_identity,
     admin_models,
+    admin_ops,
     agents,
     assets,
     auth,
+    automations,
     chat,
     collab_comments,
     collab_data,
     collab_notifications,
+    evals,
+    hooks,
     jobs,
     knowledge,
     media,
@@ -31,6 +35,8 @@ from virelo.api.routers import (
     webhooks,
     workspaces,
 )
+from virelo.api.routers import coding as coding_router
+from virelo.api.routers import ops as ops_router
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 
 log = logging.getLogger("virelo.api")
@@ -68,10 +74,20 @@ def create_app() -> FastAPI:
         collab_notifications.router,
         collab_data.router,
         collab_data.admin_router,
+        automations.router,
+        hooks.router,
+        ops_router.router,
+        admin_ops.router,
+        evals.router,
+        coding_router.router,
     ):
         app.include_router(r, prefix="/api")
 
     mcp_server.mount(app)  # /api/mcp (Streamable HTTP, API-key auth)
+
+    from virelo.ops.tracing import instrument_api
+
+    instrument_api(app)  # OpenTelemetry -> local Tempo, when VIRELO_OTEL_ENABLED
 
     @app.middleware("http")
     async def metrics_and_headers(request: Request, call_next):

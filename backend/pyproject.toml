@@ -36,6 +36,17 @@ dependencies = [
   "mcp==2.3.0",
   "webauthn==3.0.1",
   "pyjwt==2.15.1",
+  "jinja2==3.1.6",
+  "opentelemetry-api==1.45.3",
+  "opentelemetry-sdk==1.45.3",
+  "opentelemetry-exporter-otlp-proto-http==1.45.3",
+  "opentelemetry-instrumentation-fastapi==0.66b3",
+  "opentelemetry-instrumentation-httpx==0.66b3",
+  "opentelemetry-instrumentation-sqlalchemy==0.66b3",
+  "jsonschema==4.26.0",
+  "regex==2026.12.2",
+  # Terminal relay from the API to sandboxd (already present through uvicorn[standard]; used directly).
+  "websockets==17.4",
 ]
 
 [project.scripts]

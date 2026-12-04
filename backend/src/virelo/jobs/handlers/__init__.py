@@ -4,7 +4,10 @@
 from virelo.inference import registry  # noqa: F401
 from virelo.jobs.handlers import (
     agents,  # noqa: F401
+    coding,  # noqa: F401
     collab,  # noqa: F401
+    evals,  # noqa: F401  (eval.run)
     knowledge,  # noqa: F401
     media,  # noqa: F401
+    models_benchmark,  # noqa: F401  (models.benchmark)
 )

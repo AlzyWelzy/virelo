@@ -9,9 +9,11 @@ import { useApp } from "@/lib/app-context";
 import { canManage, canWrite, ROLE_LABELS, type Conversation, type Workspace } from "@/lib/types";
 import {
   IconBook,
+  IconCode,
   IconCheck,
   IconChevronDown,
   IconDots,
+  IconFlask,
   IconFolder,
   IconGauge,
   IconImage,
@@ -25,6 +27,7 @@ import {
   IconUsers,
   IconX,
 } from "./icons";
+import { IconFlow } from "./automation/icons";
 import { Alert, Avatar, ConfirmDialog, Dialog, DropdownMenu, Field, Logo, SubmitButton } from "./ui";
 
 /* ------------------------------------------------------------------ grouping */
@@ -364,6 +367,9 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/agents`, label: "Agents", Icon: IconSparkle },
     { href: `/w/${workspaceId}/departments`, label: "Departments", Icon: IconUsers },
     { href: `/w/${workspaceId}/workforce`, label: "Workforce", Icon: IconGauge },
+    { href: `/w/${workspaceId}/automations`, label: "Automations", Icon: IconFlow },
+    { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
+    { href: `/w/${workspaceId}/code`, label: "Code", Icon: IconCode },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">

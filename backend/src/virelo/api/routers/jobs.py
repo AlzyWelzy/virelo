@@ -38,6 +38,7 @@ async def kinds(p: Principal = Depends(current_principal)) -> list[dict]:
             "queue": k.queue,
             "about": k.about,
             "available": kind_available(k),
+            "direct": k.direct,
             "input_schema": k.input_model.model_json_schema(),
         }
         for k in KINDS.values()
@@ -46,6 +47,11 @@ async def kinds(p: Principal = Depends(current_principal)) -> list[dict]:
 
 @router.post("/workspaces/{ws_id}/jobs", status_code=201)
 async def submit(ws_id: uuid.UUID, body: JobIn, p: Principal = Depends(current_principal)) -> dict:
+    kind = KINDS.get(body.kind)
+    if kind is not None and not kind.direct:
+        raise HTTPException(
+            403, f"'{body.kind}' jobs are started from their own page, not through this endpoint."
+        )
     async with db_session(p.user.id) as s:
         if await my_role(s, ws_id, p.user.id) not in WRITERS:
             raise HTTPException(403, "Viewers can't start jobs.")
