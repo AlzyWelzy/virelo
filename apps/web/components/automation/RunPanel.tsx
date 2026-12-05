@@ -69,10 +69,11 @@ export function RunCanvas(props: {
 
 /* ------------------------------------------------------------------ run detail */
 
-export function RunDetailView({ detail, error, writable, focusNode, onBack, onRerun, labels }: {
+export function RunDetailView({ detail, error, writable, manage = false, focusNode, onBack, onRerun, labels }: {
   detail: RunDetail | null;
   error: string | null;
   writable: boolean;
+  manage?: boolean;
   focusNode: string | null;
   onBack: () => void;
   onRerun: (run: AutomationRun) => void;
@@ -180,7 +181,7 @@ export function RunDetailView({ detail, error, writable, focusNode, onBack, onRe
           </div>
 
           {pending.map((a) => (
-            <ApprovalCard key={a.id} approval={a} writable={writable} onDecided={() => {}} />
+            <ApprovalCard key={a.id} approval={a} writable={writable} manage={manage} onDecided={() => {}} />
           ))}
 
           <details className="rounded-lg border border-border p-2.5">

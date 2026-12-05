@@ -64,9 +64,11 @@ export function JsonBlock({ value, label }: { value: unknown; label?: string }) 
 
 /* ------------------------------------------------------------------ approvals */
 
-export function ApprovalCard({ approval, writable, onDecided, showAutomation = false }: {
+export function ApprovalCard({ approval, writable, manage = false, onDecided, showAutomation = false }: {
   approval: AutomationApproval;
   writable: boolean;
+  /** Workspace owner or admin (or installation administrator): may decide high-risk steps. */
+  manage?: boolean;
   onDecided: (a: AutomationApproval) => void;
   showAutomation?: boolean;
 }) {
@@ -76,6 +78,7 @@ export function ApprovalCard({ approval, writable, onDecided, showAutomation = f
   const [error, setError] = useState<string | null>(null);
   const expired = approval.expires_at ? new Date(approval.expires_at).getTime() < Date.now() : false;
   const pending = approval.status === "pending" && !expired;
+  const highRisk = approval.risk === "high";
 
   const decide = async (approve: boolean) => {
     setBusy(approve ? "approve" : "reject");
@@ -117,7 +120,8 @@ export function ApprovalCard({ approval, writable, onDecided, showAutomation = f
           {approval.comment ? <>: “{approval.comment}”</> : null}
         </p>
       ) : null}
-      {pending && writable ? (
+      {pending && highRisk ? <p className="mt-2 text-xs font-medium text-warning">High-risk: the workflow then calls another service.</p> : null}
+      {pending && writable && (manage || !highRisk) ? (
         <div className="mt-3 flex flex-col gap-2">
           {error ? <Alert kind="danger">{error}</Alert> : null}
           <label className="sr-only" htmlFor={`${id}-c`}>
@@ -135,6 +139,8 @@ export function ApprovalCard({ approval, writable, onDecided, showAutomation = f
             </button>
           </div>
         </div>
+      ) : pending && writable ? (
+        <p className="mt-2 text-xs text-muted">Only workspace owners and admins can approve or reject high-risk steps.</p>
       ) : pending ? (
         <p className="mt-2 text-xs text-muted">Viewers can&apos;t approve or reject runs.</p>
       ) : null}

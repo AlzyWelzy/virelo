@@ -328,6 +328,8 @@ export type ToolApproval = {
   tool_call_id: string;
   tool_name: string;
   risk: ToolRisk | null;
+  /** Only workspace owners and admins can decide high-risk calls. */
+  high_risk?: boolean;
   args: unknown;
   status: ApprovalStatus;
   note: string;

@@ -76,11 +76,48 @@ def _unstorable_value(e: BaseException) -> bool:
     return False
 
 
+GONE = (
+    "Something this request refers to was deleted while it was running (for example the workspace or the "
+    "account). Reload and try again."
+)
+
+
+def _sqlstate_in_chain(e: BaseException, state: str) -> bool:
+    seen = 0
+    cur: BaseException | None = e
+    while cur is not None and seen < 10:
+        if (
+            getattr(cur, "sqlstate", None) == state
+            or getattr(getattr(cur, "orig", None), "sqlstate", None) == state
+        ):
+            return True
+        cur, seen = cur.__cause__ or cur.__context__, seen + 1
+    return False
+
+
+def _parent_deleted(e: BaseException) -> bool:
+    """A foreign-key violation (SQLSTATE 23503) anywhere in the cause chain: a row was inserted that points at
+    one deleted at the same moment (an account or workspace deleted while one of its requests was running)."""
+    return _sqlstate_in_chain(e, "23503")
+
+
+ACCESS_GONE = (
+    "This change is not allowed (any more): your access to this workspace changed while the request was "
+    "running, for example the account or the membership was removed. Reload and try again."
+)
+
+
+def _row_security_refused(e: BaseException) -> bool:
+    """Row-level security refused a write (SQLSTATE 42501) after the API's own checks passed: the user's
+    membership or account was removed while the request was running. A 403, not a 500."""
+    return _sqlstate_in_chain(e, "42501")
+
+
 def _loggable_path(path: str) -> str:
     """The request path for logs, without the secret token of an incoming automation webhook."""
-    if path.startswith("/api/hooks/"):
-        return "/api/hooks/[token]"
-    return path
+    from virelo.ops.tracing import loggable_path
+
+    return loggable_path(path)
 
 
 def create_app() -> FastAPI:
@@ -148,6 +185,13 @@ def create_app() -> FastAPI:
                 # the client's mistake, so a clear 422 instead of a 500.
                 log.warning("refused unstorable input on %s %s: %s", request.method, path, type(e).__name__)
                 response = JSONResponse({"detail": UNSTORABLE}, status_code=422)
+            elif _parent_deleted(e):
+                log.warning("refused a write on %s %s: its parent row was deleted", request.method, path)
+                response = JSONResponse({"detail": GONE}, status_code=409)
+            elif _row_security_refused(e):
+                # Logged as a warning: outside a race it would point at a missing check in the API.
+                log.warning("row-level security refused a write on %s %s", request.method, path)
+                response = JSONResponse({"detail": ACCESS_GONE}, status_code=403)
             else:
                 log.exception("unhandled error on %s %s", request.method, path)
                 response = JSONResponse({"detail": "Internal error"}, status_code=500)

@@ -223,13 +223,22 @@ printf '%s.' "$t" | cat - body.json | openssl dgst -sha256 -hmac "$SECRET" -hex
 
 ## Security
 
-- **Private addresses are refused.** A webhook URL must resolve only to public internet addresses. Loopback,
-  private ranges (RFC 1918, unique-local IPv6), link-local (including cloud metadata at
-  `169.254.169.254`), carrier-grade NAT, NAT64 and 6to4 forms, and Virelo's own services are all refused.
-  The check runs when the webhook is saved, and again **at every connection**. The delivery client
-  resolves the host itself, checks every address and connects to that exact address, so DNS rebinding
-  (a name that resolves to a public address at save time and to an internal one later) is also refused.
-  TLS still verifies the original host name. Proxies from the environment are ignored.
+- **Where webhooks may go.** A host on the public internet must use `https://`. `http://` (or `https://`) is
+  allowed only for a host on your own local network: every address the name resolves to is private
+  (RFC 1918 IPv4 or unique-local IPv6), for example `http://nas.lan:8123/…` or `http://192.168.1.20/…`.
+  Loopback, link-local (including cloud metadata at `169.254.169.254` and `fd00:ec2::254`), carrier-grade
+  NAT, reserved addresses, NAT64 and 6to4 forms of them, a name that resolves to a mix of public and private
+  addresses, and the networks of Virelo's own containers are always refused. One rule
+  (`virelo.security.outbound`) is shared by workspace webhooks, the administrators' alert webhook and
+  automation HTTP request steps.
+- The check runs when the webhook is saved (a 422 with the reason), when it is switched back on, before
+  **every delivery**, and again **at every connection**. The delivery client resolves the host itself,
+  checks every address and connects to that exact address, so DNS rebinding (a name that resolves to an
+  allowed address at save time and to an internal one later) is also refused. TLS still verifies the
+  original host name. Proxies from the environment are ignored.
+- A webhook whose URL is no longer allowed when a delivery is sent (for example an `http://` URL to a public
+  host saved before the `https://` rule) is **switched off**, with the reason in `disabled_reason` and a
+  `webhook.auto_disable` audit entry. It is not deleted: change the URL to `https://` and switch it on again.
 - **Credentials in URLs** (`https://user:pass@…`) are refused. Put credentials in your receiver's own
   configuration and rely on the signature.
 - **Secrets** are generated with 256 bits of randomness (`whsec_…`), stored encrypted with a per-webhook

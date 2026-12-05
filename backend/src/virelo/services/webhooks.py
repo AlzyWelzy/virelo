@@ -114,29 +114,11 @@ def encode_body(payload: dict[str, Any]) -> bytes:
 
 
 async def check_url(url: str) -> str:
-    """Validate a webhook target. Raises ValueError with a user-facing message."""
-    from virelo.agents.tools import _resolve_public
+    """Validate a webhook target (security/outbound.py: https:// for public hosts, http:// only on the local
+    network, internal addresses never). Raises ValueError with a user-facing message."""
+    from virelo.security.outbound import check_outbound_url
 
-    url = url.strip()
-    try:
-        u = httpx.URL(url)
-    except Exception as e:
-        raise ValueError("That is not a valid URL.") from e
-    if u.scheme not in ("http", "https") or not u.host:
-        raise ValueError("Webhook URLs must start with https:// (or http://) and include a host.")
-    if u.userinfo:
-        raise ValueError("Put credentials in the receiver's own configuration, not in the URL.")
-    if len(url) > 2000:
-        raise ValueError("The URL is too long.")
-    try:
-        await _resolve_public(u.host)
-    except ValueError as e:
-        raise ValueError(
-            "This address is private or internal. Webhooks can only be sent to public internet addresses."
-        ) from e
-    except OSError as e:
-        raise ValueError(f"The host name '{u.host}' could not be resolved.") from e
-    return url
+    return await check_outbound_url(url)
 
 
 # ---------------------------------------------------------------------------- deliveries
@@ -228,12 +210,14 @@ class AttemptResult:
     duration_ms: int = 0
     # Retrying cannot help (410 Gone): stop now.
     permanent: bool = False
+    # The URL is no longer allowed (security/outbound.py): the webhook is switched off with this reason.
+    refused: bool = False
 
 
 def _transport() -> httpx.AsyncBaseTransport:
-    from virelo.agents.tools import _public_transport
+    from virelo.security.outbound import outbound_transport
 
-    return _public_transport()
+    return outbound_transport()
 
 
 async def attempt(
@@ -257,6 +241,19 @@ async def attempt(
         "Virelo-Delivery-Attempt": str(attempt_no),
     }
     start = time.monotonic()
+    if transport is None:
+        # Checked again before every send: DNS may have changed since the URL was saved, and a webhook saved
+        # before the https rule may still point at a public http:// URL. (The transport enforces the same rule
+        # on the address it dials.)
+        from virelo.security.outbound import OutboundRefused, OutboundUnresolvable, check_outbound_url
+
+        try:
+            await check_outbound_url(url)
+        except OutboundUnresolvable as e:
+            return AttemptResult(False, None, "", str(e), int((time.monotonic() - start) * 1000))
+        except OutboundRefused as e:
+            ms = int((time.monotonic() - start) * 1000)
+            return AttemptResult(False, None, "", f"Not sent: {e}", ms, permanent=True, refused=True)
     try:
         async with asyncio.timeout(ATTEMPT_DEADLINE_S):
             return await _send(url, body, headers, transport, start)

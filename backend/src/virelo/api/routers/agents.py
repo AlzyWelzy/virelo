@@ -22,7 +22,7 @@ from virelo.agents.config import AgentConfig, check_slug, slugify
 from virelo.agents.spec import DEPT_PREFIX
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import MANAGERS, WRITERS, my_role
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import Conversation, KnowledgeCollection, Run, RunStatus
 from virelo.db.models_agents import (
     Agent,
@@ -150,6 +150,7 @@ def approval_out(a: AgentToolApproval) -> dict:
         "tool_call_id": a.tool_call_id,
         "tool_name": a.tool_name,
         "risk": registry.risk_of(a.tool_name),
+        "high_risk": a.high_risk,
         "args": a.args,
         "status": a.status,
         "note": a.note,
@@ -163,6 +164,29 @@ def approval_out(a: AgentToolApproval) -> dict:
 async def _writer(s, ws_id: uuid.UUID, p: Principal) -> None:
     if await my_role(s, ws_id, p.user.id) not in WRITERS:
         raise HTTPException(403, "Viewers can't change agents or departments.")
+
+
+def waived_high_risk(cfg: dict[str, Any] | None) -> set[str]:
+    """High-risk tools the agent may call without a person's approval."""
+    cfg = cfg or {}
+    granted = set(cfg.get("tools") or []) - set(cfg.get("approval_tools") or [])
+    return {t for t in granted if registry.risk_of(t) == "high"}
+
+
+async def _check_waivers(
+    s, ws_id: uuid.UUID, p: Principal, new: dict[str, Any], old: dict[str, Any] | None = None
+) -> None:
+    """Only workspace owners and admins (and installation administrators) may let a high-risk tool run without
+    approval. Waivers an owner or admin already made are kept when a member edits something else."""
+    added = waived_high_risk(new) - waived_high_risk(old)
+    if not added or p.user.is_superadmin or await my_role(s, ws_id, p.user.id) in MANAGERS:
+        return
+    raise HTTPException(
+        403,
+        "Only workspace owners and admins can let high-risk tools run without approval: "
+        + ", ".join(sorted(added))
+        + ". Keep them in approval_tools.",
+    )
 
 
 async def _agent(s, agent_id: uuid.UUID) -> Agent:
@@ -279,6 +303,7 @@ async def create_agent(ws_id: uuid.UUID, body: AgentIn, p: Principal = Depends(c
         await _writer(s, ws_id, p)
         await _check_collections(s, ws_id, body.config)
         await _check_model(s, ws_id, body.config)
+        await _check_waivers(s, ws_id, p, _dump(body.config))
         if body.slug:
             if err := check_slug(body.slug):
                 raise HTTPException(422, f"Handle: {err}")
@@ -354,6 +379,7 @@ async def update_agent(
             await _check_collections(s, a.workspace_id, body.config)
             await _check_model(s, a.workspace_id, body.config, cfg)
             new_cfg = _dump(body.config)
+            await _check_waivers(s, a.workspace_id, p, new_cfg, cfg)
             if new_cfg != cfg:
                 a.current_version += 1
                 s.add(
@@ -519,6 +545,7 @@ async def rollback(agent_id: uuid.UUID, body: RollbackIn, p: Principal = Depends
                 )
             )
             cfg.knowledge_collection_ids = [c for c in cfg.knowledge_collection_ids if c in existing]
+        await _check_waivers(s, a.workspace_id, p, _dump(cfg), await _config(s, a))
         a.current_version += 1
         a.updated_at = func.now()
         s.add(
@@ -851,26 +878,38 @@ async def decide(approval_id: uuid.UUID, body: DecisionIn, p: Principal = Depend
     from virelo.temporal_client import get_client
 
     wanted = "approved" if body.decision == "approve" else "denied"
-    async with db_session(p.user.id) as s:
+    # Installation administrators decide high-risk calls in the workspaces they are in, also under row-level
+    # security; membership is still checked below.
+    async with db_session(p.user.id, is_admin=p.user.is_superadmin) as s:
         a = await s.get(AgentToolApproval, approval_id)
         if not a:
             raise HTTPException(404, "Approval not found")
         role = await my_role(s, a.workspace_id, p.user.id)
         run = await s.get(Run, a.run_id)
-        if role not in WRITERS or (role not in MANAGERS and (run is None or run.created_by != p.user.id)):
+        manager = role in MANAGERS or (role in WRITERS and p.user.is_superadmin)
+        if role not in WRITERS or (not manager and (run is None or run.created_by != p.user.id)):
             raise HTTPException(
                 403, "Only the person who started this answer or a workspace admin can decide."
+            )
+        if a.high_risk and not manager:
+            raise HTTPException(
+                403,
+                f"'{a.tool_name}' is a high-risk tool (it can change things outside Virelo): only workspace "
+                "owners and admins can approve or deny it.",
             )
         # The resume token names the workflow it resumes: it must be this run's own workflow.
         if run is None or not run.workflow_id or not a.token.startswith(f"{run.workflow_id}:"):
             raise HTTPException(409, "This request does not belong to a run that can be resumed.")
-        # Lock the whole batch in a fixed order, so concurrent decisions on sibling calls serialise.
+        # Serialise decisions on the whole batch. An advisory lock rather than FOR UPDATE: row-level security
+        # hides the high-risk siblings of a low-risk call from a member's FOR UPDATE, and the batch must be seen
+        # whole to know when every call has a decision.
+        await xact_lock(s, f"agent-approval:{a.token}")
+        await s.get(AgentToolApproval, approval_id, with_for_update=True, populate_existing=True)
         batch = (
             await s.scalars(
                 select(AgentToolApproval)
                 .where(AgentToolApproval.token == a.token)
                 .order_by(AgentToolApproval.id)
-                .with_for_update()
                 # The row is already loaded: refresh it, or a decision committed meanwhile is not seen and
                 # approve and deny at once could both "win" (the run would act on one, the record the other).
                 .execution_options(populate_existing=True)

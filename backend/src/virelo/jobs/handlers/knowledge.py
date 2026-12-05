@@ -13,7 +13,7 @@ from sqlalchemy import delete, insert
 from virelo.agents.tools import _public_transport, _resolve_public
 from virelo.db import db_session
 from virelo.db.models import Asset, KnowledgeChunk, KnowledgeDocument
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.knowledge.embed import embed
 from virelo.knowledge.parse import UnsupportedDocument, chunk, parse
 from virelo.services import storage
@@ -68,7 +68,7 @@ def _doc_event(doc: KnowledgeDocument) -> dict:
 async def _on_unsuccessful(inp: IngestIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         doc = await s.get(KnowledgeDocument, inp.document_id)
-        if doc and doc.status in ("pending", "processing"):
+        if doc and doc.status in ("pending", "processing") and owned_by_ending_job(doc.workspace_id):
             doc.status = "failed"
             doc.error = "Cancelled." if status == "cancelled" else (error or "Indexing failed.")[:2000]
             emit_on_commit(s, doc.workspace_id, "knowledge.document.failed", _doc_event(doc))
@@ -136,7 +136,8 @@ async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
         vectors += await embed([c.text for c in chunks[i : i + step]])
         await ctx.progress(0.15 + 0.75 * min(1.0, (i + step) / len(chunks)), "embedding")
     async with db_session(is_admin=True) as s:
-        doc = await s.get(KnowledgeDocument, inp.document_id)
+        # Locked: a document (or its file) deleted while this job was embedding must not get chunks back.
+        doc = await s.get(KnowledgeDocument, inp.document_id, with_for_update=True)
         if doc is None:
             raise JobFailed("Document was deleted while indexing.")
         await s.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))

@@ -15,8 +15,11 @@ with workflow.unsafe.imports_passed_through():
         ExportFailure,
         PurgeInput,
         apply_retention,
+        clean_storage,
         expire_exports,
         fail_export,
+        fill_asset_digest,
+        prune_history,
         purge_account,
         purge_due_accounts,
         run_personal_export,
@@ -68,13 +71,33 @@ class NotificationDigestWorkflow:
 
 @workflow.defn(name="CollabDaily")
 class CollabDailyWorkflow:
-    """Retention (delete old conversations) and export expiry."""
+    """Retention (old conversations; run, approval and invocation history), export expiry, and storage clean-up
+    (abandoned uploads, missing file digests, knowledge documents whose file is gone)."""
 
     @workflow.run
     async def run(self) -> dict:
         kept = await workflow.execute_activity(apply_retention, **MAINTENANCE)
         expired = await workflow.execute_activity(expire_exports, **MAINTENANCE)
-        return {"retention": kept, "exports": expired}
+        out = {"retention": kept, "exports": expired}
+        if workflow.patched("harden-content-r2-maintenance"):
+            out["history"] = await workflow.execute_activity(prune_history, **MAINTENANCE)
+            out["storage"] = await workflow.execute_activity(clean_storage, **MAINTENANCE)
+        return out
+
+
+@workflow.defn(name="AssetDigest")
+class AssetDigestWorkflow:
+    """SHA-256 of a file finished by a chunked upload, computed off the request path."""
+
+    @workflow.run
+    async def run(self, asset_id: str) -> str:
+        return await workflow.execute_activity(
+            fill_asset_digest,
+            asset_id,
+            start_to_close_timeout=timedelta(hours=3),
+            heartbeat_timeout=timedelta(minutes=5),
+            retry_policy=RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=30)),
+        )
 
 
 @workflow.defn(name="AccountPurgeSweep")
@@ -101,6 +124,7 @@ COLLAB_WORKFLOWS = [
     CollabDailyWorkflow,
     AccountPurgeSweepWorkflow,
     AccountPurgeWorkflow,
+    AssetDigestWorkflow,
 ]
 
 

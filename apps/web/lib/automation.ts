@@ -157,6 +157,8 @@ export type AutomationApproval = {
   status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
   title: string;
   message: string;
+  /** "high": the step leads to an HTTP request; only workspace owners and admins decide it. */
+  risk?: "low" | "high";
   decided_by: string | null;
   decided_at: string | null;
   comment: string | null;

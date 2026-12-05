@@ -165,6 +165,8 @@ class AutomationApproval(Base):
     )  # pending|approved|rejected|expired|cancelled
     title: Mapped[str] = mapped_column(String(300), default="")
     message: Mapped[str] = mapped_column(Text, default="")
+    # Leads to a high-risk step (graph.approval_is_high_risk): decided by workspace owners and admins only.
+    high_risk: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     comment: Mapped[str] = mapped_column(Text, default="")

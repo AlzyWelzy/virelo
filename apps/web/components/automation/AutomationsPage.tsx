@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/api";
-import { useRouteWorkspace } from "@/lib/app-context";
+import { useApp, useRouteWorkspace } from "@/lib/app-context";
 import {
   blankGraph,
   TRIGGER_LABEL,
@@ -203,6 +203,7 @@ function AutomationRow({ a, ws, writable, onChanged, onDelete, onWebhook, onErro
 function AutomationsView({ ws }: { ws: Workspace }) {
   const writable = canWrite(ws.role);
   const manage = canManage(ws.role);
+  const isAdmin = useApp().me.user.is_superadmin;
   const [items, setItems] = useState<Automation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -273,6 +274,7 @@ function AutomationsView({ ws }: { ws: Workspace }) {
                   key={ap.id}
                   approval={ap}
                   writable={writable}
+                  manage={manage || isAdmin}
                   showAutomation
                   onDecided={(d) => setApprovals((list) => list.filter((x) => x.id !== d.id))}
                 />

@@ -10,6 +10,7 @@ import { isTyping } from "@/lib/workspaceui";
 import { useApp } from "@/lib/app-context";
 import type { CommentCounts } from "@/lib/collab";
 import {
+  canManage,
   canWrite,
   isActiveRun,
   type Agent,
@@ -925,7 +926,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-6 pt-6 sm:px-6">
               {items}
               {draft ? <AssistantMessage segments={draft.segments} streaming status={status} workspaceId={workspaceId} /> : null}
-              {activeRun ? <RunApprovals key={activeRun.id} runId={activeRun.id} nudge={approvalNudge} onPendingChange={setPendingApprovals} /> : null}
+              {activeRun ? <RunApprovals key={activeRun.id} runId={activeRun.id} nudge={approvalNudge} manage={canManage(role) || app.me.user.is_superadmin} onPendingChange={setPendingApprovals} /> : null}
             </div>
           )}
         </div>

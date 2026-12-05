@@ -126,15 +126,19 @@ addresses), does not follow redirects, refuses `Cookie`, `Host` and forwarding h
 response sizes. Agents never receive the user's Virelo credentials.
 
 If an agent is created or updated through the API without `approval_tools`, its high-risk tools require
-approval. A member can switch approval off per agent and tool; that change is versioned and audited
-(`agent.update` with the tool lists).
+approval. Only a workspace owner or admin (or an installation administrator) can switch approval off for a
+**high-risk** tool (a member gets a 403 naming the tools); members can switch it off for low- and
+medium-risk tools, and keep an owner's earlier choice when they edit something else. Every change is
+versioned and audited (`agent.update` with the tool lists).
 
 ### Tool approvals
 
 When an agent calls a tool that requires approval, the run **pauses**. The chat shows a card with the agent, the
 tool, its risk and the exact arguments; **Approve** runs the call, **Deny** (with an optional note) tells the
-agent it was refused. Only the person who started the answer, or a workspace owner or admin, can decide; other
-members see the card read-only. If nobody decides within **2 hours** the calls are denied, and pending requests
+agent it was refused. A **high-risk** call (`http_request`, writing files, running commands, committing) is
+decided only by a workspace owner or admin (or an installation administrator who is in the workspace); a
+lower-risk call also by the person who started the answer. Everyone else sees the card read-only (the API
+answers 403, and the database's row-level security refuses the change too: each request records `high_risk`). If nobody decides within **2 hours** the calls are denied, and pending requests
 are marked expired when the run ends (including when it is cancelled).
 
 How it works: the agent has pydantic-ai's `HandleDeferredToolCalls` capability with a handler that takes a

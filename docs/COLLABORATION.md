@@ -30,7 +30,8 @@ These run on the existing Temporal worker. They need no new service and no confi
 | Schedule or workflow | When | What it does |
 |---|---|---|
 | `virelo-notification-digest` (`NotificationDigest`) | Every 15 minutes | Groups each user's pending notification emails into one message and queues it in the email outbox. |
-| `virelo-collab-daily` (`CollabDaily`) | 03:30 UTC daily | Applies each workspace's conversation retention, then expires exports older than 7 days and deletes their archives. |
+| `virelo-collab-daily` (`CollabDaily`) | 03:30 UTC daily | Applies each workspace's conversation retention, then expires exports older than 7 days and deletes their archives. Then it deletes run history older than the installation's history retention (90 days by default; see [administration.md](administration.md#data-retention)), aborts chunked uploads left unfinished for more than 24 hours (their stored parts and rows), finishes any missing file checksums, and removes knowledge documents whose file was deleted before deletion cascaded. |
+| `AssetDigest` | After a chunked upload completes | Reads the stored file once and records its SHA-256 checksum, so completing a multi-GB upload doesn't hash the file inside the request. |
 | `virelo-account-purge` (`AccountPurgeSweep`) | Hourly | Deletes accounts whose 7-day grace period has ended. |
 | `PersonalExport` | On request | Builds a personal export archive. |
 | `AccountPurge` | When a superadmin deletes an account immediately | Deletes one account now. |
@@ -115,6 +116,12 @@ The run deletes at most 2,000 conversations per workspace each day. Each run wri
      email.
 
    The last active administrator cannot be purged. Make someone else an administrator first.
+
+   A purge and a second purge of the same account (the sweep and "Delete now" at once) run one after the
+   other; the second finds nothing left to do. The purge locks the user's workspaces first, so a request the
+   user still has in flight (creating a workspace, uploading, starting a run) either finishes before the
+   purge and is removed with the rest, or fails with a clear 409 (what it refers to was deleted) or 403 (the
+   access it relied on was removed) instead of a 500 or a stray row or file. Two deletion requests sent at once schedule one deletion.
 
 A superadmin's "Delete now" asks for the user's email address again and writes `admin.user_purge`.
 

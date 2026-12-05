@@ -7,6 +7,7 @@ workspace membership (and RLS checks it again in the database).
 
 from __future__ import annotations
 
+import contextlib
 import math
 import uuid
 from datetime import datetime
@@ -247,7 +248,13 @@ async def start_upload(ws_id: uuid.UUID, body: UploadIn, p: Principal = Depends(
             parts={},
         )
         s.add(u)
-        await s.flush()
+        try:
+            await s.flush()
+        except Exception:
+            # Not recorded (the workspace or account was deleted at this moment): release the stored upload.
+            with contextlib.suppress(Exception):
+                await storage.multipart_abort(key, upload_id)
+            raise
         return upload_out(u)
 
 
@@ -283,7 +290,14 @@ async def upload_part(
             raise HTTPException(413, "Part larger than expected")
     if len(body) != expected:
         raise HTTPException(400, f"Part {part} must be exactly {expected} bytes (got {len(body)})")
-    etag = await storage.multipart_put(key, s3id, part, bytes(body))
+    try:
+        etag = await storage.multipart_put(key, s3id, part, bytes(body))
+    except storage.IntegrityError as e:
+        raise HTTPException(502, f"Part {part} was damaged on its way to storage; send it again.") from e
+    except storage.ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "NoSuchUpload":  # cleaned up as abandoned meanwhile
+            raise HTTPException(404, "Upload not found") from e
+        raise
     async with db_session(p.user.id) as s:
         u = await _get_upload(s, upload_id, p)
         u.parts = {**u.parts, str(part): etag}
@@ -304,36 +318,56 @@ async def complete_upload(upload_id: uuid.UUID, p: Principal = Depends(current_p
         await storage.multipart_complete(
             u.storage_key, u.s3_upload_id, {int(k): v for k, v in u.parts.items()}
         )
-        head = await storage.get_bytes(u.storage_key, max_bytes=8192)
-        mime = sniff(head, u.name)
-        digest, n = await storage.sha256_of(u.storage_key)
-        a = Asset(
-            id=u.id,
-            workspace_id=u.workspace_id,
-            created_by=p.user.id,
-            kind=kind_of(mime),
-            name=u.name,
-            mime=mime,
-            size_bytes=n,
-            sha256=digest,
-            storage_key=u.storage_key,
-            source="upload",
-            provenance={},
-            meta={},
-        )
-        s.add(a)
-        await s.delete(u)
-        await s.flush()
-        emit_asset_created(s, a)
-        await audit(
-            s,
-            "asset.upload",
-            actor=p.user.id,
-            workspace_id=a.workspace_id,
-            target_type="asset",
-            target_id=str(a.id),
-        )
-        return asset_out(a)
+        # Each part's checksum was verified as it arrived (storage.multipart_put) and storage checked the
+        # part list; the size is checked here. The SHA-256 of the whole file is computed in the background
+        # (collab AssetDigest workflow): reading a multi-gigabyte file again would hold this request for minutes.
+        n = await storage.object_size(u.storage_key)
+        if n != u.size_bytes:
+            # The multipart upload is closed now: remove the object and the upload (committed), then report.
+            await storage.delete(u.storage_key)
+            await s.delete(u)
+            out = None
+        else:
+            out = await _store_completed(s, u, p, n)
+    if out is None:
+        raise HTTPException(409, "The stored file does not have the announced size; upload it again.")
+    from virelo.collab.activities import start_asset_digest
+
+    await start_asset_digest(uuid.UUID(out["id"]))  # never raises; nightly maintenance catches up on misses
+    return out
+
+
+async def _store_completed(s, u: Upload, p: Principal, n: int) -> dict:
+    """The asset row for a completed chunked upload (its SHA-256 is filled in later, in the background)."""
+    head = await storage.get_bytes(u.storage_key, max_bytes=8192)
+    mime = sniff(head, u.name)
+    a = Asset(
+        id=u.id,
+        workspace_id=u.workspace_id,
+        created_by=p.user.id,
+        kind=kind_of(mime),
+        name=u.name,
+        mime=mime,
+        size_bytes=n,
+        sha256="",
+        storage_key=u.storage_key,
+        source="upload",
+        provenance={},
+        meta={},
+    )
+    s.add(a)
+    await s.delete(u)
+    await s.flush()
+    emit_asset_created(s, a)
+    await audit(
+        s,
+        "asset.upload",
+        actor=p.user.id,
+        workspace_id=a.workspace_id,
+        target_type="asset",
+        target_id=str(a.id),
+    )
+    return asset_out(a)
 
 
 @router.delete("/uploads/{upload_id}", status_code=204)

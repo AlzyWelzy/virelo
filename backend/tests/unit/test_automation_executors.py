@@ -216,7 +216,7 @@ async def test_http_request_failures():
         ("http://127.0.0.1:8000/admin", "Refused"),
         ("http://169.254.169.254/latest/meta-data/", "Refused"),
         ("http://[::1]/", "Refused"),
-        ("http://10.0.0.5/", "Refused"),
+        ("http://100.64.0.1/", "Refused"),
     ],
 )
 async def test_ssrf_refused_without_network(url, needle):
@@ -225,6 +225,12 @@ async def test_ssrf_refused_without_network(url, needle):
         await run("http.request", rc(), url=url)
     with pytest.raises(NodeError, match=needle):
         await run("tool.fetch_url", rc(), url=url)
+
+
+async def test_fetch_url_steps_stay_public_only():
+    # HTTP request steps may call hosts on the local network (security/outbound.py); reading a page may not.
+    with pytest.raises(NodeError, match="Refused"):
+        await run("tool.fetch_url", rc(), url="http://10.0.0.5/")
 
 
 async def test_redirects_are_rechecked():

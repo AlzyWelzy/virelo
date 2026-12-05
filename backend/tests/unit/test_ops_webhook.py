@@ -17,10 +17,10 @@ from virelo.ops import webhook
     "url",
     [
         "http://127.0.0.1/hook",
-        "http://10.0.0.5/hook",
         "http://[::1]/hook",
         "http://169.254.169.254/latest/meta-data",
-        "http://192.168.1.10:8080/x",
+        "http://100.64.0.1/x",
+        "http://93.184.215.14/hooks/abc",
         "ftp://example.org/x",
         "https://user:pw@example.org/x",
         "not a url",
@@ -34,6 +34,15 @@ async def test_check_url_refuses_internal_and_malformed(url):
 
 async def test_check_url_accepts_public_ip_literal():
     assert await webhook.check_url(" https://93.184.215.14/hooks/abc ") == "https://93.184.215.14/hooks/abc"
+
+
+@pytest.mark.parametrize("url", ["http://10.0.0.5/hook", "http://192.168.1.10:8080/x", "https://10.0.0.5/h"])
+async def test_check_url_allows_the_local_network(url, monkeypatch):
+    # The shared outbound rule (virelo.security.outbound): http:// is fine on the operator's own LAN.
+    from virelo.security import outbound
+
+    monkeypatch.setattr(outbound, "own_networks", lambda: ())
+    assert await webhook.check_url(url) == url
 
 
 def test_signature_matches_the_workspace_webhook_scheme():

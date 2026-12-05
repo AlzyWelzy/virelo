@@ -153,6 +153,8 @@ class AgentToolApproval(Base):
     args: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     token: Mapped[str] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|denied|expired
+    # A high-risk tool (registry risk "high"): decided by workspace owners and admins only.
+    high_risk: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     note: Mapped[str] = mapped_column(String(500), default="")
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

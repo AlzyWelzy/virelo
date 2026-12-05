@@ -110,7 +110,7 @@ async def check_instance_url(url: str, private_hosts: frozenset[str]) -> str:
     if u.path not in ("", "/"):
         raise ValueError("Enter only the server address, without a path.")
     allowed = host_allowed(u.host, u.port, private_hosts)
-    from virelo.ops.webhook import require_https_unless_private
+    from virelo.security.outbound import require_https_unless_private
 
     require_https_unless_private(u, private=allowed)
     if not allowed:

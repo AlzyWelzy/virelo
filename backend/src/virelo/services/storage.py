@@ -160,11 +160,26 @@ async def multipart_start(key: str, mime: str) -> str:
     return r["UploadId"]
 
 
+class IntegrityError(Exception):
+    """Storage did not receive exactly the bytes that were sent."""
+
+
 async def multipart_put(key: str, upload_id: str, part: int, data: bytes) -> str:
+    md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
     r = await asyncio.to_thread(
         _client().upload_part, Bucket=_bucket(), Key=key, UploadId=upload_id, PartNumber=part, Body=data
     )
-    return r["ETag"]
+    etag = r["ETag"]
+    # A plain part ETag is the MD5 of the stored bytes (S3, SeaweedFS, MinIO); compare when it is one.
+    plain = etag.strip('"').lower()
+    if len(plain) == 32 and all(c in "0123456789abcdef" for c in plain) and plain != md5:
+        raise IntegrityError(f"part {part} was stored with a different checksum")
+    return etag
+
+
+async def object_size(key: str) -> int:
+    r = await asyncio.to_thread(_client().head_object, Bucket=_bucket(), Key=key)
+    return int(r["ContentLength"])
 
 
 async def multipart_complete(key: str, upload_id: str, parts: dict[int, str]) -> None:

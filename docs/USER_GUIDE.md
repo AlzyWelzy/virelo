@@ -33,7 +33,9 @@ Switch workspaces with the menu at the top of the sidebar. **Create workspace** 
 - **Recent conversations** and **recent files**.
 - **Jobs**: long-running work (indexing, images, video, speech) with live progress, and the last few that
   finished or failed.
-- **Knowledge**: collections, documents (ready, being indexed, failed) and indexed passages.
+- **Knowledge**: collections, documents (ready, being indexed, failed) and indexed passages. Deleting a file
+  also deletes the knowledge document made from it, so its passages leave search at once (also while it is
+  still being indexed).
 - **Your usage**: what you used against this installation's local limits (answers at once, model tokens and
   daily media allowances in the last 24 hours, storage, workspaces you own). These limits only share one
   server fairly between its users; nothing is bought or billed. Your administrator sets them.

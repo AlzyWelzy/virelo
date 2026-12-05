@@ -109,6 +109,44 @@ async def expire_exports() -> dict[str, int]:
 
 
 @activity.defn
+async def prune_history() -> dict[str, int]:
+    return await maintenance.prune_history(heartbeat=activity.heartbeat)
+
+
+@activity.defn
+async def clean_storage() -> dict[str, int]:
+    """Abandoned chunked uploads, missing file digests and knowledge documents whose file is gone."""
+    out = await maintenance.clean_abandoned_uploads()
+    activity.heartbeat("uploads")
+    out |= await maintenance.fill_missing_digests(heartbeat=activity.heartbeat)
+    out |= await maintenance.purge_knowledge_orphans()
+    return out
+
+
+@activity.defn
+async def fill_asset_digest(asset_id: str) -> str:
+    return await maintenance.fill_asset_digest(uuid.UUID(asset_id), heartbeat=activity.heartbeat)
+
+
+async def start_asset_digest(asset_id: uuid.UUID) -> bool:
+    """Start the background SHA-256 of an uploaded file. Never raises (the nightly maintenance catches up)."""
+    from virelo.config import get_settings
+    from virelo.temporal_client import get_client
+    from virelo.workflows.collab import AssetDigestWorkflow
+
+    try:
+        await (await get_client()).start_workflow(
+            AssetDigestWorkflow.run,
+            str(asset_id),
+            id=f"asset-digest-{asset_id}",
+            task_queue=get_settings().temporal_task_queue,
+        )
+        return True
+    except Exception:
+        return False
+
+
+@activity.defn
 async def purge_account(inp: PurgeInput) -> dict[str, Any]:
     try:
         return await maintenance.purge_account(
@@ -137,6 +175,9 @@ COLLAB_ACTIVITIES = [
     send_notification_digests,
     apply_retention,
     expire_exports,
+    prune_history,
+    clean_storage,
+    fill_asset_digest,
     purge_account,
     purge_due_accounts,
 ]

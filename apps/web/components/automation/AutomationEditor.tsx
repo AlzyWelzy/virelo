@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, errorMessage } from "@/lib/api";
-import { useRouteWorkspace } from "@/lib/app-context";
+import { useApp, useRouteWorkspace } from "@/lib/app-context";
 import {
   isActiveRun,
   isTrigger,
@@ -20,7 +20,7 @@ import {
   type Problem,
   type StepStatus,
 } from "@/lib/automation";
-import { canWrite, type Workspace } from "@/lib/types";
+import { canManage, canWrite, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import { IconArrowLeft, IconPlus } from "../icons";
 import { Alert, ConfirmDialog, Dialog, ErrorState, Field, LoadingState, SubmitButton, Tabs } from "../ui";
@@ -126,6 +126,8 @@ function RunDialog({ mode, graph, dirty, onClose, onRun }: {
 
 function Editor({ ws, automationId }: { ws: Workspace; automationId: string }) {
   const writable = canWrite(ws.role);
+  const isAdmin = useApp().me.user.is_superadmin;
+  const manage = canManage(ws.role) || isAdmin;
   const readOnly = !writable;
   const router = useRouter();
   const params = useSearchParams();
@@ -645,6 +647,7 @@ function Editor({ ws, automationId }: { ws: Workspace; automationId: string }) {
                   detail={detail}
                   error={runError}
                   writable={writable}
+                  manage={manage}
                   focusNode={focusStep}
                   labels={runLabels}
                   onBack={() => openRun(null)}

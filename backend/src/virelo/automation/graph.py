@@ -163,6 +163,9 @@ class NodeType(BaseModel):
     for_each: bool = True
     # Executed inside the workflow (waiting) rather than as a single activity.
     in_workflow: bool = False
+    # "high": can change something outside Virelo (like the agents' high-risk tools). An approval step that
+    # leads to a high-risk step is a high-risk approval: only workspace owners and admins decide it.
+    risk: Literal["low", "high"] = "low"
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -272,6 +275,7 @@ NODE_TYPES: dict[str, NodeType] = {
             config=HttpRequest,
             template_fields=("url", "headers", "body"),
             default_timeout_s=60,
+            risk="high",
         ),
         NodeType(
             type="email.send",
@@ -420,6 +424,17 @@ def _template_problems(node: NodeIn, cfg: _Cfg, spec: NodeType) -> list[Problem]
     return out
 
 
+def job_kind_refusal(kind: str) -> str:
+    from virelo.jobs.base import KINDS
+
+    if kind in KINDS:
+        return (
+            f"Job kind {kind!r} can't be started from an automation: it is started from its own page. "
+            "Remove or change this step."
+        )
+    return f"Unknown job kind {kind!r}."
+
+
 def _config_problems(node: NodeIn, cfg: _Cfg, specialists: set[str], job_kinds: set[str]) -> list[Problem]:
     lim = limits()
     p: list[Problem] = []
@@ -445,8 +460,8 @@ def _config_problems(node: NodeIn, cfg: _Cfg, specialists: set[str], job_kinds: 
                     node_id=node.id, field="kind", message=f"Job kind {cfg.kind!r} is for administrators."
                 )
             )
-        elif job_kinds and cfg.kind not in job_kinds:
-            p.append(Problem(node_id=node.id, field="kind", message=f"Unknown job kind {cfg.kind!r}."))
+        elif cfg.kind not in job_kinds:
+            p.append(Problem(node_id=node.id, field="kind", message=job_kind_refusal(cfg.kind)))
     elif isinstance(cfg, Delay):
         if cfg.seconds() > lim.max_delay_seconds:
             p.append(Problem(node_id=node.id, field="amount", message="Delay is longer than allowed."))
@@ -465,9 +480,10 @@ def validate(
 
         specialists = set(BY_NAME)
     if job_kinds is None:
-        from virelo.jobs.base import KINDS
+        # The same allowlist as POST /workspaces/{id}/jobs (direct kinds only).
+        from virelo.jobs.base import submittable_kinds
 
-        job_kinds = set(KINDS)
+        job_kinds = {k.name for k in submittable_kinds()}
     try:
         g = Graph.model_validate(raw)
     except ValidationError as e:
@@ -630,6 +646,27 @@ def reachable(g: Graph, starts: list[str]) -> set[str]:
     return seen
 
 
+def approval_is_high_risk(g: Graph, approval_node_id: str) -> bool:
+    """Whether a decision on this approval step can let a high-risk step run: any step reachable from it,
+    on either branch (a rejection can lead somewhere too), is high-risk."""
+    nodes = g.by_id()
+    out: dict[str, list[str]] = {}
+    for e in g.edges:
+        out.setdefault(e.source, []).append(e.target)
+    seen: set[str] = set()
+    todo = list(out.get(approval_node_id, []))
+    while todo:
+        nid = todo.pop()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        n = nodes.get(nid)
+        if n is not None and n.type in NODE_TYPES and NODE_TYPES[n.type].risk == "high":
+            return True
+        todo += out.get(nid, [])
+    return False
+
+
 def catalogue() -> list[dict[str, Any]]:
     """Node types for the editor palette, with a JSON schema of each config."""
     return [
@@ -646,6 +683,7 @@ def catalogue() -> list[dict[str, Any]]:
             "default_timeout_s": t.default_timeout_s,
             "default_retries": t.default_retries,
             "for_each": t.for_each,
+            "risk": t.risk,
         }
         for t in NODE_TYPES.values()
     ]

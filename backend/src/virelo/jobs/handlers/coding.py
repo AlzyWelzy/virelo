@@ -20,7 +20,7 @@ from sqlalchemy import select
 from virelo.db import db_session
 from virelo.db.models import User, WorkspaceMember, WorkspaceRole
 from virelo.db.models_coding import CodeProject
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.services import github
 from virelo.services.sandbox import SandboxClient, SandboxError, Target
 
@@ -78,7 +78,7 @@ async def _set(project_id: uuid.UUID, **values: Any) -> None:
 async def _on_init_unsuccessful(inp: InitIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         p = await s.get(CodeProject, inp.project_id)
-        if p and p.status == "creating":
+        if p and p.status == "creating" and owned_by_ending_job(p.workspace_id):
             p.status = "failed"
             p.error = (
                 "Cancelled." if status == "cancelled" else (error or "Setting up the project failed.")[:2000]

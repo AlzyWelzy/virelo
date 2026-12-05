@@ -39,10 +39,14 @@ INSERT INTO automation_steps (workspace_id, run_id, node_id, node_type, status, 
   VALUES ('aaaaaaaa-0000-0000-0000-00000000000a', 'a0000000-0000-0000-0000-000000000003', 'n1', 'transform',
           'succeeded', 1, '', '{}', '{"text": "secret output"}', '');
 INSERT INTO automation_approvals (id, workspace_id, run_id, automation_id, node_id, status, title, message, comment,
-                                  expires_at)
+                                  expires_at, high_risk)
   VALUES ('a0000000-0000-0000-0000-000000000004', 'aaaaaaaa-0000-0000-0000-00000000000a',
           'a0000000-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000001', 'ok', 'pending',
-          'Approve?', '', '', now() + interval '1 day');
+          'Approve?', '', '', now() + interval '1 day', false),
+  -- leads to an HTTP request: only owners and admins decide it
+         ('a0000000-0000-0000-0000-000000000006', 'aaaaaaaa-0000-0000-0000-00000000000a',
+          'a0000000-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000001', 'ok2', 'pending',
+          'Call out?', '', '', now() + interval '1 day', true);
 SELECT set_config('virelo.is_admin', 'off', true);
 INSERT INTO automation_secrets (id, workspace_id, name, value_enc, allowed_hosts)
   VALUES ('a0000000-0000-0000-0000-000000000005', 'aaaaaaaa-0000-0000-0000-00000000000a', 'TOKEN', '\x00',
@@ -158,7 +162,10 @@ DECLARE n int;
 BEGIN
   IF (SELECT count(*) FROM automation_secrets) <> 1 THEN RAISE EXCEPTION 'FAIL: member cannot read secrets'; END IF;
   UPDATE automation_approvals SET status = 'approved'; GET DIAGNOSTICS n = ROW_COUNT;
-  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: member cannot approve'; END IF;
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: member cannot approve, or approved a high-risk step'; END IF;
+  IF (SELECT status FROM automation_approvals WHERE high_risk) <> 'pending' THEN
+    RAISE EXCEPTION 'FAIL: member decided a high-risk approval';
+  END IF;
   UPDATE automation_secrets SET value_enc = '\x01'; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: member changed a secret'; END IF;
   BEGIN
@@ -169,9 +176,14 @@ BEGIN
   END;
 END $$;
 
--- the owner deletes the automation: versions, runs, steps and approvals go with it (foreign keys)
+-- the owner decides the high-risk request; then deletes the automation: versions, runs, steps and approvals
+-- go with it (foreign keys)
 SELECT set_config('virelo.user_id', '11111111-1111-1111-1111-111111111111', true);
-DO $$ BEGIN
+DO $$
+DECLARE n int;
+BEGIN
+  UPDATE automation_approvals SET status = 'rejected' WHERE high_risk; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: owner cannot decide a high-risk approval'; END IF;
   DELETE FROM automations WHERE id = 'a0000000-0000-0000-0000-000000000001';
   IF (SELECT count(*) FROM automation_versions) + (SELECT count(*) FROM automation_runs)
      + (SELECT count(*) FROM automation_steps) + (SELECT count(*) FROM automation_approvals) <> 0 THEN

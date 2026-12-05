@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,6 +80,21 @@ class JobKind:
 
 KINDS: dict[str, JobKind] = {}
 
+# The workspace of the job whose on_unsuccessful hook is running (set by the job runtime). Hooks run with an
+# administrative session and look rows up by an id taken from the job's input, so they must check that the row
+# belongs to the job's workspace: a job naming another workspace's row must not mark that row failed.
+_ENDING_WORKSPACE: ContextVar[uuid.UUID | None] = ContextVar("virelo_ending_job_workspace", default=None)
+
+
+def ending_job_workspace() -> uuid.UUID | None:
+    return _ENDING_WORKSPACE.get()
+
+
+def owned_by_ending_job(row_workspace_id: uuid.UUID | None) -> bool:
+    """True if a row (by its workspace id) belongs to the job whose on_unsuccessful hook is running."""
+    ws = _ENDING_WORKSPACE.get()
+    return ws is not None and row_workspace_id == ws
+
 
 def job_kind(
     name: str,
@@ -112,6 +128,20 @@ def job_kind(
         return fn
 
     return deco
+
+
+def submittable(name: str) -> bool:
+    """Whether users may start a job of this kind themselves.
+
+    The one allowlist shared by POST /workspaces/{id}/jobs and automation "Background job" steps: kinds whose
+    own endpoint checks permissions or creates related rows (`direct=False`) are refused by both.
+    """
+    kind = KINDS.get(name)
+    return kind is not None and kind.direct
+
+
+def submittable_kinds() -> list[JobKind]:
+    return [k for k in KINDS.values() if k.direct]
 
 
 def kind_available(kind: JobKind) -> bool:

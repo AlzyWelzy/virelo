@@ -28,7 +28,7 @@ from virelo.db.models_hub import HubImport
 from virelo.hub import content
 from virelo.hub.archive import Limits, PackageError, build_package, read_package
 from virelo.hub.policy import get_policy
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.services import storage
 
 log = logging.getLogger("virelo.hub")
@@ -158,7 +158,7 @@ class FetchJobIn(BaseModel):
 async def _fetch_failed(inp: FetchJobIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         imp = await s.get(HubImport, inp.import_id)
-        if imp is not None and imp.status == "fetching":
+        if imp is not None and imp.status == "fetching" and owned_by_ending_job(imp.workspace_id):
             imp.status = "failed"
             imp.error = "Cancelled." if status == "cancelled" else (error or "Download failed.")[:2000]
 
@@ -212,7 +212,7 @@ async def _import_failed(inp: ImportJobIn, status: str, error: str) -> None:
     # Back to the preview with the reason, so the importer can change the decisions and try again.
     async with db_session(is_admin=True) as s:
         imp = await s.get(HubImport, inp.import_id)
-        if imp is not None and imp.status == "applying":
+        if imp is not None and imp.status == "applying" and owned_by_ending_job(imp.workspace_id):
             imp.status = "ready"
             imp.error = "Cancelled." if status == "cancelled" else (error or "The import failed.")[:2000]
 

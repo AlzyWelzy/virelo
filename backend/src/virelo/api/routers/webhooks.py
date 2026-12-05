@@ -216,6 +216,10 @@ async def update_webhook(
         h = await _hook(s, hook_id)
         await _manager(s, h.workspace_id, p)
     url = await _checked_url(body.url) if body.url is not None else None
+    if url is None and body.active:
+        # Switching a webhook back on re-checks its URL: one switched off because it is no longer allowed
+        # (an http:// URL on the public internet) must get a new URL first.
+        await _checked_url(h.url)
     async with db_session(p.user.id) as s:
         h = await _hook(s, hook_id)
         await _manager(s, h.workspace_id, p)

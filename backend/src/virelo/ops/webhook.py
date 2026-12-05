@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Optional alert webhook for administrators (off by default).
 
-An administrator can point operations alerts at one HTTPS endpoint (https:// is required: alert bodies and their
-signatures never cross the internet in clear text) (a chat room's incoming webhook, ntfy,
-their own pager bridge, ...). The URL often embeds a token, so it is stored only encrypted (system_settings
+An administrator can point operations alerts at one endpoint (a chat room's incoming webhook, ntfy, their own
+pager bridge, ...): https:// for a public host (alert bodies and their signatures never cross the internet in
+clear text), http:// only for a host on the local network. The URL often embeds a token, so it is stored only encrypted (system_settings
 secret, purpose "setting:ops.alert_webhook") and never returned by the API: only a short hint is.
 
 Two body formats:
@@ -13,9 +13,9 @@ Two body formats:
 * ``chat``: ``{"text": "..."}`` understood by Slack-compatible incoming webhooks (Mattermost, Rocket.Chat,
   Zulip's Slack endpoint, ...). Also signed.
 
-Every request goes through the SSRF-safe transport from agents/tools.py: addresses are checked at connect
-time (no internal services, host, or private networks, not even through DNS rebinding) and redirects are
-not followed. One attempt per alert, short timeout; a failure is recorded in the incident timeline.
+Every request goes through the shared outbound transport (virelo.security.outbound): the address is checked
+at connect time (no loopback, link-local, metadata or Virelo's own networks, an http:// URL only to the
+local network, not even through DNS rebinding) and redirects are not followed. One attempt per alert, short timeout; a failure is recorded in the incident timeline.
 """
 
 from __future__ import annotations
@@ -63,45 +63,15 @@ def url_hint(url: str) -> str:
     return f"{u.scheme}://{u.host}/…"
 
 
-def require_https_unless_private(u: httpx.URL, *, private: bool) -> None:
-    """The installation-wide rule for outbound URLs Virelo is configured with: https:// for a public host,
-    http:// only for a host on the local network (`private`). Raises ValueError with a message for the user.
-
-    Interim copy for operations alerts and social servers; the integrator replaces it with the shared helper
-    (virelo.security.outbound) when both land."""
-    if u.scheme == "http" and not private:
-        raise ValueError(
-            f"'{u.host}' is on the public internet, so the URL must start with https:// "
-            "(http:// is only allowed for servers on your local network)."
-        )
-
-
 async def check_url(url: str) -> str:
-    """Validate a webhook target. Raises ValueError with a message for the administrator."""
-    from virelo.agents.tools import _resolve_public
+    """Validate a webhook target. Raises ValueError with a message for the administrator.
 
-    url = url.strip()
-    if len(url) > 2000:
-        raise ValueError("The URL is too long.")
-    try:
-        u = httpx.URL(url)
-    except Exception as e:
-        raise ValueError("That is not a valid URL.") from e
-    if u.scheme not in ("http", "https") or not u.host:
-        raise ValueError("The webhook URL must start with https:// (or http://) and include a host.")
-    if u.userinfo:
-        raise ValueError("Put credentials in the receiver's own configuration, not in the URL.")
-    # Alert webhooks only ever go to public addresses (checked below and again at connect time).
-    require_https_unless_private(u, private=False)
-    try:
-        await _resolve_public(u.host)
-    except ValueError as e:
-        raise ValueError(
-            "This address is private or internal. Alert webhooks can only go to public internet addresses."
-        ) from e
-    except OSError as e:
-        raise ValueError(f"The host name '{u.host}' could not be resolved.") from e
-    return url
+    The installation-wide rule for outbound URLs (virelo.security.outbound): https:// for a public host,
+    http:// only for a host on the local network; loopback, link-local, metadata and Virelo's own networks
+    are refused. Applied again at connect time by the transport."""
+    from virelo.security.outbound import check_outbound_url
+
+    return await check_outbound_url(url)
 
 
 def encode(payload: dict[str, Any]) -> bytes:
@@ -128,9 +98,9 @@ class SendResult:
 
 
 def _transport() -> httpx.AsyncBaseTransport:
-    from virelo.agents.tools import _public_transport
+    from virelo.security.outbound import outbound_transport
 
-    return _public_transport()
+    return outbound_transport()
 
 
 async def send(

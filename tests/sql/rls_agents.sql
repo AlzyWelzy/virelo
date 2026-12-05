@@ -179,6 +179,36 @@ BEGIN
   END;
 END $$;
 
+-- High-risk tool calls: a member cannot decide one even on a run they started; an owner can. Low-risk ones on
+-- the member's own run stay theirs to decide.
+RESET ROLE;
+UPDATE workspace_members SET role = 'member'
+  WHERE workspace_id = 'aaaaaaaa-0000-0000-0000-0000000000a1' AND user_id = '44444444-4444-4444-4444-4444444444d4';
+UPDATE runs SET created_by = '44444444-4444-4444-4444-4444444444d4' WHERE id = 'dddddddd-0000-0000-0000-0000000000a1';
+INSERT INTO agent_tool_approvals (id, workspace_id, run_id, agent_id, agent_name, tool_call_id, tool_name, args,
+                                  token, status, note, expires_at, high_risk)
+  VALUES ('abababab-0000-0000-0000-0000000000a2', 'aaaaaaaa-0000-0000-0000-0000000000a1',
+          'dddddddd-0000-0000-0000-0000000000a1', 'eeeeeeee-0000-0000-0000-0000000000a1', 'Helper', 'c2',
+          'read_url', '{}', 'chat-x:0123456789abcdef0123456789abcdef', 'pending', '', now() + interval '1 hour',
+          false);
+SET LOCAL ROLE virelo_app;
+SELECT set_config('virelo.user_id', '44444444-4444-4444-4444-4444444444d4', true);
+DO $$
+DECLARE n int;
+BEGIN
+  UPDATE agent_tool_approvals SET status = 'approved' WHERE high_risk; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: a member decided a high-risk tool call'; END IF;
+  UPDATE agent_tool_approvals SET status = 'approved' WHERE NOT high_risk; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: a member cannot decide a low-risk call on their own run'; END IF;
+END $$;
+SELECT set_config('virelo.user_id', '11111111-1111-1111-1111-1111111111a1', true);
+DO $$
+DECLARE n int;
+BEGIN
+  UPDATE agent_tool_approvals SET status = 'denied' WHERE high_risk; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: the owner cannot decide a high-risk tool call'; END IF;
+END $$;
+
 -- An agent leading a department cannot be deleted on its own.
 SELECT set_config('virelo.user_id', '11111111-1111-1111-1111-1111111111a1', true);
 DO $$ BEGIN
