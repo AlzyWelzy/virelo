@@ -4,6 +4,7 @@ images, brand fonts, coding terminals and operations alerts."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import shutil
 import subprocess
@@ -467,3 +468,164 @@ async def test_stored_outputs_are_found_by_job_and_slot(monkeypatch):
     assert str(ctx.job_id).replace("-", "") in queries[0].replace("-", "") and "job_slot" in queries[0]
     rows.clear()
     assert await media._stored(ctx, 1) is None
+
+
+# ---------------------------------------------------------------------------- 5. brand kit font files
+
+
+class _FontSession:
+    def __init__(self, kits, assets) -> None:
+        self.kits, self.assets, self.deleted = kits, assets, []
+        self.calls = 0
+
+    async def scalars(self, _q):
+        self.calls += 1
+        return _Scalars(self.kits if self.calls % 2 == 1 else self.assets)
+
+    async def delete(self, row):
+        self.deleted.append(row)
+
+
+def _font(mime: str = "font/ttf"):
+    return SimpleNamespace(id=uuid.uuid4(), mime=mime, storage_key=f"ws/x/{uuid.uuid4()}/f.ttf")
+
+
+async def test_fonts_no_kit_uses_any_more_are_deleted():
+    from virelo.creative.service import drop_unused_fonts, font_ids
+
+    ws = uuid.uuid4()
+    mine, shared, logo = _font(), _font(), _font("image/png")
+    gone = SimpleNamespace(id=uuid.uuid4(), fonts=[{"asset_id": str(mine.id)}, {"asset_id": str(shared.id)}])
+    other = SimpleNamespace(id=uuid.uuid4(), fonts=[{"asset_id": str(shared.id)}])
+    s = _FontSession([gone, other], [mine, shared, logo])
+    keys = await drop_unused_fonts(
+        s, ws, font_ids(gone.fonts) | {str(logo.id), "not-a-uuid"}, ignore_kit=gone.id
+    )
+    # Only the font no other kit lists; never a file that is not a font.
+    assert keys == [mine.storage_key] and s.deleted == [mine]
+    assert await drop_unused_fonts(s, ws, set()) == []
+    assert font_ids([{"asset_id": "a"}, {"family": "x"}, "junk"]) == {"a"}
+
+
+async def test_font_objects_are_deleted_only_after_the_commit(monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from virelo.creative import service as cs
+
+    deleted = []
+
+    async def delete(key):
+        deleted.append(key)
+
+    monkeypatch.setattr(cs.storage, "delete", delete)
+    sess = Session()
+    cs.delete_objects_on_commit(sess, ["a", "b"])
+    await asyncio.sleep(0)
+    assert deleted == []
+    sess.dispatch.after_commit(sess)
+    await asyncio.gather(*cs._pending)
+    assert deleted == ["a", "b"]
+
+
+async def test_a_deleted_font_file_leaves_the_kits_that_listed_it():
+    from virelo.api.routers.assets import _forget_font
+
+    font = SimpleNamespace(id=uuid.uuid4(), workspace_id=uuid.uuid4(), mime="font/otf")
+    k1 = SimpleNamespace(fonts=[{"asset_id": str(font.id)}, {"asset_id": "other"}])
+    k2 = SimpleNamespace(fonts=[{"asset_id": "other"}])
+
+    class S:
+        async def scalars(self, _q):
+            return _Scalars([k1, k2])
+
+    await _forget_font(S(), font)
+    assert k1.fonts == [{"asset_id": "other"}] and k2.fonts == [{"asset_id": "other"}]
+
+
+# ---------------------------------------------------------------------------- 6. open terminals
+
+
+class HashValkey:
+    def __init__(self) -> None:
+        self.h: dict[str, dict[str, str]] = {}
+
+    async def hset(self, key, field, value):
+        self.h.setdefault(key, {})[field] = value
+
+    async def hgetall(self, key):
+        return dict(self.h.get(key, {}))
+
+    async def hdel(self, key, *fields):
+        for f in fields:
+            self.h.get(key, {}).pop(f, None)
+
+    async def expire(self, key, s):
+        return True
+
+
+class FakeSandboxes:
+    def __init__(self, status: dict) -> None:
+        self.by_project = status
+
+    async def status(self, project_id):
+        v = self.by_project.get(str(project_id))
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
+async def test_terminals_of_a_dead_api_process_stop_counting(monkeypatch):
+    import json
+    import time
+
+    from virelo.api.routers import coding
+
+    r, user, proj = HashValkey(), uuid.uuid4(), uuid.uuid4()
+    reg = coding.TerminalRegistry(r, user)
+    sb = FakeSandboxes({str(proj): {"running": True, "terminals": 9}})
+    for i in range(coding.MAX_TERMINALS_PER_USER):
+        assert await reg.open(f"s{i}", proj, sb)
+    assert not await reg.open("one-too-many", proj, sb)
+    assert "one-too-many" not in r.h[reg.key]
+    # The API process restarted: its sessions stop refreshing their entries and stop counting.
+    stale = time.time() - coding.TerminalRegistry.LEASE_S - 1
+    for sid in list(r.h[reg.key]):
+        r.h[reg.key][sid] = json.dumps({"project": str(proj), "seen": stale})
+    assert await reg.open("after-restart", proj, sb)
+    assert list(r.h[reg.key]) == ["after-restart"]
+    await reg.close("after-restart")
+    assert r.h[reg.key] == {}
+
+
+async def test_terminal_count_is_reconciled_with_the_sandboxes():
+    from virelo.api.routers import coding
+    from virelo.services.sandbox import SandboxError
+
+    r, user = HashValkey(), uuid.uuid4()
+    reg = coding.TerminalRegistry(r, user)
+    gone, fewer, unknown = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sb = FakeSandboxes({str(gone): {"running": True, "terminals": 9}, str(fewer): {"running": True, "terminals": 9},
+                        str(unknown): SandboxError("down")})  # fmt: skip
+    for sid, proj in (("a", gone), ("b", fewer), ("c", fewer), ("d", unknown)):
+        assert await reg.open(sid, proj, sb)
+    # The first project's sandbox was removed; the second has only one terminal open (old sandboxd: no
+    # "terminals", its active sessions are the bound); the third can't be asked, so its terminal still counts.
+    sb.by_project[str(gone)] = None
+    sb.by_project[str(fewer)] = {"running": True, "active_sessions": 1}
+    assert await reg.open("e", gone, sb)
+    assert sorted(r.h[reg.key]) == ["c", "d", "e"]
+
+
+async def test_terminals_are_not_limited_when_valkey_is_down():
+    from virelo.api.routers import coding
+
+    class Down:
+        async def hset(self, *a):
+            raise ConnectionError("valkey down")
+
+        async def hdel(self, *a):
+            raise ConnectionError("valkey down")
+
+    reg = coding.TerminalRegistry(Down(), uuid.uuid4())
+    assert await reg.open("x", uuid.uuid4(), FakeSandboxes({}))
+    await reg.close("x")

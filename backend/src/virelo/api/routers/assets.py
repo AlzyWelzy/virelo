@@ -171,12 +171,24 @@ async def rename_asset(
         return asset_out(a)
 
 
+async def _forget_font(s, a: Asset) -> None:
+    """A deleted font file leaves the brand kits that listed it."""
+    from virelo.db.models_creative import BrandKit
+
+    for k in (await s.scalars(select(BrandKit).where(BrandKit.workspace_id == a.workspace_id))).all():
+        fonts = [f for f in k.fonts or [] if not (isinstance(f, dict) and f.get("asset_id") == str(a.id))]
+        if len(fonts) != len(k.fonts or []):
+            k.fonts = fonts
+
+
 @router.delete("/assets/{asset_id}", status_code=204)
 async def delete_asset(asset_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
     async with db_session(p.user.id) as s:
         a = await _get(s, asset_id)
         await _writable(s, a.workspace_id, p)
         key = a.storage_key
+        if (a.mime or "").startswith("font/"):
+            await _forget_font(s, a)
         await s.delete(a)
         await audit(
             s,
