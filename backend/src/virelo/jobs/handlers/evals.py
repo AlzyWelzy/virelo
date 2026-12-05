@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from virelo.byok.catalog import split_usage
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Job, RunStatus, User, UserStatus, WorkspaceMember, WorkspaceRole
@@ -271,9 +272,9 @@ async def eval_run(ctx: JobContext, inp: EvalRunIn) -> dict:
                 )
             )
             # External models' tokens under their own label (docs/EXTERNAL_PROVIDERS.md), the rest as local.
-            by_model = {str(k): int(v) for k, v in (usage.get("by_model") or {}).items() if int(v or 0) > 0}
-            local = max(0, tokens - sum(by_model.values()))
-            for model_name, quantity in [*by_model.items(), *([(llm_model, local)] if local else [])]:
+            for model_name, quantity in (
+                split_usage(tokens, usage.get("by_model"), llm_model) if tokens else []
+            ):
                 await record_usage(
                     s,
                     workspace_id=ws_id,

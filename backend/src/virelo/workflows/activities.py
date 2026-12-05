@@ -139,12 +139,11 @@ async def save_chat_turn(res: TurnResult) -> None:
     await emit_event(ws_id, "run.succeeded", event)
     # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server. Tokens of
     # external models are recorded under their own label (`ext:<kind>:<model>`), the rest under the local model.
+    from virelo.byok.catalog import split_usage
     from virelo.services.assets import record_usage
 
     tokens = int(res.usage.get("input_tokens") or 0) + int(res.usage.get("output_tokens") or 0)
-    by_model = {str(k): int(v) for k, v in (res.usage.get("by_model") or {}).items() if int(v or 0) > 0}
-    local = max(0, tokens - sum(by_model.values()))
-    rows = [*by_model.items(), *([(get_settings().llm_model, local)] if local or not by_model else [])]
+    rows = split_usage(tokens, res.usage.get("by_model"), get_settings().llm_model)
     async with db_session(is_admin=True) as s:
         for model, quantity in rows:
             await record_usage(

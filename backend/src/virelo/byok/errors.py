@@ -82,7 +82,9 @@ def friendly(e: BaseException, provider: str = "The provider", secret: str | Non
         msg = f"{provider} did not answer in time."
     elif isinstance(e, ModelConnectionError):
         msg = f"Could not connect to {provider}: {e}"
-    elif isinstance(e, ModelUnavailableError | ModelServerError):
+    elif isinstance(e, ModelUnavailableError | ModelServerError) or (
+        isinstance(e, ModelHTTPError) and e.status_code >= 500
+    ):
         msg = f"{provider} is unavailable right now (HTTP {getattr(e, 'status_code', 503)}). Try again later."
     elif isinstance(e, ModelRequestRejectedError):
         msg = f"{provider} refused the request (HTTP {getattr(e, 'status_code', 400)})."

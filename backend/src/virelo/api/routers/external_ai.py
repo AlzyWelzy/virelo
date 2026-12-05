@@ -227,11 +227,11 @@ def _clean_key(key: str | None) -> str:
     return k
 
 
-def _clean_model(name: str) -> str:
-    n = name.strip()
-    if not n or len(n) > 200 or any(c.isspace() for c in n) or n.startswith("byok:"):
-        raise HTTPException(422, f"'{name[:60]}' is not a valid model name.")
-    return n
+def _clean_model(kind: str, name: str) -> str:
+    try:
+        return catalog.check_model_name(kind, name)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 @router.post("/workspaces/{ws_id}/ai-providers", status_code=201)
@@ -260,7 +260,7 @@ async def create_provider(
         raise HTTPException(
             422, f"{spec.label} uses its own endpoint; a base URL is only for OpenAI-compatible servers."
         )
-    names = list(dict.fromkeys(_clean_model(m) for m in body.models))
+    names = list(dict.fromkeys(_clean_model(body.kind, m) for m in body.models))
     pid = uuid.uuid4()
     async with db_session(p.user.id) as s:
         await _manager(s, ws_id, p)
@@ -393,8 +393,8 @@ async def test_provider(
         reason = unavailable_reason(policy, pr, None)
         if reason:
             raise HTTPException(409, reason)
-        ws_id = pr.workspace_id
-    model = _clean_model(body.model) if body.model else None
+        ws_id, kind = pr.workspace_id, pr.kind
+    model = _clean_model(kind, body.model) if body.model else None
     job = await create_job(
         p.user, ws_id, "external_ai.test", {"provider_id": str(provider_id), "model": model}
     )
@@ -421,11 +421,11 @@ async def add_model(
     provider_id: uuid.UUID, body: ModelIn, request: Request, p: Principal = Depends(current_principal)
 ) -> dict:
     policy = await current_policy()
-    name = _clean_model(body.model)
     async with db_session(p.user.id) as s:
         pr = await _provider(s, provider_id)
         await _manager(s, pr.workspace_id, p)
         _require_on(policy, pr.kind)
+        name = _clean_model(pr.kind, body.model)
         m = ExternalAIModel(
             workspace_id=pr.workspace_id,
             provider_id=pr.id,

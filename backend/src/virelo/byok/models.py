@@ -154,7 +154,7 @@ class _NoNetwork(httpx2.AsyncBaseTransport):
 
 @lru_cache(maxsize=1)
 def _no_network_client() -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=_NoNetwork())
+    return httpx2.AsyncClient(transport=_NoNetwork(), timeout=httpx2.Timeout(120.0, connect=10.0))
 
 
 @lru_cache(maxsize=256)

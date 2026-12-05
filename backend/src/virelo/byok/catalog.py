@@ -101,6 +101,26 @@ def usage_label(kind: str, model: str) -> str:
     return f"ext:{kind}:{model}"[:200]
 
 
+def split_usage(tokens: int, by_model: dict | None, local_name: str) -> list[tuple[str, int]]:
+    """Usage records for one run: each external model's tokens under its label, the remainder under the local
+    model. A run without external usage gets one row for the local model, even with zero tokens (as before)."""
+    ext = {str(k): int(v) for k, v in (by_model or {}).items() if int(v or 0) > 0}
+    local = max(0, int(tokens) - sum(ext.values()))
+    return [*ext.items(), *([(local_name, local)] if local or not ext else [])]
+
+
+def check_model_name(kind: str, name: str) -> str:
+    """A model name as the provider expects it, or ValueError with a user-facing message."""
+    n = name.strip()
+    if not n or len(n) > 200 or any(c.isspace() for c in n) or n.startswith("byok:"):
+        raise ValueError(f"'{name[:60]}' is not a valid model name.")
+    if kind == "openrouter" and "/" not in n.strip("/"):
+        raise ValueError(
+            f"OpenRouter model names include the upstream provider, for example 'vendor/{n}', not '{n}'."
+        )
+    return n
+
+
 def key_hint(key: str) -> str:
     """The last four characters, for recognising a key without revealing it ("" for short or no keys)."""
     key = key.strip()

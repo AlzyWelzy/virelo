@@ -33,8 +33,15 @@ async def resolve(ctx: ModelResolutionContext[Any], model_id: str) -> Model | No
     from temporalio import activity, workflow
 
     if workflow.in_workflow():
-        r = parse_ref(model_id)
-        return planning_model(r.kind, r.model)
+        try:
+            r = parse_ref(model_id)
+            return planning_model(r.kind, r.model)
+        except Exception as e:  # a malformed choice fails the turn clearly, not the workflow task forever
+            from temporalio.exceptions import ApplicationError
+
+            raise ApplicationError(
+                f"The chosen external model cannot be used: {e}", type=ERROR_TYPE, non_retryable=True
+            ) from None
     deps = ctx.deps
     user_id, workspace_id = (
         str(getattr(deps, "user_id", "") or ""),
