@@ -404,3 +404,104 @@ async def test_two_signups_at_once_are_not_a_500(monkeypatch, signup_env):
     body = auth.SignupIn(email="race@example.org", password="new-password-1")
     assert await auth.signup(body, _request()) == {"status": "check_email"}
     assert signup_env == []
+
+
+# ---------------------------------------------------------------------------- workspace deletion
+
+
+class _Rows(list):
+    def all(self):
+        return list(self)
+
+
+class DeleteDB(FakeDB):
+    """Answers the key queries of delete_workspace in order."""
+
+    def __init__(self, role, answers):
+        super().__init__({workspaces.Workspace: SimpleNamespace(id="ws")})
+        del self.scalars  # FakeDB keeps its scalar() queue here; this fake answers scalars() instead
+        self.role = role
+        self.answers = list(answers)
+        self.deleted: list = []
+
+    async def scalar(self, stmt):
+        return self.role
+
+    async def scalars(self, stmt):
+        return _Rows(self.answers.pop(0))
+
+    async def execute(self, stmt, *a, **kw):
+        if str(stmt).startswith("SELECT"):
+            return _Rows(self.answers.pop(0))
+        return await super().execute(stmt, *a, **kw)
+
+    async def delete(self, obj):
+        self.deleted.append(obj)
+
+
+async def test_deleting_a_workspace_removes_its_stored_files(monkeypatch, ws_audit):
+    from virelo.services import storage
+
+    gone: list[str] = []
+    aborted: list[tuple[str, str]] = []
+
+    async def delete(key):
+        if key == "bad":
+            raise RuntimeError("storage down")
+        gone.append(key)
+
+    async def abort(key, upload_id):
+        aborted.append((key, upload_id))
+
+    monkeypatch.setattr(storage, "delete", delete)
+    monkeypatch.setattr(storage, "multipart_abort", abort)
+    check = DeleteDB(WorkspaceRole.owner, [])
+    keys = DeleteDB(None, [["a/1", "bad"], ["exp/1", ""], [("up/1", "u1")]])
+    final = DeleteDB(WorkspaceRole.owner, [])
+    sessions = iter([check, keys, final])
+
+    @asynccontextmanager
+    async def session(*a, **kw):
+        yield next(sessions)
+
+    monkeypatch.setattr(workspaces, "db_session", session)
+    await workspaces.delete_workspace(uuid.uuid4(), _p())
+    assert final.deleted and gone == ["a/1", "exp/1"] and aborted == [("up/1", "u1")]
+
+
+async def test_only_the_owner_deletes_and_nothing_is_read_before(monkeypatch, ws_audit):
+    db = DeleteDB(WorkspaceRole.admin, [])
+    monkeypatch.setattr(workspaces, "db_session", fake_db_session(db))
+    with pytest.raises(HTTPException) as e:
+        await workspaces.delete_workspace(uuid.uuid4(), _p())
+    assert e.value.status_code == 403 and not db.deleted
+
+
+# ---------------------------------------------------------------------------- /auth/me before MFA
+
+
+async def test_me_hides_workspaces_until_the_second_factor(monkeypatch):
+    user = SimpleNamespace(
+        id=uuid.uuid4(),
+        email="a@example.org",
+        name="A",
+        status=UserStatus.active,
+        is_superadmin=False,
+        totp_enabled=True,
+        created_at=None,
+        password_hash="h",
+    )
+    sess = SimpleNamespace(mfa_verified=False)
+
+    async def principal(request):
+        return deps.Principal(user=user, session=sess)  # type: ignore[arg-type]
+
+    @asynccontextmanager
+    async def no_db(*a, **kw):
+        raise AssertionError("no workspace query before MFA")
+        yield
+
+    monkeypatch.setattr(auth, "load_principal", principal)
+    monkeypatch.setattr(auth, "db_session", no_db)
+    out = await auth.me(_request("GET"))
+    assert out["mfa_verified"] is False and out["workspaces"] == [] and out["mfa_methods"] == ["totp"]

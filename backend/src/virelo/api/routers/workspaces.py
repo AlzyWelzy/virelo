@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -17,6 +18,7 @@ from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, Works
 from virelo.services.audit import audit
 from virelo.services.quotas import effective_quotas
 
+log = logging.getLogger("virelo.workspaces")
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
 MANAGERS = (WorkspaceRole.owner, WorkspaceRole.admin)
@@ -131,11 +133,58 @@ async def rename_workspace(
 
 @router.delete("/{ws_id}", status_code=204)
 async def delete_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
+    from virelo.db.models import Asset, Upload
+    from virelo.db.models_collab import DataExport
+
+    async with db_session(p.user.id) as s:
+        if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
+            raise HTTPException(403, "Only the owner can delete a workspace.")
+    # The rows go with the workspace (foreign keys cascade); the objects they point to in object storage
+    # don't, so collect them first (every member's exports of it too, hence the administrator context).
+    async with db_session(is_admin=True) as s:
+        keys = list((await s.scalars(select(Asset.storage_key).where(Asset.workspace_id == ws_id))).all())
+        keys += [
+            k
+            for k in (
+                await s.scalars(select(DataExport.storage_key).where(DataExport.workspace_id == ws_id))
+            ).all()
+            if k
+        ]
+        aborts = (
+            await s.execute(
+                select(Upload.storage_key, Upload.s3_upload_id).where(Upload.workspace_id == ws_id)
+            )
+        ).all()
     async with db_session(p.user.id) as s:
         if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
             raise HTTPException(403, "Only the owner can delete a workspace.")
         await s.delete(await s.get(Workspace, ws_id))
-        await audit(s, "workspace.delete", actor=p.user.id, target_type="workspace", target_id=ws_id)
+        await audit(
+            s,
+            "workspace.delete",
+            actor=p.user.id,
+            target_type="workspace",
+            target_id=ws_id,
+            files=len(keys),
+        )
+    await _delete_objects(keys, [(k, u) for k, u in aborts])
+
+
+async def _delete_objects(keys: list[str], aborts: list[tuple[str, str]]) -> None:
+    """Best effort, after the database commit (as account purges do): a failure leaves an object behind
+    but never a row pointing at a missing object."""
+    from virelo.services import storage
+
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            log.warning("could not delete object %s of a deleted workspace", key, exc_info=True)
+    for key, upload_id in aborts:
+        try:
+            await storage.multipart_abort(key, upload_id)
+        except Exception:
+            log.info("multipart upload %s already gone", upload_id)
 
 
 # ---------------------------------------------------------------------------- members

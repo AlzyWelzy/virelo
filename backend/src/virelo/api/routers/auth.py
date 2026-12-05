@@ -395,15 +395,17 @@ async def me(request: Request) -> dict:
     p = await load_principal(request)
     if not p:
         raise HTTPException(401, "Sign in required")
-    async with db_session(p.user.id) as s:
-        rows = (
-            await s.execute(
-                select(Workspace.id, Workspace.name, WorkspaceMember.role)
-                .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-                .where(WorkspaceMember.user_id == p.user.id)
-                .order_by(Workspace.created_at)
-            )
-        ).all()
+    rows = []
+    if p.mfa_ok:  # a session still waiting for its second factor learns nothing about the workspaces
+        async with db_session(p.user.id) as s:
+            rows = (
+                await s.execute(
+                    select(Workspace.id, Workspace.name, WorkspaceMember.role)
+                    .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+                    .where(WorkspaceMember.user_id == p.user.id)
+                    .order_by(Workspace.created_at)
+                )
+            ).all()
     return {
         "user": user_public(p.user),
         "mfa_verified": p.mfa_ok,
