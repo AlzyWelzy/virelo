@@ -162,6 +162,12 @@ First public version: milestones M1 to M7.
 - Webhook tokens are redacted from traces as well as logs; FFmpeg only reads
   local files of known formats (also in the speech service).
 
+### Added (hardening)
+
+- History retention: automation runs, decided approvals and agent invocations
+  older than 90 days are deleted nightly; administrators can change the period
+  (0 keeps everything). The audit log is never touched.
+
 ### Fixed
 
 - Pre-launch hardening: workspace membership races, last-owner removal, files
@@ -180,12 +186,6 @@ First public version: milestones M1 to M7.
   upload completion re-reading the whole file, account-deletion races (500s),
   `restore.sh latest` picking another host's backup, and `backup.sh` asking
   before `--offsite-remove`.
-
-### Added (hardening)
-
-- History retention: automation runs, decided approvals and agent invocations
-  older than 90 days are deleted nightly; administrators can change the period
-  (0 keeps everything). The audit log is never touched.
 - `--cpu-only` is remembered, so `update.sh` no longer switches a CPU
   install on GPU hardware to GPU mode.
 - `update.sh` downloads models a new version needs, and prints exact
