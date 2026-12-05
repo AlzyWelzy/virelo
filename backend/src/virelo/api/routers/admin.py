@@ -337,9 +337,7 @@ async def resend(outbox_id: uuid.UUID, p: Principal = Depends(superadmin)) -> di
 
 
 @router.get("/runs")
-async def recent_runs(
-    limit: int = Query(default=100, ge=1), status: RunStatus | None = None
-) -> list[dict]:
+async def recent_runs(limit: int = Query(default=100, ge=1), status: RunStatus | None = None) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = (
             select(Run, User.email)
