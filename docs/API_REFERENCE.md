@@ -278,6 +278,18 @@ signer change or an unverified package has not been acknowledged. Imported autom
 without secret values. Administrators: `/admin/hub` (policy, publisher key, index sources, trusted and blocked
 publishers). See [COMMUNITY_HUB.md](COMMUNITY_HUB.md#api) for the full table.
 
+## Home, search and invitations
+
+`GET /workspaces/{ws}/home` (dashboard: recent conversations and files, jobs, counts, knowledge stats);
+`GET /me/usage` (the caller's usage against the effective local quotas); `GET /me/onboarding`;
+`GET /workspaces/{ws}/search?q=&types=&limit=` (conversations, files, documents, collections, agents,
+automations, projects; row-level security applies). Chat: `POST /conversations/{id}/messages` accepts
+`attachments` (up to 10 asset ids of the same workspace), read by the agent's `read_attachment` tool;
+`POST /conversations/{id}/retry` regenerates the last answer, or edits the last user message first when given
+`content`. Invitations by email: `GET`, `POST /workspaces/{ws}/invitations`, `DELETE /invitations/{id}`
+(owners and admins), `GET /me/invitations`, `POST /invitations/{id}/accept` and `/decline`. An invitee can
+only accept or decline; it cannot change the role. See [USER_GUIDE.md](USER_GUIDE.md#api).
+
 ## Evaluation lab
 
 Datasets of test cases, runs against the chat agent, specialists, custom agents, departments or knowledge

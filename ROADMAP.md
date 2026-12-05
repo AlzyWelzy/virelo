@@ -82,6 +82,5 @@ administrator enables them (decision D-29).
   webhook delivery to external endpoints, and a full rebuild of a lost host
   from an off-site copy.
 - CPU-only mode tested end to end.
-- Browser checks of every page against a live stack (in progress).
 - Continuous archiving of database changes, for recovery points shorter
   than a day.

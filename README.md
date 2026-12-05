@@ -59,7 +59,7 @@ tested end to end but the web pages were not yet checked in a browser.
 | CPU-only mode with llama.cpp | Built, not tested end to end |
 | Qwen3-TTS voices, voice design and consented voice cloning | In progress |
 | Bring-your-own keys for external AI providers (off by default) | In progress |
-| Workspace dashboard, chat polish, global search, onboarding | In progress |
+| **Workspace experience**: home dashboard, chat attachments, regenerate and edit, global search (Ctrl/Cmd-K), invitations by email, onboarding | Verified; every page checked in a browser |
 
 ## Architecture
 

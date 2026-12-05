@@ -99,7 +99,7 @@ This is binding: [FOSS_POLICY.md](../FOSS_POLICY.md).
 | D-31 | A core set of agents first (supervisor and specialists), with depth, budget and loop limits enforced in code from the start | Limits in prompts can be talked around; limits in code cannot. | Built: a supervisor with seven specialists, custom agents and departments; delegation depth, request, tool-call and output limits enforced in code. See [AGENT_GUIDE.md](AGENT_GUIDE.md). |
 | D-32 | Web research through a self-hosted SearXNG, with citations per claim | No paid search API, no tracking. | Built and verified: self-hosted SearXNG; the research specialist returns findings with their source URLs. |
 | D-33 | Code runs in gVisor sandbox containers managed by a sandbox manager | Untrusted code must not reach the host or other services. | Built and verified: `sandboxd` runs one gVisor container per code project through a filtering Docker API proxy. See [CODING.md](CODING.md). |
-| D-34 | Built-in IDE: Monaco editor, terminal, file tree, git, test, log and preview panels | Built: Monaco editor, file tree, terminal, git and run panels. Not yet checked in a browser against the live stack. |
+| D-34 | Built-in IDE: Monaco editor, terminal, file tree, git, test, log and preview panels | Built: Monaco editor, file tree, terminal, git and run panels. The page loads cleanly in a browser against the live stack; editing through it was not exercised. |
 | D-35 | Browser automation with Playwright, inside sandboxes | Built: Playwright in a separate, isolated browser service (not inside the code sandboxes). |
 
 ## Email, backups and social
