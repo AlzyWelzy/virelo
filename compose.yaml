@@ -358,6 +358,7 @@ services:
     environment:
       COMFYUI_RESERVE_VRAM: ${COMFYUI_RESERVE_VRAM:-8}
       COMFYUI_RETENTION_MINUTES: "120"
+      COMFYUI_IDLE_FREE_MINUTES: ${COMFYUI_IDLE_FREE_MINUTES:-15}
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
     tmpfs:

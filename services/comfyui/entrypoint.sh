@@ -14,6 +14,9 @@ RETENTION_MIN="${COMFYUI_RETENTION_MINUTES:-120}"
   done
 ) &
 
+# Give cached models back to the system after COMFYUI_IDLE_FREE_MINUTES (default 15) without jobs; 0 = never.
+python /opt/virelo/idle_free.py &
+
 # --force-output-rerun: a repeated request is served from ComfyUI's cache but still writes its output file,
 # which matters because job files are deleted after a while.
 # VRAM: GPU 1 is shared with the speech service and small models (about 8 GB together). ComfyUI keeps

@@ -137,6 +137,10 @@ First public version: milestones M1 to M7.
 - `infrastructure/inference/qcheck.py`: a quick quality check for a chat
   model (tool loop, JSON, arithmetic, logic, format, translation, long-context
   lookup).
+- ComfyUI gives its cached models back to the system after 15 minutes without
+  jobs (`COMFYUI_IDLE_FREE_MINUTES`, 0 = never). It used to hold about 20 GB
+  of RAM indefinitely after a video job; the first image after an idle period
+  now takes about 14 s longer while the model reloads.
 
 ### Security (pre-launch hardening)
 

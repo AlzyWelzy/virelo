@@ -38,7 +38,7 @@ RUN groupadd -g 10001 virelo && useradd -u 10001 -g 10001 -M -d /data/user virel
     && rm -rf /opt/comfyui/models /opt/comfyui/input /opt/comfyui/output /opt/comfyui/custom_nodes/* \
     && mkdir -p /opt/comfyui/models /opt/comfyui/input /opt/comfyui/output /opt/comfyui/custom_nodes \
     && chown -R 10001:10001 /data /opt/comfyui/models /opt/comfyui/input /opt/comfyui/output
-COPY extra_model_paths.yaml entrypoint.sh /opt/virelo/
+COPY extra_model_paths.yaml entrypoint.sh idle_free.py /opt/virelo/
 
 WORKDIR /opt/comfyui
 USER 10001:10001

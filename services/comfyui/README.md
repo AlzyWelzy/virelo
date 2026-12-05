@@ -33,6 +33,13 @@ over HTTP through `virelo.media.comfy` (`backend/src/virelo/media/comfy.py`) and
 | `--input/--output/--temp/--user-directory /data/...` | All writable state under `/data`; leftovers older than `COMFYUI_RETENTION_MINUTES` (120) are deleted |
 | `--max-upload-size ${COMFYUI_MAX_UPLOAD_MB:-50}` | Bounds input images |
 
+`idle_free.py` runs alongside: after `COMFYUI_IDLE_FREE_MINUTES` (default 15; `0` switches it off) with no job,
+it asks ComfyUI to unload its models and clear its cache (`POST /free`). Otherwise ComfyUI keeps the models of
+recent jobs in system RAM indefinitely: about 20 GB after a video job on the reference server, all of it given
+back by the release. The cost is one slower job after an idle period, while the model reloads from disk:
+FLUX.1-schnell at 1024×1024 took 21.7 s instead of 7.3–7.7 s on an L4. `/free` never interrupts a job.
+Tests: `python3 -m pytest -q services/comfyui/tests`.
+
 Telemetry: `HF_HUB_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are
 set in the image. ComfyUI's own outbound calls are limited to the partner nodes (disabled by `--offline`), the
 optional `--front-end-version` download (not used: the pinned frontend package is installed) and a
