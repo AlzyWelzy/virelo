@@ -3,10 +3,13 @@
 All notable changes to Virelo are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and Virelo will use [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-once releases start.
+and Virelo uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Release candidates (`0.1.0-rc.1`) take their notes from the section of the
+version they lead to.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-05
 
 First public version: milestones M1 to M7.
 
@@ -249,4 +252,5 @@ First public version: milestones M1 to M7.
   Paddle), plans, subscription credits, Keycloak and a central account
   system. See [FOSS_CONVERSION_GAP_REPORT.md](FOSS_CONVERSION_GAP_REPORT.md).
 
-[Unreleased]: https://github.com/AlzyWelzy/virelo/commits/main
+[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.1.0

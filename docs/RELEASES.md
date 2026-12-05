@@ -137,7 +137,9 @@ fetched by their verified digest, and the manifest is checked against it.
 
 1. Add a `## [1.2.3] - YYYY-MM-DD` section to `CHANGELOG.md` (move the
    entries from `Unreleased`). The workflow fails without it.
-2. Commit, then tag and push: `git tag -s v1.2.3 -m "Virelo 1.2.3" && git push origin v1.2.3`.
+2. Commit, then tag and push: `git tag -s v1.2.3 -m "Virelo 1.2.3" && git push origin v1.2.3`
+   (`-a` instead of `-s` without a git signing key: what installs verify is the cosign signature the
+   workflow makes, not the tag).
 3. The workflow builds and pushes the images, signs them, makes and attests
    the SBOMs, verifies each image with the same identity the installer
    uses, and creates the GitHub release (marked as a pre-release when the
