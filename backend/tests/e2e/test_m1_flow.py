@@ -23,7 +23,11 @@ from virelo.security.passwords import hash_password
 
 BASE = "http://traefik:8000"
 PW = "correct-horse-battery-9"
-DOMAIN = "example.com"  # reserved; null MX, mail is never delivered
+# Reserved (RFC 2606: example.com and its subdomains never receive mail). Each test run gets its own subdomain,
+# so its cleanup removes only its own accounts while other runs against the same stack are still going.
+RUN = f"r{uuid.uuid4().hex[:10]}"
+DOMAIN = f"{RUN}.example.com"
+STALE_HOURS = 6  # accounts that crashed runs left behind are removed by later runs
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -41,15 +45,24 @@ def reset_rate_limits():
 def owner_db():
     eng = create_engine(get_settings().database_owner_url)
     yield eng
+    mine, stale = f"e2e-%@{DOMAIN}", "e2e-%@%example.com"
     with eng.begin() as c:
         ids = [
             r[0]
-            for r in c.execute(text("select id from users where email like :d"), {"d": f"e2e-%@{DOMAIN}"})
+            for r in c.execute(
+                text(f"""select id from users where email like :mine
+                         or (email like :stale and created_at < now() - interval '{STALE_HOURS} hours')"""),
+                {"mine": mine, "stale": stale},
+            )
         ]
         if ids:
             c.execute(text("delete from workspaces where created_by = any(:ids)"), {"ids": ids})
             c.execute(text("delete from users where id = any(:ids)"), {"ids": ids})
-        c.execute(text("delete from email_outbox where to_address like :d"), {"d": f"e2e-%@{DOMAIN}"})
+        c.execute(
+            text(f"""delete from email_outbox where to_address like :mine
+                     or (to_address like :stale and created_at < now() - interval '{STALE_HOURS} hours')"""),
+            {"mine": mine, "stale": stale},
+        )
     eng.dispose()
 
 
