@@ -53,10 +53,15 @@ echo '[]' >"$SNAPS"; out=$(run restore.sh latest --yes); t_contains "no snapshot
 
 # --help works without root; backup.sh --offsite-remove asks first (or needs --yes without a terminal)
 nobody() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
-out=$(nobody bash "$ROOT/backup.sh" --help 2>&1); rc=$?
+# A copy the unprivileged user can read (a CI checkout under a private home directory is not readable).
+PUB=$(mktemp -d); mkdir -p "$PUB/infrastructure/install"
+cp "$ROOT/backup.sh" "$ROOT/restore.sh" "$PUB/"; cp "$ROOT"/infrastructure/install/*.sh "$PUB/infrastructure/install/"
+chmod -R a+rX "$PUB"
+out=$(cd / && nobody bash "$PUB/backup.sh" --help 2>&1); rc=$?
 t_eq 0 "$rc" "backup.sh --help without root"; t_contains "--offsite-remove" "$out" "backup.sh --help shows the options"
-out=$(nobody bash "$ROOT/restore.sh" --help 2>&1); t_contains "usage:" "$out" "restore.sh --help without root"
-out=$(nobody bash "$ROOT/backup.sh" --list 2>&1); t_contains "run this with sudo" "$out" "backup.sh still needs root to work"
+out=$(cd / && nobody bash "$PUB/restore.sh" --help 2>&1); t_contains "usage:" "$out" "restore.sh --help without root"
+out=$(cd / && nobody bash "$PUB/backup.sh" --list 2>&1); t_contains "run this with sudo" "$out" "backup.sh still needs root to work"
+rm -rf "$PUB"
 echo "VIRELO_OFFSITE_REPO=sftp:x:/y" >"$VIRELO_DATA_DIR/secrets/backup-offsite.env"
 out=$(run backup.sh --offsite-remove </dev/null); t_contains "add --yes" "$out" "--offsite-remove without a terminal needs --yes"
 t_ok "off-site settings kept" test -s "$VIRELO_DATA_DIR/secrets/backup-offsite.env"
