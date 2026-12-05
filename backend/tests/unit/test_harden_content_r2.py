@@ -670,8 +670,9 @@ async def test_admin_can_read_and_change_the_retention_period(monkeypatch):
     assert (await admin.get_retention_settings())["history_days"] == 0
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError):
-        admin.RetentionSettingsIn(history_days=-1)
+    for bad in (-1, 3651, True, "90", 1.5):
+        with pytest.raises(ValidationError):
+            admin.RetentionSettingsIn(history_days=bad)
 
 
 # ---------------------------------------------------------------------------- 7. abandoned uploads

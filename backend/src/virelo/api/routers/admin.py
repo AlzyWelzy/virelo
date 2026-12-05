@@ -297,7 +297,7 @@ async def put_signup_settings(
 
 class RetentionSettingsIn(BaseModel):
     # 0 keeps everything. At most ten years.
-    history_days: int = Field(ge=0, le=3650)
+    history_days: int = Field(ge=0, le=3650, strict=True)  # strict: true or "90" is not a number of days
 
 
 @router.get("/settings/retention")

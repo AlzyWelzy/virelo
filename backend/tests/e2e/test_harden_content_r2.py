@@ -231,6 +231,9 @@ def test_outbound_url_rule_at_save_time(env):
         "http://169.254.169.254/latest",
         "http://[::1]/x",
         "http://100.64.0.1/x",
+        "http://[::ffff:127.0.0.1]/x",
+        "http://postgres:5432/x",  # private addresses of Virelo's own networks are not "the LAN"
+        "https://api:8000/x",
     ):
         r = save(url)
         assert r.status_code == 422, (url, r.text)
@@ -289,7 +292,7 @@ def test_retention_setting(env):
     before = r.json()
     assert before["default_days"] == 90 and isinstance(before["history_days"], int), before
     try:
-        for bad in (-1, 3651, "x"):
+        for bad in (-1, 3651, "x", True, "90"):
             r = admin.put("/api/admin/settings/retention", json={"history_days": bad})
             assert r.status_code == 422, (bad, r.text)
         r = admin.put("/api/admin/settings/retention", json={"history_days": before["history_days"]})
