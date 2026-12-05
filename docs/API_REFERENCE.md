@@ -135,7 +135,8 @@ for edits, upscales, image-to-video and transcripts, `parent_id` pointing at the
 | `image.edit` | gpu1-media | `image_asset_id`, `prompt` (the instruction), `megapixels`, `seed` | `asset_ids` |
 | `image.upscale` | gpu1-media | `image_asset_id`, `factor` (2 or 4) | `asset_ids` |
 | `video.generate` | gpu1-media | `prompt`, `seconds` (0.5–5), `fps`, `orientation`, `steps`, `seed`; `image_asset_id` to animate an image | `asset_ids` (MP4) |
-| `speech.tts` | gpu1-speech | `text` (≤5000 characters), `voice`, `speed`, `lang`, `name` | `asset_ids` (WAV), `duration_s` |
+| `speech.tts` | gpu1-speech | `text`, `engine` (`kokoro` or `qwen3`), `voice`, `speed`, `lang`, `name`; Qwen3-TTS: one of `speaker` (+ `style`), `voice_description`, `voice_profile_id`, and `seed` ([VOICE.md](VOICE.md#generating-speech)) | `asset_ids` (WAV), `duration_s` |
+| `voice.prepare` | gpu1-speech | started by `POST /workspaces/{ws}/voice-profiles`; checks the reference and consent recordings | the profile's `status` (`ready` or `rejected`) |
 | `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles` | `.txt`, `.srt` and `.vtt` assets, `text`, `language` |
 | `video.render` | cpu-media (every install) | a video project's timeline and presets; started by `POST /video-projects/{id}/render` | `asset_ids` (MP4, H.264/AAC) |
 | `image.brand` | cpu-media (every install) | `image_asset_id`, `brand_kit_id`, `position` | `asset_ids` (PNG) |
@@ -289,6 +290,29 @@ automations, projects; row-level security applies). Chat: `POST /conversations/{
 `content`. Invitations by email: `GET`, `POST /workspaces/{ws}/invitations`, `DELETE /invitations/{id}`
 (owners and admins), `GET /me/invitations`, `POST /invitations/{id}/accept` and `/decline`. An invitee can
 only accept or decline; it cannot change the role. See [USER_GUIDE.md](USER_GUIDE.md#api).
+
+## Voice profiles
+
+`GET /voice/engines` (Kokoro voices; Qwen3-TTS speakers, languages and the installed modes; `409` on CPU
+installs, `503` while the speech service is down) and `GET /voice/consent` (the statements to affirm and the
+phrase to speak). Per workspace: `GET`, `POST /workspaces/{ws}/voice-profiles` (multipart: `name`,
+`speaker_name`, `consent_basis`, `consent_affirmed`, `consent_version`, a `reference` recording of 3 to 60
+seconds, optionally `spoken_consent`; starts a `voice.prepare` job). Profiles at `/voice-profiles/{id}`
+(`GET`, `PATCH` name, description and language, `DELETE` removes the recordings). A profile can be used for cloning only once its status is
+`ready`. See [VOICE.md](VOICE.md#voice-profiles).
+
+## External AI providers (off by default)
+
+Nothing reaches an external provider until a super administrator switches the feature on with
+`GET`, `PUT /admin/external-ai`; until then adding a provider answers `409 external_ai_disabled`. `GET /external-ai/status`,
+`POST /external-ai/acknowledge` (the one-time acknowledgement each user gives before their messages go to an
+external model). Per workspace: `GET`, `POST /workspaces/{ws}/ai-providers` (owners and admins; the key is
+stored encrypted and never returned), `GET /workspaces/{ws}/ai-models`, `PUT /workspaces/{ws}/ai-settings`
+(the workspace default model). Providers at `/ai-providers/{id}` (`PATCH`, `DELETE`, `POST /test`,
+`POST /models`); models at `/ai-models/{id}` (`PATCH`, `DELETE`). A conversation's model:
+`GET`, `PUT /conversations/{id}/model`. Sending to an external model before acknowledging answers
+`409 external_ai_ack_required`; a model that can no longer be used answers `409 external_model_unavailable`.
+See [EXTERNAL_PROVIDERS.md](EXTERNAL_PROVIDERS.md#for-api-users).
 
 ## Evaluation lab
 

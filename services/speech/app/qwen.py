@@ -33,16 +33,17 @@ REPOS = {
     "0.6b-clone": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
     "1.7b-clone": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
 }
-# GPU memory a variant needs (MB), CUDA context included. ESTIMATES, not measurements: bf16 weights (0.6B: 1.83 GB,
-# 1.7B: 3.86 GB) + speech tokenizer in bf16 (0.34 GB) + CUDA context (~0.5 GB) + generation buffers (~0.6 GB).
-# GPU 1 of the development server never had enough free memory to measure them; see docs/VOICE.md. Override
-# with SPEECH_QWEN_VRAM_MB, and measure with scripts/qwen_measure.py.
+# GPU memory a variant needs (MiB), CUDA context included, for the longest generation allowed (max_new_tokens 4096,
+# about 330 s of audio). 1.7B MEASURED on an NVIDIA L4 (docs/VOICE.md#gpu-memory): about 5.2-5.3 GiB per process
+# for a 22 s paragraph, and an allocator peak of 6.2 GiB (about 6.4 GiB with the CUDA context) for 2000 characters
+# that ran to the token limit. 0.6B is an ESTIMATE (not measured): the 1.7B figure less the 2 GB difference in
+# weights. Override with SPEECH_QWEN_VRAM_MB; measure with scripts/qwen_measure.py.
 NEED_MB = {
-    "0.6b-preset": 3300,
-    "1.7b-preset": 5300,
-    "1.7b-design": 5300,
-    "0.6b-clone": 3300,
-    "1.7b-clone": 5300,
+    "0.6b-preset": 4500,
+    "1.7b-preset": 6500,
+    "1.7b-design": 6500,
+    "0.6b-clone": 4500,
+    "1.7b-clone": 6500,
 }
 # The nine CustomVoice speakers and their descriptions from the model card.
 SPEAKERS = {

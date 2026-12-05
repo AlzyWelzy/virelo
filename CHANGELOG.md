@@ -119,6 +119,18 @@ First public version: milestones M1 to M7.
   second restic repository (SFTP, S3-compatible, B2, REST server, rclone);
   `backup.sh --verify --offsite` and `restore.sh --offsite`.
 - CI runs every row-level security test in `tests/sql/`.
+- Voices with Qwen3-TTS (Apache-2.0): nine preset speakers with style
+  instructions, voice design from a description, and voice cloning only from
+  a voice profile with recorded consent (typed and optionally spoken), checked
+  by a `voice.prepare` job; cloned audio is marked as synthetic in its
+  provenance. The worker loads on demand and asks an idle ComfyUI to free GPU
+  memory first.
+- Bring-your-own keys for external AI providers (OpenAI-compatible, OpenAI,
+  Anthropic, Google, Mistral, OpenRouter): off until an administrator
+  switches them on; keys stored encrypted and never returned; private
+  addresses refused unless allowed; a one-time acknowledgement per user; a
+  model menu per conversation and a workspace default; usage recorded per
+  model.
 
 ### Fixed
 

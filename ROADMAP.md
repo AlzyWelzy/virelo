@@ -29,15 +29,14 @@ resumable chunked uploads into SeaweedFS; background jobs with queues per
 resource and local quotas; research tools (self-hosted SearXNG, a sandboxed
 headless browser).
 
-## M3: Images and voice (mostly done)
+## M3: Images and voice (done)
 
 Done: image generation (FLUX.1-schnell, Qwen-Image), instruction editing
 (FLUX.2 klein), upscaling (Real-ESRGAN), speech to text (Whisper
-large-v3-turbo), text to speech (Kokoro), the Studio page, and media tools
-for the chat agent. Every output keeps its provenance and lineage.
-
-In progress: Qwen3-TTS with voice design, and voice cloning only with
-recorded consent (decision D-27).
+large-v3-turbo), text to speech (Kokoro and Qwen3-TTS, with voice design and
+voice cloning only from consented voice profiles, decision D-27), the Studio
+page, and media tools for the chat agent. Every output keeps its provenance
+and lineage.
 
 ## M4: Agents (done)
 
@@ -62,23 +61,23 @@ Mastodon, Bluesky, LinkedIn, X, Facebook Pages, Instagram, YouTube and
 TikTok with scheduling, approvals and limits, all off until an administrator
 configures them.
 
-## M7: Community and integration (mostly done)
+## M7: Community and integration (done)
 
 Done: the Community Hub (signed packages, import with preview and conflict
 handling, trust on first use, static HTTPS indexes anyone can host, no
 central server); OIDC single sign-on and passkeys; webhooks, events, an MCP
 server, SDKs and a CLI; comments, notifications and data export; self-healing
 operations (health checks, incidents, guarded restarts, alerts, tracing);
-signed release images with SBOMs; optional off-site backups.
-
-In progress: bring-your-own keys for external AI providers, off unless an
-administrator enables them (decision D-29).
+signed release images with SBOMs; optional off-site backups; bring-your-own
+keys for external AI providers, off unless an administrator enables them
+(decision D-29).
 
 ## Next
 
 - A first tagged release, so `install.sh --use-release` can be used.
 - Testing what has only been tested against stand-ins: real OIDC providers,
-  real social platforms, public Hub indexes, real off-site backends,
+  real social platforms, public Hub indexes, real off-site backends, real
+  external AI providers,
   webhook delivery to external endpoints, and a full rebuild of a lost host
   from an off-site copy.
 - CPU-only mode tested end to end.

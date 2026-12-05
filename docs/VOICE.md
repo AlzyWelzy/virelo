@@ -73,7 +73,7 @@ Speech service (`compose.yaml`, service `speech`):
 | `SPEECH_QWEN_SIZE` (`VIRELO_QWEN_TTS_SIZE`) | `1.7b` | Size used for preset speakers and cloning: `1.7b` or `0.6b`. Design is always 1.7B. |
 | `SPEECH_QWEN_IDLE_SECONDS` (`VIRELO_QWEN_TTS_IDLE_SECONDS`) | `300` | Unload after this many seconds without requests |
 | `SPEECH_QWEN_VRAM_MARGIN_MB` | `512` | Free memory required above a variant's need before loading |
-| `SPEECH_QWEN_VRAM_MB` | | Per-variant override of the need, for example `1.7b-design=6000,0.6b-clone=3500` |
+| `SPEECH_QWEN_VRAM_MB` | | Per-variant override of the need, for example `1.7b-design=7000,0.6b-clone=5000` |
 | `SPEECH_QWEN_MAX_TEXT_CHARS` | `2000` | Longest text per request |
 | `SPEECH_QWEN_MAX_NEW_TOKENS` | `4096` | Generation limit (12.5 tokens per second of audio, so about 5 minutes) |
 | `SPEECH_QWEN_TIMEOUT` | `600` | Seconds one generation may take |
@@ -93,37 +93,50 @@ Platform (read by the worker and the API):
 
 ### GPU memory
 
-**The Qwen3-TTS GPU memory was not measured.** On the development server, GPU 1 (NVIDIA L4, 24 GB) never had
-more than about 2.7 GB free while this was built. ComfyUI holds about 14 GB, the speech service 3 GB and the
-two TEI servers 1.4 GB each. Measuring would have meant stopping production services, and that was not
-allowed. A watcher was ready to measure as soon as 4.2 GB were free, and that never happened while it ran.
+Measured on the development server (NVIDIA L4, 24 GB; PyTorch 2.14, bf16, no flash-attention), with
+`services/speech/scripts/qwen_measure.py` and `nvidia-smi` sampling the worker process twice a second:
 
-So the service uses **estimates**, worked out from the model files:
+| 1.7B variant | Load | GPU memory after loading (allocator) | Process peak, 22 s paragraph (`nvidia-smi`) |
+| --- | --- | --- | --- |
+| CustomVoice (preset speakers) | 2.2 s | 4.1 GB | 5,156 MiB |
+| VoiceDesign | 0.9 s | 4.1 GB | 5,206 MiB |
+| Base (cloning) | 2.3 s | 4.1 GB | 5,330 MiB |
 
-| Variant | bf16 weights | + tokenizer (bf16) | + CUDA context, generation buffers | Need used (`NEED_MB`) |
-| --- | --- | --- | --- | --- |
-| 0.6B (CustomVoice, Base) | 1.83 GB (914M parameters) | 0.34 GB | ~1.1 GB | **3.3 GB** |
-| 1.7B (VoiceDesign, CustomVoice, Base) | 3.86 GB (1.93B parameters) | 0.34 GB | ~1.1 GB | **5.3 GB** |
+Memory grows with the length of the audio (about 40 MB per second of speech). The longest allowed request
+(2,000 characters, which ran to the 4,096-token limit: 328 s of audio) peaked at 6,198 MB reserved by the
+allocator, about 6.4 GiB for the process. So the service reserves **6.5 GB** for any 1.7B variant
+(`NEED_MB`), plus a 512 MB margin (`SPEECH_QWEN_VRAM_MARGIN_MB`).
 
-Measure on your own hardware with `services/speech/scripts/qwen_measure.py`. It loads each variant in a
-worker, generates a sentence and a paragraph, and reports peak process memory (from `nvidia-smi`), load time
-and real-time factor. Then set `SPEECH_QWEN_VRAM_MB` to the result.
+The 0.6B models were not downloaded on the development server and are **not measured**. Their need,
+**4.5 GB**, is the 1.7B figure less the 2 GB difference in weights (1.83 GB against 3.86 GB in bf16).
 
-The default size is **1.7b**, chosen without measurements. Voice design exists only at 1.7B, so the largest
-memory need is the same whichever size you pick. The 1.7B models also follow style instructions for preset
+Measure on your own hardware with `services/speech/scripts/qwen_measure.py` (run it in the speech container).
+It loads each variant in a worker, generates a sentence and a paragraph, and reports load time, allocator
+memory and real-time factor; sample `nvidia-smi --query-compute-apps` alongside for the process total. Set
+`SPEECH_QWEN_VRAM_MB` (for example `1.7b-design=7000`) to override.
+
+The default size is **1.7b**. Voice design exists only at 1.7B, so the largest memory need is the same
+whichever size you pick. The 1.7B models also follow style instructions for preset
 speakers, which 0.6B ignores. Choose `0.6b` to make preset speakers and cloning lighter and faster, for
-example when ComfyUI leaves less than about 6 GB free.
+example when ComfyUI leaves less than about 7 GB free.
 
-With the measured sizes of the other services on GPU 1, a 24 GB card has room for Qwen3-TTS 1.7B (5.3 GB)
-only while ComfyUI holds less than about 13 GB. That is why the job asks an idle ComfyUI to free its models.
+On GPU 1 of the development server the other services hold about 6 GB while ComfyUI is idle (two TEI servers,
+1.4 GB each; Kokoro and Whisper in the speech service, about 3.2 GB), so a 24 GB card has room for Qwen3-TTS
+1.7B (6.5 GB plus the margin) only while ComfyUI holds less than about 10 GB. That is why the job asks an idle ComfyUI to free its models.
 ComfyUI reloads them on its next job, which costs that job a few seconds.
 
 ### Speed
 
 On CPU only (development server, `0.6B-CustomVoice`), the worker took 73 s for 6.2 s of audio,
-about 12 times slower than real time. GPU speed was not measured, for the reason given above.
-The end-to-end test (`backend/tests/e2e/test_voice.py`) ran on CPU too: one 1.7B voice design, one 0.6B
-clone, three Kokoro recordings and the Whisper checks. It passed in 2 minutes 15 seconds on a 12-CPU container.
+about 12 times slower than real time.
+
+On the L4, every 1.7B variant generates faster than real time once loaded: a real-time factor of 0.71 to
+0.74 (a 22 s paragraph in about 16 s); the first sentence after loading is a little slower (0.79 to 0.86).
+The longest allowed request, 328 s of audio, took 248 s.
+
+The end-to-end test (`backend/tests/e2e/test_voice.py`) passes on the GPU in 40 seconds (one 1.7B voice
+design, consented profiles and a 1.7B clone, Kokoro recordings and the Whisper checks). It also passed on CPU
+in 2 minutes 15 seconds on a 12-CPU container.
 
 ### Upgrading an installation
 
@@ -247,8 +260,8 @@ Refusals:
 
 ## Limitations
 
-- Qwen3-TTS GPU memory and speed on GPU were **not measured** (see [GPU memory](#gpu-memory)). The values
-  used are estimates.
+- The 0.6B models' GPU memory and speed were **not measured** (see [GPU memory](#gpu-memory)); the 1.7B
+  models were.
 - `qwen-tts` 0.1.1 needs `torchaudio` only for its 25 Hz tokenizer, which Virelo does not use. No torchaudio
   build matches PyTorch 2.14, so the worker installs a stub module in its place.
 - One Qwen3-TTS request at a time per speech service. Swapping between preset, design and clone reloads the

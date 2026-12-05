@@ -24,9 +24,10 @@ the evidence and [ROADMAP.md](ROADMAP.md) for what comes next.
 - **No central account:** each installation is fully self-hosted and has its
   own users.
 - **No enterprise edition:** there is no paid or closed version.
-- **No paid AI APIs by default:** models run on your hardware. Using your
-  own key for an external AI provider is being built; it will be off unless
-  an administrator turns it on.
+- **No paid AI APIs by default:** models run on your hardware. Workspaces
+  may use their own key for an external AI provider only after an
+  administrator turns that on, and each user confirms once before their
+  messages go to one ([EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 
 Details: [FOSS_POLICY.md](FOSS_POLICY.md).
 
@@ -57,8 +58,8 @@ tested end to end but the web pages were not yet checked in a browser.
 | **Backups**: encrypted restic snapshots, test restores, optional off-site copies (SFTP, S3, B2, REST, rclone) | Verified with a local stand-in for off-site; real cloud backends not tested |
 | **Releases**: signed images (cosign keyless) with SBOMs, `install.sh --use-release` | Built; no release made yet |
 | CPU-only mode with llama.cpp | Built, not tested end to end |
-| Qwen3-TTS voices, voice design and consented voice cloning | In progress |
-| Bring-your-own keys for external AI providers (off by default) | In progress |
+| **Voices**: Qwen3-TTS preset speakers, voice design, and voice cloning only from consented voice profiles | Verified on an L4 (1.7B models) |
+| **Bring-your-own keys** for external AI providers (OpenAI-compatible, OpenAI, Anthropic, Google, Mistral, OpenRouter), off by default | Verified (API) with the stack's own model server standing in for the provider; no real provider contacted |
 | **Workspace experience**: home dashboard, chat attachments, regenerate and edit, global search (Ctrl/Cmd-K), invitations by email, onboarding | Verified; every page checked in a browser |
 
 ## Architecture
