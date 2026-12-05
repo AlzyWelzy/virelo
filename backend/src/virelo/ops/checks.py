@@ -176,7 +176,7 @@ def endpoints(s: OpsSettings, core: Any = None) -> list[Endpoint]:
 
     c = core or get_settings()
     llm = re.sub(r"/v1/?$", "", c.llm_base_url.rstrip("/"))
-    return [
+    eps = [
         Endpoint("api", f"{s.api_internal_url}/api/health/ready", ("api",), True),
         Endpoint("llm", f"{llm}/health", ("llm", "llm-cpu"), True),
         Endpoint(
@@ -187,6 +187,7 @@ def endpoints(s: OpsSettings, core: Any = None) -> list[Endpoint]:
         ),
         Endpoint("searxng", f"{c.searxng_base_url.rstrip('/')}/healthz", ("searxng",)),
         Endpoint("browser", f"{c.browser_base_url.rstrip('/')}/health", ("browser",)),
+        Endpoint("egress", f"http://{c.egress_proxy}/health", ("egress",)) if c.egress_proxy else None,
         Endpoint(
             "comfyui", f"{c.comfyui_base_url.rstrip('/')}/system_stats", ("comfyui",), gpu_optional=True
         ),
@@ -196,6 +197,7 @@ def endpoints(s: OpsSettings, core: Any = None) -> list[Endpoint]:
         Endpoint("grafana", f"{s.grafana_url}/api/health", ("grafana",)),
         Endpoint("tempo", f"{s.tempo_url}/ready", ("tempo",)),
     ]
+    return [e for e in eps if e is not None]
 
 
 def pick_service(ep: Endpoint, present: set[str] | None) -> str | None:

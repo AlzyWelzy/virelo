@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # GitHub integration (personal access tokens, push, pull requests). Optional and off by default.
     github_enabled: bool = False
     github_api_url: str = "https://api.github.com"
+    # The egress proxy (docs/security.md#egress-proxy) that every SSRF-guarded outbound connection goes through,
+    # as host:port. Empty = connect directly (development and tests). Set in compose.yaml.
+    egress_proxy: str = ""
     # Comma-separated resource queues this worker serves; empty = all.
     worker_queues: str = ""
 
