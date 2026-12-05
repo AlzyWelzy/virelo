@@ -7,12 +7,12 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import delete, func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, EmailStr, StringConstraints
+from sqlalchemy import delete, func, or_, select, update
 
 from virelo.api.deps import Principal, client_ip, superadmin, valkey
 from virelo.api.routers.auth import (
@@ -26,6 +26,7 @@ from virelo.collab import notifications
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import (
+    ApiKey,
     AuditLog,
     Conversation,
     EmailOutbox,
@@ -51,7 +52,11 @@ router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(supera
 
 
 @router.get("/users")
-async def list_users(status: UserStatus | None = None, q: str = "", limit: int = 200) -> list[dict]:
+async def list_users(
+    status: UserStatus | None = None,
+    q: str = Query(default="", max_length=320),
+    limit: int = Query(default=200, ge=1),
+) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = select(User).order_by(User.created_at.desc()).limit(min(limit, 1000))
         if status:
@@ -102,11 +107,16 @@ async def user_action(
                     f"Your account on {url} is approved. Sign in: {url}/login\n",
                 )
             )
-        elif action == "reject":
-            u.status = UserStatus.rejected
-        elif action == "suspend":
-            u.status = UserStatus.suspended
+        elif action in ("reject", "suspend"):
+            u.status = UserStatus.rejected if action == "reject" else UserStatus.suspended
+            # End every way in at once, so reactivating (or approving) later doesn't bring back sessions and
+            # API keys from before.
             await s.execute(delete(Session).where(Session.user_id == u.id))
+            await s.execute(
+                update(ApiKey)
+                .where(ApiKey.user_id == u.id, ApiKey.revoked_at.is_(None))
+                .values(revoked_at=func.now())
+            )
         elif action == "reactivate":
             if u.status != UserStatus.suspended:
                 raise HTTPException(400, "Only suspended users can be reactivated.")
@@ -158,7 +168,7 @@ async def set_quotas(
 
 class InviteIn(BaseModel):
     email: EmailStr
-    name: str = ""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
     superadmin: bool = False
 
 
@@ -279,7 +289,7 @@ async def put_signup_settings(
 
 
 @router.get("/outbox")
-async def outbox(limit: int = 100) -> list[dict]:
+async def outbox(limit: int = Query(default=100, ge=1)) -> list[dict]:
     async with db_session(is_admin=True) as s:
         rows = (
             await s.scalars(
@@ -327,7 +337,7 @@ async def resend(outbox_id: uuid.UUID, p: Principal = Depends(superadmin)) -> di
 
 
 @router.get("/runs")
-async def recent_runs(limit: int = 100, status: RunStatus | None = None) -> list[dict]:
+async def recent_runs(limit: int = Query(default=100, ge=1), status: RunStatus | None = None) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = (
             select(Run, User.email)
@@ -359,7 +369,9 @@ async def recent_runs(limit: int = 100, status: RunStatus | None = None) -> list
 
 
 @router.get("/audit")
-async def audit_log(limit: int = 200, action: str = "") -> list[dict]:
+async def audit_log(
+    limit: int = Query(default=200, ge=1), action: str = Query(default="", max_length=100)
+) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = (
             select(AuditLog, User.email)

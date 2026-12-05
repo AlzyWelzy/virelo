@@ -16,7 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.expression import cast
 
@@ -656,7 +656,8 @@ async def create_invitation(
             workspace_id=ws_id,
             role=body.role.value,
         )
-        active = user is not None and user.status == UserStatus.active
+        # Only an account that confirmed this address hears about it (and can accept it).
+        active = user is not None and user.status == UserStatus.active and user.email_verified_at is not None
         outbox = None
         if user is None:
             # No account yet: email the address so they can sign up (nothing is sent when no email provider is
@@ -717,7 +718,9 @@ async def revoke_invitation(inv_id: uuid.UUID, p: Principal = Depends(current_pr
 
 @router.get("/me/invitations")
 async def my_invitations(p: Principal = Depends(current_principal)) -> list[dict]:
-    """Open invitations addressed to the caller's email."""
+    """Open invitations addressed to the caller's email (once they have confirmed it)."""
+    if p.user.email_verified_at is None:
+        return []
     async with db_session(p.user.id) as s:
         rows = (
             await s.execute(
@@ -747,7 +750,22 @@ async def _own_open_invitation(s, inv_id: uuid.UUID, p: Principal) -> WorkspaceI
 async def accept_invitation(inv_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
     if p.user.status != UserStatus.active:
         raise HTTPException(403, "Your account is not active.")
+    if p.user.email_verified_at is None:
+        # The invitation is for whoever owns the address; an account whose address was never confirmed
+        # (for example one approved directly by an administrator) hasn't shown that it does.
+        raise HTTPException(
+            403,
+            detail={
+                "code": "email_unverified",
+                "message": "Confirm your email address first: use “Forgot password” on the sign-in page "
+                "to get a link sent to it.",
+            },
+        )
     async with db_session(p.user.id) as s:
+        # One answer at a time: a double-click must not insert the membership twice (a 500).
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"invitation:{inv_id}"}
+        )
         inv = await _own_open_invitation(s, inv_id, p)
         existing = await s.get(WorkspaceMember, (inv.workspace_id, p.user.id))
         if existing is None:
@@ -776,6 +794,9 @@ async def accept_invitation(inv_id: uuid.UUID, p: Principal = Depends(current_pr
 @router.post("/invitations/{inv_id}/decline", status_code=204)
 async def decline_invitation(inv_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
     async with db_session(p.user.id) as s:
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"invitation:{inv_id}"}
+        )
         inv = await _own_open_invitation(s, inv_id, p)
         inv.status = "declined"
         inv.responded_at = func.now()

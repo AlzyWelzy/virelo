@@ -89,7 +89,7 @@ def test_comment_target_properties():
     assert Comment(conversation_id=a, message_id=uuid.uuid4()).target_type == "conversation"
 
 
-def test_account_deletion_reauth(monkeypatch, tmp_path):
+async def test_account_deletion_reauth(monkeypatch, tmp_path):
     import base64
     import os
     import uuid
@@ -100,7 +100,19 @@ def test_account_deletion_reauth(monkeypatch, tmp_path):
     from virelo.config import get_settings
     from virelo.db.models import User
     from virelo.security import crypto, passwords, totp
+    from virelo.services import auth_state
 
+    class Store:  # in-memory stand-in for Valkey's SET NX
+        def __init__(self) -> None:
+            self.keys: set[str] = set()
+
+        async def set(self, key, value, ex, nx=False):
+            if nx and key in self.keys:
+                return None
+            self.keys.add(key)
+            return True
+
+    monkeypatch.setattr(auth_state, "_store", lambda s=Store(): s)
     (tmp_path / "master.key").write_text(base64.b64encode(os.urandom(32)).decode())
     monkeypatch.setenv("VIRELO_SECRETS_DIR", str(tmp_path))
     get_settings.cache_clear()
@@ -111,17 +123,19 @@ def test_account_deletion_reauth(monkeypatch, tmp_path):
         )
         u.totp_enabled = False
 
-        def ask(pw: str, code: str | None = None) -> str | None:
-            return _reauth_problem(u, DeleteAccountIn(password=pw, code=code, confirm=u.email))
+        async def ask(pw: str, code: str | None = None) -> str | None:
+            return await _reauth_problem(u, DeleteAccountIn(password=pw, code=code, confirm=u.email))
 
-        assert ask("wrong-pass-1") == "Your password is incorrect."
-        assert ask("right-pass-1") is None
+        assert await ask("wrong-pass-1") == "Your password is incorrect."
+        assert await ask("right-pass-1") is None
         secret = totp.new_secret()
         u.totp_enabled, u.totp_secret_enc = True, crypto.encrypt(secret, f"totp:{u.id}")
-        assert "authenticator" in ask("right-pass-1")
-        assert "authenticator" in ask("right-pass-1", "12345")
-        assert ask("right-pass-1", pyotp.TOTP(secret).now()) is None
-        assert ask("wrong-pass-1", pyotp.TOTP(secret).now()) == "Your password is incorrect."
+        assert "authenticator" in await ask("right-pass-1")
+        assert "authenticator" in await ask("right-pass-1", "12345")
+        code = pyotp.TOTP(secret).now()
+        assert await ask("right-pass-1", code) is None
+        assert "authenticator" in await ask("right-pass-1", code)  # a code works once
+        assert await ask("wrong-pass-1", pyotp.TOTP(secret).now()) == "Your password is incorrect."
     finally:
         get_settings.cache_clear()
         crypto._master_keys.cache_clear()

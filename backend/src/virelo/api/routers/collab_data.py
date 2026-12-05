@@ -23,6 +23,7 @@ from virelo.api.deps import (
     rate_limit,
     superadmin,
 )
+from virelo.api.routers.auth import totp_ok
 from virelo.api.routers.workspaces import MANAGERS, my_role
 from virelo.collab.maintenance import GRACE_DAYS, retention_days
 from virelo.config import get_settings
@@ -38,7 +39,6 @@ from virelo.db.models import (
     Workspace,
 )
 from virelo.db.models_collab import AccountDeletion, DataExport
-from virelo.security import crypto, totp
 from virelo.security.passwords import verify_password
 from virelo.security.tokens import new_token, token_hash
 from virelo.services import storage
@@ -445,15 +445,13 @@ class DeleteAccountIn(BaseModel):
     confirm: str = Field(description="Your email address, typed again", max_length=320)
 
 
-def _reauth_problem(user: User, body: DeleteAccountIn) -> str | None:
-    """Re-authentication for account deletion: the password, plus a TOTP code when MFA is on.
-    (Virelo has no passkeys yet; when it does, a passkey assertion belongs here too.)"""
+async def _reauth_problem(user: User, body: DeleteAccountIn) -> str | None:
+    """Re-authentication for account deletion: the password, plus a TOTP code when MFA is on (each code
+    works once)."""
     if not verify_password(user.password_hash, body.password):
         return "Your password is incorrect."
-    if user.totp_enabled:
-        secret = crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}") if user.totp_secret_enc else ""
-        if not body.code or not secret or not totp.verify(secret, body.code):
-            return "Enter a valid code from your authenticator app."
+    if user.totp_enabled and not (body.code and await totp_ok(user, body.code)):
+        return "Enter a valid code from your authenticator app."
     return None
 
 
@@ -478,7 +476,7 @@ async def request_deletion(
     outbox: str
     async with db_session(p.user.id) as s:
         user = await s.get(User, p.user.id)
-        problem = _reauth_problem(user, body)
+        problem = await _reauth_problem(user, body)
     if problem:
         async with db_session(p.user.id) as s:  # recorded even though the request fails
             await audit(s, "account.deletion_reauth_failed", actor=p.user.id, target_type="user",

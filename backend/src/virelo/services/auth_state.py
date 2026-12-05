@@ -14,7 +14,7 @@ from virelo.api.deps import valkey
 
 
 class _Store(Protocol):
-    async def set(self, key: str, value: str, ex: int) -> Any: ...
+    async def set(self, key: str, value: str, ex: int, nx: bool = False) -> Any: ...
     async def get(self, key: str) -> str | None: ...
     async def getdel(self, key: str) -> str | None: ...
 
@@ -53,3 +53,9 @@ async def peek(kind: str, key: str) -> dict[str, Any] | None:
     if not key or len(key) > 200:
         return None
     return _decode(await _store().get(_key(kind, key)))
+
+
+async def claim(kind: str, key: str, ttl_s: int) -> bool:
+    """Mark `key` as used for `ttl_s` seconds. True the first time, False while it is still marked (for
+    one-time values that can't be stored beforehand, such as an authenticator-app code)."""
+    return bool(await _store().set(_key(kind, key), "1", ex=ttl_s, nx=True))
