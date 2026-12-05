@@ -202,13 +202,16 @@ function quotaSummary(q: Quotas | undefined): string | null {
 
 /* ------------------------------------------------------------------ invite dialog */
 
+/** setup_link is null when an email provider is configured: the link then only goes to the invitee. */
+type InviteResult = { email: string; setup_link: string | null; emailed?: boolean };
+
 function InviteDialog({ open, onClose, onInvited }: { open: boolean; onClose: () => void; onInvited: () => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [admin, setAdmin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ email: string; setup_link: string } | null>(null);
+  const [result, setResult] = useState<InviteResult | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -230,7 +233,7 @@ function InviteDialog({ open, onClose, onInvited }: { open: boolean; onClose: ()
     }
     setBusy(true);
     try {
-      const r = await api<{ email: string; setup_link: string }>("/api/admin/users", {
+      const r = await api<InviteResult>("/api/admin/users", {
         body: { email: email.trim(), name: name.trim(), superadmin: admin },
       });
       setResult(r);
@@ -259,16 +262,20 @@ function InviteDialog({ open, onClose, onInvited }: { open: boolean; onClose: ()
       {result ? (
         <div className="flex flex-col gap-4">
           <Alert kind="success" title={`${result.email} can now set a password`}>
-            The link below was also emailed to them if email delivery is configured. It is valid for 7 days and works once.
+            {result.setup_link
+              ? "No email provider is configured, so pass the link below on yourself. It is valid for 7 days and works once."
+              : "A link to choose a password is on its way to them by email. It is valid for 7 days and works once."}
           </Alert>
-          <div>
-            <div className="label">Setup link</div>
-            <div className="flex items-stretch gap-2">
-              <input className="input font-mono text-xs" readOnly value={result.setup_link} onFocus={(e) => e.currentTarget.select()} aria-label="Setup link" />
-              <CopyButton text={result.setup_link} className="btn btn-secondary" />
+          {result.setup_link ? (
+            <div>
+              <div className="label">Setup link</div>
+              <div className="flex items-stretch gap-2">
+                <input className="input font-mono text-xs" readOnly value={result.setup_link} onFocus={(e) => e.currentTarget.select()} aria-label="Setup link" />
+                <CopyButton text={result.setup_link} className="btn btn-secondary" />
+              </div>
+              <p className="hint">Share it over a trusted channel. Anyone with the link can set this account&apos;s password.</p>
             </div>
-            <p className="hint">Share it over a trusted channel. Anyone with the link can set this account&apos;s password.</p>
-          </div>
+          ) : null}
         </div>
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-4 pb-1" noValidate>

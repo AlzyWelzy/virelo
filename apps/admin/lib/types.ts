@@ -110,7 +110,9 @@ export type OutboxItem = {
   id: string;
   to: string;
   subject: string;
-  body: string;
+  /** null once an email provider is configured: bodies carry sign-in, verification and reset links. */
+  body: string | null;
+  body_hidden: boolean;
   status: "queued" | "sent" | "failed" | "not_configured" | string;
   provider: string | null;
   error: string | null;

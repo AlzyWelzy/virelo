@@ -202,7 +202,14 @@ async def invite_user(body: InviteIn, request: Request, p: Principal = Depends(s
         await audit(
             s, "admin.user_invite", actor=p.user.id, target_type="user", target_id=u.id, ip=client_ip(request)
         )
-        out = {**user_public(u), "setup_link": setup}
+        cfg, _ = await email_service.load_config(s)
+        # The link sets the account's password. It is shown only while the installation can't email it;
+        # otherwise only the invitee receives it.
+        out = {
+            **user_public(u),
+            "setup_link": None if email_service.provider_configured(cfg) else setup,
+            "emailed": email_service.provider_configured(cfg),
+        }
     await notify_after_commit(outbox)
     return out
 
@@ -290,18 +297,24 @@ async def put_signup_settings(
 
 @router.get("/outbox")
 async def outbox(limit: int = Query(default=100, ge=1)) -> list[dict]:
+    """Recipient, subject and status always. Bodies hold sign-in, verification and reset links, so they are
+    shown only while no email provider is configured (administrators then pass links on by hand); once
+    one is, every body is hidden, also of messages queued before."""
     async with db_session(is_admin=True) as s:
+        cfg, _ = await email_service.load_config(s)
         rows = (
             await s.scalars(
                 select(EmailOutbox).order_by(EmailOutbox.created_at.desc()).limit(min(limit, 500))
             )
         ).all()
+    hide = email_service.provider_configured(cfg)
     return [
         {
             "id": str(r.id),
             "to": r.to_address,
             "subject": r.subject,
-            "body": r.body_text,
+            "body": None if hide else r.body_text,
+            "body_hidden": hide,
             "status": r.status,
             "provider": r.provider,
             "error": r.error,

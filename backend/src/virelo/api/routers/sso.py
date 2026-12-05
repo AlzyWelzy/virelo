@@ -322,6 +322,17 @@ async def sso_callback(
     return _clear_bind_cookie(await _finish_login(request, prov, cfg, ext, next_path), state)
 
 
+SSO_FRESH_S = 300
+
+
+async def fresh_sso(session_id: str) -> str | None:
+    """The provider this session signed in with, if that was less than SSO_FRESH_S seconds ago."""
+    mark = await auth_state.peek("sso-fresh", session_id)
+    if not mark:
+        return None
+    return str(mark.get("provider") or "") or None
+
+
 @dataclass(frozen=True)
 class _Prov:
     id: uuid.UUID
@@ -485,7 +496,10 @@ async def _finish_login(
                 code, _ = STATUS_MESSAGES[user.status]
                 response = login_redirect(code, next_path=next_path)
             else:
-                await create_session(s, response, request, user, mfa_verified=False)
+                sid = await create_session(s, response, request, user, mfa_verified=False)
+                # A fresh sign-in at the provider confirms who this is for a few minutes, in place of a
+                # password (accounts that only use single sign-on can then delete themselves).
+                await auth_state.put("sso-fresh", sid, {"provider": prov.slug}, SSO_FRESH_S)
                 mfa_pending = user.totp_enabled or await user_has_passkey(s, user.id)
                 if not mfa_pending:
                     user.last_login_at = now

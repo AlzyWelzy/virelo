@@ -123,8 +123,13 @@ async def test_account_deletion_reauth(monkeypatch, tmp_path):
         )
         u.totp_enabled = False
 
+        from virelo.api.deps import Principal
+
+        p = Principal(user=u, session=None)
+
         async def ask(pw: str, code: str | None = None) -> str | None:
-            return await _reauth_problem(u, DeleteAccountIn(password=pw, code=code, confirm=u.email))
+            body = DeleteAccountIn(password=pw, code=code, confirm=u.email)
+            return (await _reauth_problem(None, u, body, p))[0]
 
         assert await ask("wrong-pass-1") == "Your password is incorrect."
         assert await ask("right-pass-1") is None

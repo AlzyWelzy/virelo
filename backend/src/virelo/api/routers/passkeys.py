@@ -27,6 +27,7 @@ from virelo.api.deps import (
     client_ip,
     current_principal,
     load_principal,
+    lock_second_factors,
     rate_limit,
 )
 from virelo.api.routers.auth import STATUS_MESSAGES, create_session, ensure_personal_workspace
@@ -203,6 +204,7 @@ async def delete_passkey(
     if p.via_api_key:
         raise HTTPException(403, "Manage passkeys from the web app.")
     async with db_session(p.user.id) as s:
+        await lock_second_factors(s, p.user.id)  # see totp_disable: the two must not race
         k = await s.get(Passkey, passkey_id)
         if not k or k.user_id != p.user.id:
             raise HTTPException(404, "Not found")
@@ -327,6 +329,33 @@ class MfaIn(BaseModel):
     credential: dict[str, Any]
 
 
+async def check_own_assertion(
+    s, user_id: uuid.UUID, credential: dict[str, Any], challenge: bytes
+) -> tuple[Passkey, wa.PasskeyError | None]:
+    """Verify an assertion by one of `user_id`'s passkeys against `challenge` (inside a transaction whose
+    RLS user is `user_id`). Returns the passkey and the failure, if any; on success its signature counter
+    and last use are updated. 400 for an unreadable response, 401 for a passkey that isn't theirs."""
+    try:
+        assertion = wa.parse_assertion(credential)
+    except wa.PasskeyError as e:
+        raise _rejected(e) from e
+    k = await s.scalar(
+        select(Passkey)
+        .where(Passkey.user_id == user_id, Passkey.credential_id == assertion.credential_id)
+        .with_for_update()
+    )
+    if not k:
+        raise HTTPException(401, _NOT_RECOGNISED)
+    try:
+        k.sign_count = wa.verify_assertion(
+            wa.relying_party(), credential, challenge, public_key=k.public_key, sign_count=k.sign_count
+        )
+    except wa.PasskeyError as e:
+        return k, e
+    k.last_used_at = datetime.now(UTC)
+    return k, None
+
+
 @router.post("/mfa/verify")
 async def mfa_verify(body: MfaIn, request: Request) -> dict:
     p = await _session_principal(request, mfa_pending_ok=True)
@@ -335,32 +364,11 @@ async def mfa_verify(body: MfaIn, request: Request) -> dict:
     cancelled = False
     if not flow:
         raise HTTPException(400, "The request expired. Try again.")
-    try:
-        assertion = wa.parse_assertion(body.credential)
-    except wa.PasskeyError as e:
-        raise _rejected(e) from e
     async with db_session(p.user.id) as s:
-        k = await s.scalar(
-            select(Passkey)
-            .where(Passkey.user_id == p.user.id, Passkey.credential_id == assertion.credential_id)
-            .with_for_update()
-        )
-        if not k:
-            raise HTTPException(401, _NOT_RECOGNISED)
-        failure: wa.PasskeyError | None = None
-        try:
-            k.sign_count = wa.verify_assertion(
-                wa.relying_party(),
-                body.credential,
-                _unb64(flow["challenge"]),
-                public_key=k.public_key,
-                sign_count=k.sign_count,
-            )
-        except wa.PasskeyError as e:
-            failure = e
+        _, failure = await check_own_assertion(s, p.user.id, body.credential, _unb64(flow["challenge"]))
+        if failure is not None:
             await audit(s, "auth.mfa_failed", actor=p.user.id, ip=ip, method="passkey")
         if failure is None:
-            k.last_used_at = datetime.now(UTC)
             sess = await s.get(Session, p.session.id)
             sess.mfa_verified = True
             user = await s.get(User, p.user.id)
@@ -371,3 +379,36 @@ async def mfa_verify(body: MfaIn, request: Request) -> dict:
     if failure is not None:
         raise _rejected(failure)
     return {"ok": True, **({"deletion_cancelled": True} if cancelled else {})}
+
+
+# ---------------------------------------------------------------------------- re-authentication
+
+
+@router.post("/reauth/options")
+async def reauth_options(request: Request) -> dict:
+    """A challenge to confirm a sensitive action (deleting the account) with a passkey instead of the
+    password. Fully signed-in browser sessions only; the answer goes to that action, which checks it with
+    `check_reauth`."""
+    p = await _session_principal(request, mfa_pending_ok=False)
+    await rate_limit(f"passkey-reauth:{p.user.id}", 10, 600)
+    async with db_session(p.user.id) as s:
+        rows = list((await s.scalars(select(Passkey).where(Passkey.user_id == p.user.id))).all())
+    if not rows:
+        raise HTTPException(400, "You have no passkeys.")
+    options, challenge = wa.authentication_options(wa.relying_party(), allow=_stored(rows))
+    await auth_state.put("passkey-reauth", p.session.id, {"challenge": _b64(challenge)}, CHALLENGE_TTL_S)
+    return {"options": options}
+
+
+async def check_reauth(s, p: Principal, credential: dict[str, Any]) -> bool:
+    """Whether `credential` answers this session's re-authentication challenge with one of the user's
+    passkeys (single use: the challenge is consumed either way). User verification is required, so a
+    passkey stands for both the password and the second factor."""
+    flow = await auth_state.take("passkey-reauth", p.session.id) if p.session else None
+    if not flow:
+        return False
+    try:
+        _, failure = await check_own_assertion(s, p.user.id, credential, _unb64(flow["challenge"]))
+    except HTTPException:
+        return False
+    return failure is None

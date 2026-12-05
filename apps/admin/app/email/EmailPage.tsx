@@ -283,7 +283,12 @@ function Outbox() {
           <h2 id="outbox-h" className="text-base font-semibold">
             Outbox
           </h2>
-          <p className="mt-0.5 text-sm text-muted">Every message Virelo sends is recorded here first, then delivered with retries.</p>
+          <p className="mt-0.5 text-sm text-muted">
+            Every message Virelo sends is recorded here first, then delivered with retries.{" "}
+            {data?.some((m) => m.body_hidden)
+              ? "Message contents are hidden because email delivery is configured: they hold personal sign-in and reset links."
+              : "While no email provider is configured you can open a message to pass its link on by hand."}
+          </p>
         </div>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void reload(true)} disabled={loading}>
           {loading ? <span className="spinner" aria-hidden="true" /> : <IconRefresh size={14} />}
@@ -347,10 +352,14 @@ function Outbox() {
                     {m.to}
                   </td>
                   <td className="max-w-md">
-                    <details>
-                      <summary className="cursor-pointer">{m.subject}</summary>
-                      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 p-3 font-mono text-xs">{m.body}</pre>
-                    </details>
+                    {m.body !== null ? (
+                      <details>
+                        <summary className="cursor-pointer">{m.subject}</summary>
+                        <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 p-3 font-mono text-xs">{m.body}</pre>
+                      </details>
+                    ) : (
+                      <span>{m.subject}</span>
+                    )}
                     {m.error ? <p className="mt-1 text-xs text-danger">{m.error}</p> : null}
                   </td>
                   <td>
