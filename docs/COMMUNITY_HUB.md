@@ -225,6 +225,13 @@ secret key is restored too.
 5. **Share the index address and your fingerprint.** People add the address on their admin Hub page and,
    ideally, add your public key as *trusted* after checking the fingerprint against your README.
 
+**Example index.** The project publishes a small test index from the `gh-pages` branch of its repository:
+`https://alzywelzy.github.io/virelo/hub/index.json`, with one CC0 package, `virelo-examples` (an agent with no
+tools and a prompt library), signed by the key with fingerprint
+`73e9:3e56:5609:08a3:34c8:532f:8c6e:b771:039e:57fb:ad33:bf75:84d4:68f0:7bc6:031b`. Add it to try the Browse
+and install flow; `VIRELO_E2E_EXTERNAL=1 infrastructure/tests/e2e.sh tests/e2e/test_hub_public_index.py`
+does the whole round trip (add the index, install, uninstall, remove the index) automatically.
+
 To automate step 3, a GitHub Actions workflow can run the script on every push that changes `packages/`
 and commit `index.json`, or publish the folder with the Pages action.
 

@@ -193,6 +193,8 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey, engines, enginesError, 
   const [voices, setVoices] = useState<Voice[] | null>(null);
   const [voicesError, setVoicesError] = useState<string | null>(null);
   const [speech, setSpeech] = useState<SpeechOptions>(DEFAULT_SPEECH);
+  const [asrEngine, setAsrEngine] = useState<"default" | "whisper" | "qwen3">("default");
+  const asr = engines?.asr;
   const qwen = speech.engine === "qwen3";
   const textLimit = qwen ? (engines?.qwen3.max_text_chars ?? 2000) : 5000;
   const [busy, setBusy] = useState(false);
@@ -248,7 +250,10 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey, engines, enginesError, 
           input: qwen ? { text: text.trim(), ...qwenInput(speech) } : { text: text.trim(), voice, speed },
         };
       case "transcribe":
-        return { kind: "speech.transcribe", input: { audio_asset_id: source } };
+        return {
+          kind: "speech.transcribe",
+          input: { audio_asset_id: source, ...(asrEngine !== "default" && asr?.qwen3 ? { engine: asrEngine } : {}) },
+        };
     }
   };
 
@@ -294,6 +299,25 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey, engines, enginesError, 
             }
           />
         </Field>
+      ) : null}
+
+      {mode === "transcribe" && asr?.qwen3 ? (
+        <div>
+          <Segmented
+            label="Speech recognition"
+            value={asrEngine}
+            onChange={setAsrEngine}
+            options={[
+              { value: "default", label: `Default (${asr.default === "qwen3" ? "Qwen3-ASR" : "Whisper"})` },
+              { value: "whisper", label: "Whisper" },
+              { value: "qwen3", label: "Qwen3-ASR" },
+            ]}
+          />
+          <p className="mt-1.5 text-xs text-muted">
+            Qwen3-ASR is more accurate for many languages, Hindi and Chinese in particular, and a little slower.
+            {asr.fallback ? " For a language it does not support, Whisper is used instead." : ""}
+          </p>
+        </div>
       ) : null}
 
       {needsPrompt ? (
@@ -564,7 +588,7 @@ function StudioView({ ws }: { ws: Workspace }) {
 
   const available = kinds?.find((k) => k.kind === "image.generate")?.available ?? false;
   const speechMode = mode === "speech" && available;
-  const { engines, error: enginesError } = useEngines(speechMode);
+  const { engines, error: enginesError } = useEngines((speechMode || mode === "transcribe") && available);
   const voiceProfiles = useVoiceProfiles(ws.id, speechMode);
   const addJob = useCallback((job: Job) => setJobs((list) => [job, ...(list ?? [])]), []);
   const onDone = useCallback(() => setRefreshKey((n) => n + 1), []);

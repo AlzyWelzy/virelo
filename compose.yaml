@@ -31,6 +31,9 @@ x-backend: &backend
     VIRELO_CODING_ALLOW_NETWORK: ${VIRELO_CODING_ALLOW_NETWORK:-false}
     VIRELO_GITHUB_ENABLED: ${VIRELO_GITHUB_ENABLED:-false}
     VIRELO_GITHUB_API_URL: ${VIRELO_GITHUB_API_URL:-https://api.github.com}
+    # Every SSRF-guarded outbound connection (fetch_url, webhooks, Hub, social, OIDC, external AI) leaves
+    # through the egress proxy below, which cannot reach internal services (docs/security.md#egress-proxy).
+    VIRELO_EGRESS_PROXY: egress:3128
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
     # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
@@ -158,7 +161,15 @@ services:
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/postgres:/var/lib/postgresql
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
-    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=1GB", "-c", "wal_level=replica"]
+      # Point-in-time recovery (docs/BACKUP_AND_RESTORE.md#point-in-time-recovery): finished WAL files are
+      # archived here once backup.sh has taken a base backup; backup.sh prunes them.
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/backups/pitr:/pitr
+      - ./infrastructure/postgres/pitr.sh:/usr/local/bin/virelo-pitr:ro
+      - ./infrastructure/postgres/archive-wal.sh:/usr/local/bin/virelo-archive-wal:ro
+    # Prepares /pitr (owned by postgres), then the image's own entrypoint.
+    entrypoint: ["sh", "-c", "virelo-pitr init && exec docker-entrypoint.sh \"$$@\"", "virelo-postgres"]
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=1GB", "-c", "wal_level=replica",
+              "-c", "archive_mode=on", "-c", "archive_command=virelo-archive-wal %p %f", "-c", "archive_timeout=300"]
     shm_size: 512m
     networks: [backend]
     healthcheck:
@@ -560,6 +571,30 @@ services:
     pids_limit: 256
 
   # ---------------------------------------------------------------- application
+  # Egress proxy: only on the internet-facing `egress` network and the internal `outbound` network it shares with
+  # the api and the worker, so it cannot reach the database, model servers or other internal services.
+  egress:
+    <<: *backend
+    command: ["virelo-egress"]
+    environment:
+      VIRELO_EGRESS_ALLOW_LAN: ${VIRELO_EGRESS_ALLOW_LAN:-true}
+      VIRELO_EGRESS_BLOCKED_NETS: ${VIRELO_EGRESS_BLOCKED_NETS:-172.16.0.0/12}
+      VIRELO_LOG_LEVEL: ${VIRELO_LOG_LEVEL:-INFO}
+    volumes: []
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [egress, outbound]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3128/health',timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 10s
+    mem_limit: 256m
+    pids_limit: 128
+
   migrate:
     <<: *backend
     restart: "no"
@@ -578,7 +613,7 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
-    networks: [backend, edge, sandbox]
+    networks: [backend, edge, sandbox, outbound]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -616,7 +651,7 @@ services:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
-    networks: [backend, research, ops, sandbox]
+    networks: [backend, research, ops, sandbox, outbound]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -800,6 +835,8 @@ networks:
   egress:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }
+  # api/worker <-> egress proxy only (the proxy's other network is `egress`)
+  outbound: { name: virelo_outbound, internal: true }
   # worker <-> recovery controller only
   ops: { name: virelo_ops, internal: true }
   # recovery controller <-> its restart-only Docker socket proxy

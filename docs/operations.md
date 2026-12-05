@@ -86,7 +86,13 @@ sudo ./backup.sh --list           # list snapshots
 sudo ./backup.sh --verify         # restore the latest snapshot into a throwaway database and check it
 sudo ./backup.sh --install-timer  # daily at about 03:30 (systemd timer virelo-backup.timer)
 sudo ./backup.sh --remove-timer
+sudo ./restore.sh --pitr-list     # roll the databases back to a moment of the last 3 days:
+sudo ./restore.sh --pitr "2026-12-05 14:04 UTC"
 ```
+
+Between snapshots, PostgreSQL archives its changes continuously, so the
+databases can also be rolled back to the minute
+([BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md#point-in-time-recovery)).
 
 **What is backed up:** consistent `pg_dump`s of the `virelo`, `temporal`
 and `temporal_visibility` databases, `/srv/virelo/config`,

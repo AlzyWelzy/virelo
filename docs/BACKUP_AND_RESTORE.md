@@ -8,6 +8,10 @@ run then also copies its snapshots to a second restic repository somewhere
 else (SFTP, S3-compatible storage, Backblaze B2, a restic REST server, or
 anything rclone reaches). It is off until you configure it.
 
+Between snapshots, PostgreSQL also archives every change continuously, so the
+**databases** can be rolled back to any moment of the last three days, to the
+minute: see [point-in-time recovery](#point-in-time-recovery).
+
 Losing the whole server is covered in
 [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md). The short version of the
 commands is in [operations.md](operations.md#backups).
@@ -18,6 +22,8 @@ commands is in [operations.md](operations.md#backups).
 sudo ./backup.sh                  # back up now
 sudo ./backup.sh --list           # list snapshots
 sudo ./backup.sh --verify         # restore the latest snapshot's databases into a throwaway Postgres and compare
+sudo ./backup.sh --verify-pitr    # replay the newest base backup and all archived changes into a throwaway Postgres
+sudo ./backup.sh --pitr-list      # base backups and archived changes kept for point-in-time recovery
 sudo ./backup.sh --install-timer  # daily backup at about 03:30 (systemd timer virelo-backup.timer)
 sudo ./backup.sh --remove-timer   # stop the daily backup
 sudo ./backup.sh --offsite-setup <repo>  # copy every snapshot to an off-site restic repository from now on
@@ -33,6 +39,8 @@ sudo ./restore.sh 1a2b3c4d        # restore a specific snapshot
 sudo ./restore.sh --yes 1a2b3c4d  # ... without asking (--yes / -y may come before or after the snapshot)
 sudo ./restore.sh --offsite --list   # list the off-site snapshots
 sudo ./restore.sh --offsite latest   # restore from the off-site copy
+sudo ./restore.sh --pitr-list     # how far back the databases can be rolled back
+sudo ./restore.sh --pitr "2026-12-05 14:04 UTC"  # roll the DATABASES back to that moment
 ```
 
 `backup.sh` takes one option at a time (plus `--yes` after `--offsite-remove`). All of them except `--help`
@@ -71,7 +79,7 @@ the stack keeps running.
 | Container images, Docker configuration, systemd units | Recreated by `install.sh`. |
 | The Virelo checkout | It is a git clone; the manifest records which version made the snapshot. |
 | Your tunnel or reverse proxy (for example `/etc/cloudflared/`) and TLS certificates | Not part of Virelo. Back them up yourself, or be ready to recreate them. |
-| Database changes since the last snapshot | There is no continuous archiving. Anything written after the last backup is lost when you restore. |
+| Database changes since the last snapshot | Not in the snapshot. On the same machine, [point-in-time recovery](#point-in-time-recovery) covers them (at most about 5 minutes are at risk). After losing the machine, anything written after the last off-site copy is lost. |
 
 ## Where backups live, and the secrets you need
 
@@ -107,7 +115,11 @@ Each run:
    snapshots, and prunes the rest;
 4. runs `restic check`, and warns if it reports problems;
 5. on success, touches `/srv/virelo/backups/last-success`;
-6. with an off-site repository configured, copies the snapshots there (see
+6. takes a base backup for [point-in-time recovery](#point-in-time-recovery)
+   and prunes what is no longer needed. If that fails, the run exits with
+   status 4 after finishing everything else, and it is retried on the next
+   run;
+7. with an off-site repository configured, copies the snapshots there (see
    below). If that fails, the run exits with status 3, so the timer unit
    shows as failed, and the copy is retried on the next run. `update.sh`
    treats status 3 as a warning and carries on; any other failure stops it.
@@ -200,8 +212,10 @@ is not touched. Small differences are normal if people used Virelo since the
 snapshot.
 
 `--verify` checks only the database dumps. It does not check the files in
-the snapshot or the off-site copy. Restoring automatically once a week is
-planned, not built: run `--verify` yourself on a schedule you choose.
+the snapshot. The weekly restore test (`virelo-backup-verify.timer`, enabled
+with `--install-timer`) runs `--verify`, then the same for the off-site copy
+if there is one, then `--verify-pitr`, and touches
+`/srv/virelo/backups/last-verify-success` when all pass.
 
 ## Restore on the same machine
 
@@ -279,6 +293,82 @@ Status: the database part of the restore is exercised by `--verify`; a full
 `restore.sh` on a live installation is **not verified** yet
 ([IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md)). Try it on a test
 machine before you need it.
+
+## Point-in-time recovery
+
+Snapshots are daily. To undo a mistake made at 14:05 (a deleted workspace, a
+bad bulk change, a broken migration), you can roll the databases back to
+14:04 instead of to last night.
+
+**How it works.** PostgreSQL archives every finished WAL file (its log of
+changes), compressed, into `/srv/virelo/backups/pitr/wal/`, at least every 5
+minutes (`archive_timeout`). Each `backup.sh` run also takes a base backup
+(a copy of the whole database cluster, `pg_basebackup`) into
+`/srv/virelo/backups/pitr/base/`. A restore extracts the newest base backup
+from before the chosen moment and replays the archived changes up to it.
+Archiving starts with the first `backup.sh` run after installing or
+updating; until then nothing is kept.
+
+```sh
+sudo ./restore.sh --pitr-list
+# base 20261205T033512Z finished 2026-12-05 03:35:19 UTC (49M)
+# wal archived up to 2026-12-05 17:25:02 UTC (212 files, 41M)
+sudo ./restore.sh --pitr "2026-12-05 14:04 UTC"     # or "2026-12-05T19:34:00+05:30"
+```
+
+Without a time zone, the time is read as the server's local time; give one
+to be sure. Type `RESTORE` when asked (`--yes` skips the question).
+`restore.sh --pitr`:
+
+1. forces PostgreSQL to archive the current WAL file, so changes up to the
+   last second are included;
+2. picks the newest base backup that finished before the chosen moment;
+3. stops `web`, `admin`, `api`, `worker`, `temporal-ui`, `temporal`,
+   `grafana` and `postgres`;
+4. moves the current database directory aside (to
+   `/srv/virelo/data/postgres/19/docker.before-pitr-<time>`), extracts the
+   base backup in its place and configures recovery to the chosen moment;
+5. starts `postgres`, waits until it has replayed the changes and switched
+   to normal operation, and removes the recovery settings;
+6. starts the whole stack.
+
+Afterwards, run `sudo ./backup.sh` for a fresh base backup, and when you are
+sure everything is right, delete the old directory it printed
+(`sudo rm -rf /srv/virelo/data/postgres/19/docker.before-pitr-...`). Until
+then you can go back: stop `postgres` and move that directory back.
+
+What it does **not** do:
+
+- It rolls back **all** databases (Virelo's and Temporal's) together, not one
+  user or workspace.
+- Files in object storage (uploads, generated images, audio and video),
+  configuration and secrets stay as they are. Files uploaded after the
+  chosen moment remain in storage, unused. Files deleted after it are not
+  brought back, so a restored row can point to a file that no longer exists.
+  For a full rollback of files too, restore a snapshot instead.
+- It needs this machine's archive. The archive and base backups are not in
+  the snapshots and not copied off-site, so they do not help after losing
+  the disk or the server.
+
+**Retention and space.** `backup.sh` keeps what is needed to restore to any
+moment of the last `VIRELO_PITR_KEEP_DAYS` days (default 3, in
+`virelo.env`): the base backups from that period plus the one before it, and
+the WAL files since the oldest of them. On the reference server the base
+backup is about 50 MB and the archive grows by roughly the amount of data
+written each day. If backups stop, the archive keeps growing until the next
+one; `doctor.sh` warns when the newest base backup is more than 36 hours old,
+when nothing has been archived for 30 minutes, and when archiving fails.
+
+**Turning it off.** Set `VIRELO_PITR=false` in `virelo.env`; the next
+`backup.sh` deletes the archive and the base backups, and PostgreSQL stops
+keeping WAL.
+
+**Tests.** `sudo ./backup.sh --verify-pitr` (also part of the weekly restore
+test) replays the newest base backup and every archived change into a
+throwaway database without network and compares it with the live one.
+`infrastructure/tests/pitr.sh` runs the whole cycle (archive, base backup, a
+"mistake", recovery to the moment before it, replay to the end, pruning)
+against throwaway containers; it needs Docker but not root or a stack.
 
 ## Before you uninstall
 

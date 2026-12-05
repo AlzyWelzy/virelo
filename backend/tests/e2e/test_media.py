@@ -93,7 +93,12 @@ def test_media_flow(owner_db):  # noqa: F811
     assert all(s["parent_id"] == wav_id for s in subs)
     vtt = next(s for s in subs if s["name"] == "fox.vtt")
     assert alice.get(vtt["url"]).content.startswith(b"WEBVTT")
-    assert vtt["provenance"]["model"] == "whisper-large-v3-turbo"  # the default engine
+    # The server's default engine (VIRELO_ASR_ENGINE) made it.
+    default = alice.get("/api/voice/engines").json()["asr"]["default"]
+    assert (
+        vtt["provenance"]["model"]
+        == {"whisper": "whisper-large-v3-turbo", "qwen3": "qwen3-asr-1.7b"}[default]
+    )
     # Qwen3-ASR when it is installed and has room; otherwise Whisper, and the provenance says why.
     j = wait_job(
         alice, submit(alice, ws, "speech.transcribe", {"audio_asset_id": wav_id, "engine": "qwen3"})["id"]

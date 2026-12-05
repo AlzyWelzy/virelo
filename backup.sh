@@ -5,6 +5,8 @@
 #   sudo ./backup.sh                  # back up now
 #   sudo ./backup.sh --list           # list snapshots
 #   sudo ./backup.sh --verify         # restore the latest snapshot into a throwaway database and check it
+#   sudo ./backup.sh --verify-pitr    # replay the latest base backup and all archived WAL into a throwaway one
+#   sudo ./backup.sh --pitr-list      # base backups and archived WAL for point-in-time recovery
 #   sudo ./backup.sh --install-timer  # back up daily at ~03:30, test-restore weekly (systemd timers)
 #   sudo ./backup.sh --remove-timer
 #   sudo ./backup.sh --offsite-setup <repo>  # also copy every snapshot to an off-site restic repository
@@ -15,6 +17,11 @@
 #
 # What is backed up: all databases (consistent pg_dump), configuration, secrets (incl. the master
 # encryption key) and object storage. Not backed up: model weights (re-downloadable), metrics and logs.
+#
+# Point-in-time recovery: every run also takes a PostgreSQL base backup into $VIRELO_DATA_DIR/backups/pitr,
+# where the database archives its changes (WAL) continuously, at least every 5 minutes. The databases can then
+# be restored to any moment of the last VIRELO_PITR_KEEP_DAYS days (default 3): sudo ./restore.sh --pitr TIME.
+# This copy stays on this machine (it is not in the snapshots). VIRELO_PITR=false in virelo.env turns it off.
 #
 # Backups live on this machine under $VIRELO_DATA_DIR/backups/restic. On their own they protect against
 # mistakes and bad updates, NOT against losing the disk. With --offsite-setup, every backup run also copies its
@@ -30,6 +37,7 @@ require_root "$@"
 REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
 STAGING=$VIRELO_DATA_DIR/backups/staging
+PITR_DIR=$VIRELO_DATA_DIR/backups/pitr
 DATABASES=(virelo temporal temporal_visibility)
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
 
@@ -103,9 +111,79 @@ UNIT
   ok "Daily backup and weekly restore test enabled: systemctl list-timers 'virelo-backup*'"
 }
 
-# The weekly restore test: the local snapshot, then the off-site one if configured. Records success.
+pitr_on() { [[ -e $PITR_DIR/enabled ]]; }
+pitr() { compose exec -T -u postgres postgres virelo-pitr "$@"; }
+
+# After each backup: a base backup for point-in-time recovery, and what is no longer needed is pruned.
+pitr_backup() {
+  local days b
+  if [[ $(env_get VIRELO_PITR) == false ]]; then
+    if pitr_on; then pitr disable && ok "Point-in-time recovery turned off (VIRELO_PITR=false); its archive was removed"; fi
+    return 0
+  fi
+  days=$(env_get VIRELO_PITR_KEEP_DAYS); days=${days:-3}
+  [[ $days =~ ^[0-9]+$ ]] || { warn "VIRELO_PITR_KEEP_DAYS must be a whole number of days, not '$days'; using 3"; days=3; }
+  step "Base backup for point-in-time recovery"
+  pitr enable || return 1
+  b=$(pitr base 2>/dev/null) || return 1
+  pitr prune "$days" >/dev/null || return 1
+  ok "base backup $b ($(du -sh "$PITR_DIR/base/$b" | cut -f1)); WAL archive $(du -sh "$PITR_DIR/wal" | cut -f1)"
+  info "The databases can be restored to any moment of the last $days days: sudo ./restore.sh --pitr-list"
+}
+
+# Make the archive include everything committed so far (the current WAL file is archived when it is full,
+# or after archive_timeout). Waits up to a minute.
+pitr_flush() {
+  compose exec -T postgres psql -U virelo -d postgres -XqAtc "select pg_switch_wal()" >/dev/null || return 1
+  local _
+  for _ in $(seq 1 60); do
+    [[ $(compose exec -T postgres psql -U virelo -d postgres -XAtc \
+      "select coalesce(last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1), false) from pg_stat_archiver") == t ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# Replay the newest base backup and every archived WAL file into a throwaway database and compare it with
+# the live one: proves that point-in-time recovery would work today.
+verify_pitr() {
+  pitr_on || fail "point-in-time recovery is not enabled yet; it starts with the next sudo ./backup.sh"
+  local img base counts live state _
+  img=$(compose config --images 2>/dev/null | grep -m1 pgvector)
+  step "Verifying point-in-time recovery (base backup + archived WAL)"
+  pitr_flush || warn "the newest changes were not archived within a minute; checking with what is there"
+  base=$(pitr pick "$(date -u +%s)") || fail "no base backup yet: sudo ./backup.sh"
+  PITR_VOL="virelo-pitr-verify-$$"; PITR_PG="virelo-pitr-verify-$$"
+  trap 'docker rm -f "$PITR_PG" >/dev/null 2>&1; docker volume rm "$PITR_VOL" >/dev/null 2>&1' EXIT
+  docker volume create "$PITR_VOL" >/dev/null
+  docker run --rm --network none -v "$PITR_VOL:/var/lib/postgresql" -v "$PITR_DIR:/pitr:ro" \
+    -v "$VIRELO_ROOT/infrastructure/postgres/pitr.sh:/usr/local/bin/virelo-pitr:ro" \
+    --entrypoint virelo-pitr "$img" prepare "$base" end >/dev/null
+  docker run -d --name "$PITR_PG" --network none -e POSTGRES_USER=virelo -e POSTGRES_PASSWORD=verify \
+    -v "$PITR_VOL:/var/lib/postgresql" -v "$PITR_DIR:/pitr:ro" "$img" \
+    postgres -c archive_mode=off -c hot_standby=off >/dev/null  # no hot standby: no need to match max_connections
+  for _ in $(seq 1 1800); do
+    state=$(docker exec "$PITR_PG" psql -U virelo -d postgres -XAtc "select pg_is_in_recovery()" 2>/dev/null || true)
+    [[ $state == f ]] && break
+    [[ $(docker inspect -f '{{.State.Running}}' "$PITR_PG") == true ]] \
+      || { docker logs --tail 20 "$PITR_PG" >&2; fail "replaying the archived WAL failed"; }
+    sleep 1
+  done
+  [[ $state == f ]] || fail "replaying the archived WAL did not finish within 30 minutes"
+  counts=$(docker exec "$PITR_PG" psql -U virelo -d virelo -Atc \
+    "select (select count(*) from users)||' users, '||(select count(*) from conversations)||' conversations, '||(select count(*) from messages)||' messages'")
+  live=$(compose exec -T postgres psql -U virelo -d virelo -Atc \
+    "select (select count(*) from users)||' users, '||(select count(*) from conversations)||' conversations, '||(select count(*) from messages)||' messages'")
+  ok "base backup $base + archived WAL replay cleanly: $counts (live now: $live)"
+}
+
+# The weekly restore test: the local snapshot, then the off-site one if configured, then point-in-time
+# recovery if enabled. Records success.
 verify_scheduled() {
   ( verify_latest ) || fail "restore test of the latest local snapshot FAILED"
+  if pitr_on; then
+    ( verify_pitr ) || fail "point-in-time recovery test FAILED"
+  fi
   if offsite_configured; then
     ( verify_latest offsite ) || fail "restore test of the latest off-site snapshot FAILED"
   fi
@@ -163,6 +241,9 @@ offsite_remove() { # offsite_remove [--yes]
 case ${1:-} in
   --verify) if [[ ${2:-} == --offsite ]]; then verify_latest offsite; else verify_latest; fi; exit 0 ;;
   --verify-scheduled) verify_scheduled; exit 0 ;;
+  --verify-pitr) verify_pitr; exit 0 ;;
+  --pitr-list) pitr_on || fail "point-in-time recovery is not enabled yet; it starts with the next sudo ./backup.sh"
+               pitr list; exit 0 ;;
   --list) ensure_restic; restic snapshots; exit 0 ;;
   --offsite-setup) ensure_restic; offsite_setup "${2:-}" "$REPO" "$PASSFILE"
                    info "The next backup copies all snapshots; to do it now: sudo ./backup.sh"; exit 0 ;;
@@ -201,6 +282,8 @@ restic backup -q --tag virelo "${excludes[@]}" "${paths[@]}"
 restic forget -q --tag virelo --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
 restic check -q >/dev/null || warn "restic check reported problems: restic -r $REPO check"
 touch "$VIRELO_DATA_DIR/backups/last-success"
+pitr_failed=0
+pitr_backup || { pitr_failed=1; warn "The base backup for point-in-time recovery FAILED (the snapshot is fine); it is retried on the next run"; }
 # The id of this snapshot, for update.sh's rollback instructions.
 restic snapshots -q --tag virelo --json | jq -r 'sort_by(.time) | last | .short_id // empty' \
   >"$VIRELO_DATA_DIR/backups/last-snapshot" || true
@@ -214,3 +297,4 @@ else
   info "Repository: $REPO ($(du -sh "$REPO" | cut -f1)). It is on this machine only: set up an off-site copy"
   info "with sudo ./backup.sh --offsite-setup <repo>, or copy it and $PASSFILE elsewhere yourself."
 fi
+(( ! pitr_failed )) || exit 4

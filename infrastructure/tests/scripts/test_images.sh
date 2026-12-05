@@ -62,7 +62,7 @@ if docker compose version >/dev/null 2>&1; then
   env_set VIRELO_IMAGE_TAG 1.2.3; env_set VIRELO_PROFILES gpu
   cfg=$(compose config --format json 2>/dev/null)
   t_eq "" "$(jq -r '.services[] | select(.build != null) | .image' <<<"$cfg")" "release mode builds nothing"
-  t_eq "admin api browser comfyui migrate recovery sandbox-image sandboxd speech web worker " \
+  t_eq "admin api browser comfyui egress migrate recovery sandbox-image sandboxd speech web worker " \
     "$(jq -r '.services | to_entries[] | select(.value.image | startswith("ghcr.io/alzywelzy/virelo-")) | .key' <<<"$cfg" | LC_ALL=C sort | tr '\n' ' ')" \
     "release images for every Virelo service"
   t_eq "never" "$(jq -r '[.services[] | select(.image | startswith("ghcr.io/alzywelzy/")) | .pull_policy] | unique | join(",")' <<<"$cfg")" "compose never pulls them itself"

@@ -173,6 +173,7 @@ API reference: `/docs/api`. More: [docs/operations.md](docs/operations.md).
 - [docs/installation.md](docs/installation.md): installer flags, data layout
 - [docs/operations.md](docs/operations.md): services, updates, backups, logs, monitoring
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): symptoms, causes and fixes
+- [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md): every feature, where to find it and how to check it by hand
 - [docs/UPGRADE_GUIDE.md](docs/UPGRADE_GUIDE.md): what `update.sh` does, rollback, migrations
 - [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) and
   [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md): backups, off-site copies, rebuilding a lost host

@@ -6,6 +6,8 @@
 #   infrastructure/tests/e2e.sh tests/unit # any pytest arguments
 #   VIRELO_TESTS_DIR=/tmp/my-tests infrastructure/tests/e2e.sh tests/e2e/test_x.py
 #                                          # run a copy of backend/tests (new tests) against the stack
+#   VIRELO_E2E_EXTERNAL=1 infrastructure/tests/e2e.sh tests/e2e/test_webhook_external.py
+#                                          # opt-in tests that talk to public third-party test sites
 #
 # The e2e tests create and clean up their own @example.com accounts, so they need the database owner
 # connection that normal app containers do not get. It is passed through the environment, not argv.
@@ -17,6 +19,6 @@ args=("$@"); (( ${#args[@]} )) || args=(tests/unit tests/e2e)
 if [[ -n ${VIRELO_TESTS_DIR:-} && ! -d $VIRELO_TESTS_DIR/e2e ]]; then
   echo "VIRELO_TESTS_DIR must be a copy of backend/tests (no e2e/ in $VIRELO_TESTS_DIR)" >&2; exit 2
 fi
-compose run --rm --no-deps --user 0 -e VIRELO_DATABASE_OWNER_URL -e VIRELO_DURABILITY_TEST -e VIRELO_DURABILITY_SIGNAL \
+compose run --rm --no-deps --user 0 -e VIRELO_DATABASE_OWNER_URL -e VIRELO_DURABILITY_TEST -e VIRELO_DURABILITY_SIGNAL -e VIRELO_E2E_EXTERNAL \
   -v "${VIRELO_TESTS_DIR:-$VIRELO_ROOT/backend/tests}:/app/tests" api \
   sh -c 'uv pip install -q pytest pytest-asyncio >/dev/null 2>&1 && pytest -q -p no:cacheprovider -W ignore "$@"' _ "${args[@]}"

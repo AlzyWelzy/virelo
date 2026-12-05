@@ -18,6 +18,7 @@ import httpx2
 
 from virelo import __version__
 from virelo.agents.tools import _resolve_public
+from virelo.egress.client import dial
 from virelo.social.http import host_allowed, normalise_private_host
 
 TIMEOUT = httpx2.Timeout(120.0, connect=10.0)
@@ -45,8 +46,14 @@ class _GuardedBackend(httpcore2.AsyncNetworkBackend):
         last: Exception | None = None
         for ip in ips:
             try:
-                return await self._inner.connect_tcp(
-                    ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                return await dial(
+                    self._inner,
+                    ip,
+                    port,
+                    error=httpcore2.ConnectError,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
                 )
             except (httpcore2.ConnectError, httpcore2.ConnectTimeout, OSError) as e:
                 last = e

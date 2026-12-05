@@ -131,6 +131,32 @@ if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env ]]; then
 elif [[ -f $stamp ]]; then
   warn_ offsite "backups are on this machine only: sudo ./backup.sh --offsite-setup <repo> (docs/BACKUP_AND_RESTORE.md)"
 fi
+# Point-in-time recovery (backup.sh base backups + continuous WAL archiving). Checked inside the container:
+# the archive directory is readable only by the database user.
+if [[ $(env_get VIRELO_PITR) == false ]]; then
+  pass_ pitr "point-in-time recovery turned off (VIRELO_PITR=false)"
+elif compose exec -T postgres test -e /pitr/enabled 2>/dev/null; then
+  IFS='|' read -r arch_age arch_failing < <(compose exec -T postgres psql -U virelo -d postgres -XAtF'|' -c \
+    "select coalesce(extract(epoch from now() - last_archived_time)::int, -1),
+            coalesce(last_failed_time > coalesce(last_archived_time, 'epoch'), false) from pg_stat_archiver" 2>/dev/null)
+  newest=$(compose exec -T postgres sh -c 'ls -1 /pitr/base | grep -v partial | sort | tail -n 1' 2>/dev/null)
+  if [[ $arch_failing == t ]]; then
+    fail_ pitr "WAL archiving is failing, so recent changes cannot be recovered: compose logs postgres | grep archive"
+  elif [[ -z $arch_age || $arch_age == -1 || $arch_age -gt 1800 ]]; then
+    warn_ pitr "no WAL archived in the last 30 minutes (last: ${arch_age:-?}s ago)"
+  elif [[ -z $newest ]]; then
+    warn_ pitr "no base backup yet: sudo ./backup.sh"
+  else
+    base_age=$(( ($(date -u +%s) - $(date -u -d "${newest:0:4}-${newest:4:2}-${newest:6:2} ${newest:9:2}:${newest:11:2}:${newest:13:2}" +%s)) / 3600 ))
+    if (( base_age > 36 )); then
+      warn_ pitr "newest base backup is ${base_age}h old: sudo ./backup.sh (the WAL archive grows until the next one)"
+    else
+      pass_ pitr "WAL archived ${arch_age}s ago, newest base backup ${base_age}h ago (sudo ./restore.sh --pitr-list)"
+    fi
+  fi
+elif [[ -f $stamp ]]; then
+  warn_ pitr "point-in-time recovery starts with the next backup: sudo ./backup.sh"
+fi
 
 if (( JSON )); then
   printf '{"failures":%d,"warnings":%d,"checks":[' "$FAILS" "$WARNS"

@@ -33,6 +33,17 @@ mv "$VIRELO_ENV_FILE" "$T_TMP/env.bak"
 out=$(run restore.sh --yes latest); t_contains "run sudo ./install.sh first" "$out" "fresh machine without an install"
 mv "$T_TMP/env.bak" "$VIRELO_ENV_FILE"
 
+# restore.sh --pitr: refused until backup.sh enabled it; then times are checked before anything stops
+out=$(run restore.sh --pitr "2026-12-05 14:04 UTC"); t_contains "point-in-time recovery is not enabled" "$out" "--pitr needs it enabled"
+out=$(run restore.sh --pitr); t_contains "--pitr needs a value" "$out" "--pitr without a time"
+mkdir -p "$VIRELO_DATA_DIR/backups/pitr"; : >"$VIRELO_DATA_DIR/backups/pitr/enabled"
+out=$(run restore.sh --pitr "not a time" --yes); t_contains "cannot read the time 'not a time'" "$out" "unreadable time refused"
+out=$(run restore.sh --pitr "2099-01-01 00:00 UTC" --yes); t_contains "is in the future" "$out" "future time refused"
+out=$(run restore.sh --pitr "2026-12-05 14:04 UTC" latest); t_contains "--pitr takes no snapshot" "$out" "--pitr with a snapshot refused"
+: >"$LOG"; out=$(run restore.sh --pitr-list); t_contains "virelo-pitr list" "$(cat "$LOG")" "--pitr-list lists"
+t_not "nothing stopped by --pitr-list or refused times" grep -q " stop " "$LOG"
+rm -rf "$VIRELO_DATA_DIR/backups/pitr"
+
 # restore.sh latest: the newest snapshot of THIS host; --host picks another; none here -> the hosts found
 me=$(hostname)
 cat >"$SNAPS" <<JSON

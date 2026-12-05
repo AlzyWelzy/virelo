@@ -20,6 +20,10 @@ report a vulnerability, see [SECURITY.md](../SECURITY.md).
   host's `/run` (where `docker.sock` lives) masked by an empty tmpfs.
 - `/api/metrics` refuses any request that came through the proxy (one that
   carries `X-Forwarded-For`), so metrics are visible only to Prometheus.
+- Outbound connections to addresses that users or agents choose (web pages,
+  webhooks, Hub indexes, social servers, sign-in providers, external AI
+  providers) leave through the [egress proxy](#egress-proxy), which is not on
+  any network with internal services.
 
 ## Accounts and sessions
 
@@ -167,6 +171,53 @@ Unit tests (`backend/tests/unit/test_tools.py`) cover DNS rebinding and
 redirects to internal addresses. The agent's instructions also tell the
 model to treat fetched text as untrusted data.
 
+The same guarded connection code serves every outbound request whose
+address a user, an agent or an outside server can influence: `fetch_url` and
+the agents' HTTP tool, outgoing and alert webhooks, automation HTTP steps,
+Hub indexes and packages, link previews and social servers, OpenID Connect
+providers, GitHub, and external AI providers. Outgoing webhooks and
+automation steps may also reach hosts on the operator's own LAN (RFC 1918
+addresses that are not Virelo's own networks), over `http://` too.
+
+### Egress proxy
+
+Those connections do not leave from the api or worker container directly.
+After the checks above, the guarded connection asks **`virelo-egress`** (the
+`egress` service, built from the backend image) for a tunnel to the exact
+address it checked (`CONNECT 203.0.113.7:443`). The proxy:
+
+- runs in its own container, attached only to the internet-facing `egress`
+  network and to `outbound`, an internal network it shares with the api and
+  the worker. It is **not on the `backend` network**, so it cannot resolve or
+  reach the database, Valkey, Temporal, the model servers or any other
+  internal service, even if an address check were wrong;
+- checks the address again: public addresses, and private LAN addresses
+  unless `VIRELO_EGRESS_ALLOW_LAN=false`; never loopback, link-local, cloud
+  metadata, reserved or special ranges, its own networks, or the networks in
+  `VIRELO_EGRESS_BLOCKED_NETS` (default `172.16.0.0/12`, where Docker puts
+  Virelo's networks, so the host's own addresses on them are refused too);
+- accepts only `CONNECT` (and `GET /health`), does not look inside https
+  connections (TLS runs end to end and still verifies the host name), and
+  logs destination, bytes and duration per connection
+  (`./infrastructure/install/stack.sh logs egress`);
+- runs as an unprivileged user with a read-only root filesystem, no
+  capabilities and a 256 MB memory limit, and is health-checked and
+  restarted by the self-healing checks like the other services.
+
+The client side fails closed: when `VIRELO_EGRESS_PROXY` is set (it is, in
+`compose.yaml`) and the proxy cannot be reached, the request fails instead
+of going direct. Two kinds of connection go direct on purpose: hosts an
+administrator explicitly allowed as private (a local Mastodon or model
+server, by name), and traffic Virelo itself directs at fixed services (model
+downloads from Hugging Face, the language model, internal APIs).
+
+If your server has a LAN address that should not be reachable from
+webhooks (the server's own `192.168.x.y`, for example), add it to
+`VIRELO_EGRESS_BLOCKED_NETS` in `virelo.env`, e.g.
+`VIRELO_EGRESS_BLOCKED_NETS=172.16.0.0/12,192.168.1.10/32`, then
+`./infrastructure/install/stack.sh up egress`. Unit tests:
+`backend/tests/unit/test_egress.py`.
+
 ## Rate limits
 
 Fixed-window counters in Valkey; exceeding one returns `429`.
@@ -225,9 +276,11 @@ feed features are switched off; see [FOSS_POLICY.md](../FOSS_POLICY.md).
 
 These are open and tracked:
 
-1. **Egress.** The worker, which runs `fetch_url`, shares a network with
-   internal services. The SSRF guard blocks internal addresses, but a
-   dedicated egress proxy or network would add defence in depth.
+1. **Direct outbound traffic.** The api and the worker are still on the
+   `backend` network, which has internet access, for traffic that does not
+   take user-chosen addresses (model downloads, see above). User-chosen
+   addresses go through the [egress proxy](#egress-proxy). Code sandboxes
+   whose project allows the internet use the `egress` network directly.
 2. **Client IP behind other proxies.** Traefik passes a client-supplied
    `CF-Connecting-IP` header through. Behind Cloudflare this is safe,
    because Cloudflare overwrites it. Behind any other reverse proxy, a

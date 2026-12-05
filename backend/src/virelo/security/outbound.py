@@ -28,6 +28,8 @@ from typing import Literal
 import httpcore
 import httpx
 
+from virelo.egress.client import dial
+
 IP = ipaddress.IPv4Address | ipaddress.IPv6Address
 Net = ipaddress.IPv4Network | ipaddress.IPv6Network
 Kind = Literal["public", "lan"]
@@ -197,8 +199,14 @@ class _OutboundBackend(httpcore.AsyncNetworkBackend):
         last: Exception | None = None
         for ip in ips:
             try:
-                return await self._inner.connect_tcp(
-                    ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                return await dial(
+                    self._inner,
+                    ip,
+                    port,
+                    error=httpcore.ConnectError,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as e:
                 last = e
