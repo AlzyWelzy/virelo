@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import smtplib
 import ssl
+import unicodedata
 import uuid
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
@@ -30,8 +31,20 @@ class EmailNotConfigured(Exception):
     pass
 
 
+SUBJECT_MAX = 300  # email_outbox.subject
+
+
+def header_text(value: str, limit: int = SUBJECT_MAX) -> str:
+    """A value that goes into an email header (subject, display name): control characters, line breaks
+    included, become spaces, so text such as a workspace name can never start a new header (or make the
+    message unsendable); runs of whitespace collapse; at most `limit` characters."""
+    cleaned = "".join(" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in value or "")
+    cleaned = " ".join(cleaned.split())
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
+
+
 async def enqueue(session: AsyncSession, to: str, subject: str, body: str) -> uuid.UUID:
-    row = EmailOutbox(to_address=to, subject=subject, body_text=body)
+    row = EmailOutbox(to_address=header_text(to, 320), subject=header_text(subject), body_text=body)
     session.add(row)
     await session.flush()
     return row.id
@@ -77,7 +90,8 @@ async def deliver(cfg: dict[str, Any], secret: dict[str, Any], to: str, subject:
     if provider not in PROVIDERS:
         raise EmailNotConfigured("no email provider configured")
     from_addr = cfg.get("from_address") or cfg.get("username")
-    from_name = cfg.get("from_name", "Virelo")
+    from_name = header_text(cfg.get("from_name", "Virelo"), 200)
+    to, subject = header_text(to, 320), header_text(subject)
     if provider in ("smtp", "ses_smtp"):
         msg = EmailMessage()
         msg["From"] = formataddr((from_name, from_addr))

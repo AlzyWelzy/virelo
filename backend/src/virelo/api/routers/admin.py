@@ -7,12 +7,12 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import delete, func, or_, select
+from pydantic import BaseModel, EmailStr, StringConstraints
+from sqlalchemy import delete, func, or_, select, update
 
 from virelo.api.deps import Principal, client_ip, superadmin, valkey
 from virelo.api.routers.auth import (
@@ -26,6 +26,7 @@ from virelo.collab import notifications
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import (
+    ApiKey,
     AuditLog,
     Conversation,
     EmailOutbox,
@@ -102,11 +103,16 @@ async def user_action(
                     f"Your account on {url} is approved. Sign in: {url}/login\n",
                 )
             )
-        elif action == "reject":
-            u.status = UserStatus.rejected
-        elif action == "suspend":
-            u.status = UserStatus.suspended
+        elif action in ("reject", "suspend"):
+            u.status = UserStatus.rejected if action == "reject" else UserStatus.suspended
+            # End every way in at once, so reactivating (or approving) later doesn't bring back sessions and
+            # API keys from before.
             await s.execute(delete(Session).where(Session.user_id == u.id))
+            await s.execute(
+                update(ApiKey)
+                .where(ApiKey.user_id == u.id, ApiKey.revoked_at.is_(None))
+                .values(revoked_at=func.now())
+            )
         elif action == "reactivate":
             if u.status != UserStatus.suspended:
                 raise HTTPException(400, "Only suspended users can be reactivated.")
@@ -158,7 +164,7 @@ async def set_quotas(
 
 class InviteIn(BaseModel):
     email: EmailStr
-    name: str = ""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
     superadmin: bool = False
 
 

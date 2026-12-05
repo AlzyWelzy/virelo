@@ -14,10 +14,10 @@ import base64
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -181,7 +181,7 @@ async def register_verify(body: RegisterIn, request: Request) -> dict:
 
 
 class RenameIn(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 @router.patch("/{passkey_id}")
@@ -192,7 +192,7 @@ async def rename_passkey(
         k = await s.get(Passkey, passkey_id)
         if not k or k.user_id != p.user.id:
             raise HTTPException(404, "Not found")
-        k.name = body.name.strip()
+        k.name = body.name
         return _out(k)
 
 

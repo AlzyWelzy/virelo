@@ -6,10 +6,12 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from virelo.api.deps import (
     COOKIE,
@@ -38,6 +40,7 @@ from virelo.db.models import (
 from virelo.security import crypto, totp
 from virelo.security.passwords import hash_password, needs_rehash, password_problem, verify_password
 from virelo.security.tokens import new_api_key, new_token, token_hash
+from virelo.services import auth_state
 from virelo.services.audit import audit
 from virelo.services.email import enqueue
 from virelo.services.settings_store import get_setting
@@ -75,6 +78,20 @@ async def issue_email_token(s, user: User, purpose: TokenPurpose) -> str:
     return token
 
 
+async def _open_token(s, user: User, purpose: TokenPurpose) -> bool:
+    """Whether the user has an unused, unexpired link of this kind."""
+    return bool(
+        await s.scalar(
+            select(EmailToken.id).where(
+                EmailToken.user_id == user.id,
+                EmailToken.purpose == purpose,
+                EmailToken.used_at.is_(None),
+                EmailToken.expires_at > datetime.now(UTC),
+            )
+        )
+    )
+
+
 def link(path: str, token: str) -> str:
     return f"{get_settings().public_url.rstrip('/')}{path}?token={token}"
 
@@ -95,14 +112,18 @@ async def consume_token(s, token: str, purpose: TokenPurpose) -> User:
     return user
 
 
+def personal_workspace_name(user: User) -> str:
+    # Workspace names hold 200 characters; a long account name must not make every sign-in fail.
+    who = (user.name or user.email.split("@")[0]).strip()[:186].rstrip()
+    return f"{who}'s workspace"
+
+
 async def ensure_personal_workspace(s, user: User) -> None:
     has = await s.scalar(
         select(func.count()).select_from(WorkspaceMember).where(WorkspaceMember.user_id == user.id)
     )
     if not has:
-        ws = Workspace(
-            name=f"{(user.name or user.email.split('@')[0]).strip()}'s workspace", created_by=user.id
-        )
+        ws = Workspace(name=personal_workspace_name(user), created_by=user.id)
         s.add(ws)
         await s.flush()
         s.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=WorkspaceRole.owner))
@@ -140,6 +161,18 @@ async def notify_after_commit(outbox_ids: list[str]) -> None:
             log.warning("could not queue email %s; it stays in the outbox", oid, exc_info=True)
 
 
+TOTP_USED_TTL_S = (2 * totp.WINDOW + 2) * totp.STEP_S
+
+
+async def totp_ok(user: User, code: str) -> bool:
+    """Check an authenticator-app code against the user's stored secret, once: a code that was already
+    accepted can't be used again (someone who saw it, or a phishing proxy, can't replay it)."""
+    if not user.totp_secret_enc:
+        return False
+    step = totp.matched_step(crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}"), code)
+    return step is not None and await auth_state.claim("totp-used", f"{user.id}:{step}", TOTP_USED_TTL_S)
+
+
 def user_public(u: User) -> dict:
     return {
         "id": str(u.id),
@@ -153,6 +186,10 @@ def user_public(u: User) -> dict:
 
 
 # ---------------------------------------------------------------------------- sign-up
+
+
+# A display name: surrounding whitespace removed, and not empty once it is.
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class SignupIn(BaseModel):
@@ -170,23 +207,38 @@ async def signup(body: SignupIn, request: Request) -> dict:
     if problem := password_problem(body.password):
         raise HTTPException(400, problem)
     email = body.email.lower()
+    # Hashed whether or not the address has an account, so the response time doesn't tell.
+    password_hash = hash_password(body.password)
     outbox: list[str] = []
     async with db_session() as s:
         mode = await signup_mode(s)
         if mode == "invite":
             raise HTTPException(403, "Registration on this Virelo is by invitation only.")
-        if await s.scalar(select(User.id).where(func.lower(User.email) == email)):
-            # Same response as success: don't reveal which emails have accounts.
-            return {"status": "check_email"}
-        user = User(
-            email=email,
-            name=body.name.strip(),
-            password_hash=hash_password(body.password),
-            status=UserStatus.pending_verification,
-            signup_note=body.note.strip(),
-        )
-        s.add(user)
-        await s.flush()
+        user = await s.scalar(select(User).where(func.lower(User.email) == email).with_for_update())
+        if user is not None:
+            # Same response as success: don't reveal which emails have accounts. An address that was never
+            # confirmed and whose link has expired is signed up afresh (new password, new link); otherwise it
+            # would stay blocked for good.
+            if user.status != UserStatus.pending_verification or await _open_token(
+                s, user, TokenPurpose.verify_email
+            ):
+                return {"status": "check_email"}
+            user.password_hash = password_hash
+            user.name, user.signup_note = body.name.strip(), body.note.strip()
+        else:
+            user = User(
+                email=email,
+                name=body.name.strip(),
+                password_hash=password_hash,
+                status=UserStatus.pending_verification,
+                signup_note=body.note.strip(),
+            )
+            try:
+                async with s.begin_nested():
+                    s.add(user)
+                    await s.flush()
+            except IntegrityError:
+                return {"status": "check_email"}  # the same address signed up at the same moment
         token = await issue_email_token(s, user, TokenPurpose.verify_email)
         outbox.append(
             await send_email(
@@ -316,8 +368,7 @@ async def login_mfa(body: CodeIn, request: Request) -> dict:
             # Nothing to verify. The session is not marked verified: no factor was checked, and a session
             # flagged verified would survive the owner enrolling one later.
             return {"ok": True}
-        secret = crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}")
-        if not totp.verify(secret, body.code):
+        if not await totp_ok(user, body.code):
             await audit(s, "auth.mfa_failed", actor=user.id, ip=client_ip(request))
             raise HTTPException(401, "That code is not valid.")
         sess.mfa_verified = True
@@ -410,7 +461,10 @@ async def reset(body: ResetIn, request: Request) -> dict:
             raise HTTPException(400, "This link is invalid or has expired.")
         user = await consume_token(s, body.token, purpose)
         user.password_hash = hash_password(body.password)
-        if purpose == TokenPurpose.setup_account and not user.email_verified_at:
+        if not user.email_verified_at and user.status != UserStatus.pending_verification:
+            # The link reached the address, which proves it belongs to this person (this also lets an
+            # account an administrator approved before it was confirmed confirm it). Accounts still waiting
+            # for their sign-up confirmation finish that through the verification link.
             user.email_verified_at = datetime.now(UTC)
         await s.execute(delete(Session).where(Session.user_id == user.id))
         await audit(s, "auth.password_set", actor=user.id, ip=client_ip(request), purpose=purpose.value)
@@ -426,6 +480,8 @@ class ChangePasswordIn(BaseModel):
 async def change_password(
     body: ChangePasswordIn, request: Request, p: Principal = Depends(current_principal)
 ) -> dict:
+    if p.via_api_key or p.session is None:
+        raise HTTPException(403, "Change your password in the web app, not with an API key.")
     if problem := password_problem(body.new_password):
         raise HTTPException(400, problem)
     async with db_session() as s:
@@ -472,7 +528,7 @@ async def totp_enable(body: CodeIn, request: Request, p: Principal = Depends(_se
         user = await s.get(User, p.user.id)
         if not user.totp_secret_enc:
             raise HTTPException(400, "Start MFA setup first.")
-        if not totp.verify(crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}"), body.code):
+        if not await totp_ok(user, body.code):
             raise HTTPException(400, "That code is not valid. Check your authenticator app's time.")
         user.totp_enabled = True
         sess = await s.get(Session, p.session.id)
@@ -484,13 +540,13 @@ async def totp_enable(body: CodeIn, request: Request, p: Principal = Depends(_se
 
 @router.post("/mfa/totp/disable")
 async def totp_disable(body: CodeIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
+    if p.via_api_key:
+        raise HTTPException(403, "Turn off two-factor authentication in the web app, not with an API key.")
     if p.user.is_superadmin and not p.has_passkey:
         raise HTTPException(400, "Administrators must keep MFA enabled. Add a passkey first.")
     async with db_session() as s:
         user = await s.get(User, p.user.id)
-        if not user.totp_enabled or not totp.verify(
-            crypto.decrypt_str(user.totp_secret_enc, f"totp:{user.id}"), body.code
-        ):
+        if not user.totp_enabled or not await totp_ok(user, body.code):
             raise HTTPException(400, "That code is not valid.")
         user.totp_enabled = False
         user.totp_secret_enc = None
@@ -535,7 +591,7 @@ async def revoke_others(p: Principal = Depends(current_principal)) -> dict:
 
 
 class ApiKeyIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: Name
 
 
 def _key_out(k: ApiKey) -> dict:
