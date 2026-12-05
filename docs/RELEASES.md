@@ -1,8 +1,12 @@
 # Releases and verified images
 
-> **Status: built, not verified.** The release workflow has not run yet (no
-> version tag has been pushed), so no release images exist. Until the first
-> release, install and update from source as before.
+> **Status: partly verified (2026-12-05, with 0.1.0-rc.1).** The workflow
+> built, signed and published all nine images with attested SBOMs. The
+> installer's own verification accepted them and refused the identity of
+> another tag or repository; a stack started from them passed the chat,
+> knowledge and agent end-to-end tests. Not verified yet: a complete
+> `install.sh --use-release` on a fresh machine, and `update.sh
+> --use-release`.
 
 A Virelo release is a version tag `vMAJOR.MINOR.PATCH` on the repository.
 For each one, the release workflow (`.github/workflows/release.yml`)
