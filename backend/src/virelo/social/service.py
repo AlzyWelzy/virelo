@@ -198,6 +198,7 @@ def post_out(p: SocialPost, targets: list[SocialPostTarget]) -> dict[str, Any]:
         "link_url": p.link_url or None,
         "media": list(p.media or []),
         "status": p.status,
+        "version": p.version,
         "scheduled_at": iso(p.scheduled_at),
         "dry_run": p.dry_run,
         "via_api": p.via_api,
