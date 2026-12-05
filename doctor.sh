@@ -52,11 +52,20 @@ else pass_ mode "CPU mode (reduced features)"; fi
 
 section "Services"
 if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then
-  mapfile -t rows < <(compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null)
-  mapfile -t want < <(compose config --services 2>/dev/null | grep -vE '^(migrate|temporal-schema|temporal-namespace)$')
+  mapfile -t rows < <(compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null)
+  mapfile -t want < <(compose config --services 2>/dev/null)
+  # One-shot jobs (schema migrations, the sandbox image) run to completion: exit 0 is their healthy state.
+  oneshot='^(migrate|temporal-schema|temporal-namespace|sandbox-image)$'
   for svc in "${want[@]}"; do
     row=$(printf '%s\n' "${rows[@]}" | grep "^$svc|" | head -1)
-    state=$(cut -d'|' -f2 <<<"$row"); health=$(cut -d'|' -f3 <<<"$row")
+    state=$(cut -d'|' -f2 <<<"$row"); health=$(cut -d'|' -f3 <<<"$row"); code=$(cut -d'|' -f4 <<<"$row")
+    if [[ $svc =~ $oneshot ]]; then
+      if [[ -z $row ]]; then warn_ "$svc" "has not run yet: ./infrastructure/install/stack.sh up"
+      elif [[ $state == exited && $code == 0 ]]; then pass_ "$svc" "completed"
+      elif [[ $state == running ]]; then pass_ "$svc" "running"
+      else fail_ "$svc" "$state (exit code ${code:-?}): ./infrastructure/install/stack.sh logs --tail 50 $svc"; fi
+      continue
+    fi
     if [[ -z $row ]]; then fail_ "$svc" "not created: ./infrastructure/install/stack.sh up"
     elif [[ $state != running ]]; then fail_ "$svc" "$state: ./infrastructure/install/stack.sh logs --tail 50 $svc"
     elif [[ $health == unhealthy ]]; then fail_ "$svc" "unhealthy: ./infrastructure/install/stack.sh logs --tail 50 $svc"
