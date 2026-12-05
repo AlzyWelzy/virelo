@@ -196,6 +196,9 @@ First public version: milestones M1 to M7.
 
 ### Fixed
 
+- `install.sh --use-release` and `update.sh --use-release`: model downloads
+  stopped with "unknown flag: --no-build" (`docker compose run` has no such
+  flag). Found by testing 0.1.0-rc.1.
 - CPU mode: the embedding and reranking services were OOM-killed in a loop at
   start-up (warming up at 8,192 tokens needs more than their 6 GB limit), so
   a CPU install never became healthy. They now accept up to 2,048 tokens.

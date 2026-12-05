@@ -10,7 +10,7 @@
 #   VIRELO_IMAGE_TAG       release version without the "v", e.g. 1.2.3
 
 # `build: !reset null` is repeated in every service rather than placed in this anchor: some compose versions
-# ignore a !reset that arrives through a YAML merge key. The scripts also pass --no-build in release mode.
+# ignore a !reset that arrives through a YAML merge key. The scripts also pass --no-build to up/create in release mode.
 x-release: &release
   pull_policy: never
 

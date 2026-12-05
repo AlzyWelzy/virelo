@@ -35,7 +35,7 @@ dc() {
   local files=(-f compose.yaml)
   if [[ -s $VIRELO_ENV_FILE ]] && release_mode; then
     files+=(-f compose.release.yaml)
-    [[ ${1:-} =~ ^(up|create|run)$ ]] && set -- "$1" --no-build "${@:2}"
+    [[ ${1:-} =~ ^(up|create)$ ]] && set -- "$1" --no-build "${@:2}"  # `run` has no --no-build
   fi
   docker compose --project-directory "$ROOT" "${files[@]}" -f "$VIRELO_DATA_DIR/override.yaml" \
     --profile cpu --env-file "$VIRELO_ENV_FILE" -p virelo-cpu "$@"

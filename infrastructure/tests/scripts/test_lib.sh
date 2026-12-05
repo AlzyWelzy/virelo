@@ -79,6 +79,17 @@ env_set VIRELO_IMAGE_TAG 1.2.3
 t_ok "release mode when a tag is set" release_mode
 env_set VIRELO_IMAGE_TAG ""
 t_not "empty tag means build from source" release_mode
+# In release mode up/create get --no-build; `run` must not (docker compose run has no such flag: "unknown flag").
+t_stub docker 'echo "$*"'
+env_set VIRELO_IMAGE_TAG 1.2.3
+t_contains "-f $VIRELO_ROOT/compose.release.yaml" "$(compose_profiles cpu up -d api)" "release mode adds the release overlay"
+t_contains "up --no-build -d api" "$(compose_profiles cpu up -d api)" "release mode: up gets --no-build"
+t_contains "create --no-build" "$(compose_profiles cpu create)" "release mode: create gets --no-build"
+t_contains "run --rm --no-deps migrate" "$(compose_profiles cpu run --rm --no-deps migrate)" "release mode: run unchanged"
+t_not "release mode: run never gets --no-build" grep -q -- --no-build <<<"$(compose_profiles cpu run --rm migrate)"
+env_set VIRELO_IMAGE_TAG ""
+t_not "source mode: no --no-build" grep -q -- --no-build <<<"$(compose_profiles cpu up -d)"
+rm -f "$T_TMP/bin/docker"
 
 # CDI
 t_eq /var/run/cdi/nvidia.yaml "$CDI_RUN_SPEC" "refresh-service spec path"
