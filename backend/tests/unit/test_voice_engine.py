@@ -231,7 +231,7 @@ def test_transcribe_sends_spans_through_a_temporary_file(qwen, tmp_path):
         and load["max_mb"] == mod.NEED_MB["asr-1.7b"] + eng.cfg.qwen_vram_margin_mb
     )
     req = w.calls[-1]
-    assert req["spans"] == [[0, 40], [60, 100]] and req["language"] == "Hindi"
+    assert req["spans"] == [[0, 40], [60, 100]] and req["language"] == "Hindi" and req["pad_s"] == 1.0
     assert w.pcm == b"\x01\x00" * 100
     assert not Path(req["pcm16_path"]).exists()  # removed afterwards
 

@@ -3,7 +3,9 @@
 
 Stages (each reads/writes under DATA=/eval/data, results in /eval/out):
   prep     40 LibriSpeech test-clean clips (en) + 40 FLEURS test clips each for hi, de, zh, with references
-  whisper  POST every clip to http://speech:8000/v1/asr with its language (Virelo's real path)
+  service E  POST every clip to http://speech:8000/v1/asr with its language and engine E (whisper or qwen3):
+           Virelo's real path, including Qwen3-ASR's voice-activity segments. Writes whisper.json or
+           service-qwen3.json, with the number of segments and any fallback to Whisper.
   qwen M   transcribe every clip with Qwen3-ASR from /models/Qwen/M (transformers backend, bf16)
   score    WER per language (CER for zh) after the same normalisation for every system
 """
@@ -81,13 +83,13 @@ def prep():
     print("prepared", len(out), "clips")
 
 
-def whisper():
+def service(engine):
     res = {}
     t0 = time.perf_counter()
     for c in clips():
         boundary = "----virelo-eval"
         body = io.BytesIO()
-        for name, val in (("language", c["lang"]),):
+        for name, val in (("language", c["lang"]), ("engine", engine)):
             body.write(
                 f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode()
             )
@@ -103,10 +105,20 @@ def whisper():
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
         t = time.perf_counter()
-        d = json.load(urllib.request.urlopen(req, timeout=300))
-        res[c["id"]] = {"hyp": d.get("text", ""), "s": time.perf_counter() - t}
-    write_json(f"{OUT}/whisper.json", res, indent=1)
-    print("whisper done in", round(time.perf_counter() - t0, 1), "s")
+        with urllib.request.urlopen(req, timeout=600) as r:
+            d = json.load(r)
+            used = r.headers.get("X-Engine", "")
+        res[c["id"]] = {
+            "hyp": d.get("text", ""),
+            "s": time.perf_counter() - t,
+            "segments": len(d.get("segments") or []),
+            "engine": used,
+            "fallback": d.get("fallback"),
+        }
+    name = "whisper" if engine == "whisper" else f"service-{engine}"
+    write_json(f"{OUT}/{name}.json", res, indent=1)
+    fell = sum(1 for v in res.values() if v["fallback"])
+    print(name, "done in", round(time.perf_counter() - t0, 1), "s;", fell, "fell back to Whisper")
 
 
 def qwen(model):
@@ -186,8 +198,8 @@ if __name__ == "__main__":
     stage = sys.argv[1]
     if stage == "prep":
         prep()
-    elif stage == "whisper":
-        whisper()
+    elif stage == "service":
+        service(sys.argv[2])
     elif stage == "qwen":
         qwen(sys.argv[2])
     elif stage == "score":

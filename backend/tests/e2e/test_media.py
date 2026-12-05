@@ -93,6 +93,23 @@ def test_media_flow(owner_db):  # noqa: F811
     assert all(s["parent_id"] == wav_id for s in subs)
     vtt = next(s for s in subs if s["name"] == "fox.vtt")
     assert alice.get(vtt["url"]).content.startswith(b"WEBVTT")
+    assert vtt["provenance"]["model"] == "whisper-large-v3-turbo"  # the default engine
+    # Qwen3-ASR when it is installed and has room; otherwise Whisper, and the provenance says why.
+    j = wait_job(
+        alice, submit(alice, ws, "speech.transcribe", {"audio_asset_id": wav_id, "engine": "qwen3"})["id"]
+    )
+    assert j["status"] == "succeeded", j
+    assert "fox" in j["output"]["text"].lower() and j["output"]["language"] == "en", j["output"]
+    srt = next(
+        a
+        for i in j["output"]["asset_ids"]
+        if (a := alice.get(f"/api/assets/{i}").json())["name"] == "fox.srt"
+    )
+    assert alice.get(srt["url"]).content.startswith(b"1\n00:00:")
+    prov = srt["provenance"]
+    assert prov["model"] == "qwen3-asr-1.7b" or (
+        prov["model"] == "whisper-large-v3-turbo" and prov["fallback"]
+    ), prov
 
     # --- bounded inputs are refused before anything runs
     r = alice.post(

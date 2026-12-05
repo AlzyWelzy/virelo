@@ -61,10 +61,13 @@ asr)
   py /asr asr_eval.py prep
   py /asr asr_eval.py qwen Qwen3-ASR-1.7B
   py /asr asr_eval.py qwen Qwen3-ASR-0.6B
-  # Whisper through Virelo's own speech service, on the backend network.
-  docker run --rm --user 0 --network virelo_backend -e EVAL_DIR=/asr -v "$HERE:/scripts:ro" -v "$EVAL_ROOT/asr:/asr" \
-    python:3.12-slim python -I /scripts/asr_eval.py whisper
-  py /asr asr_eval.py score whisper Qwen3-ASR-1.7B Qwen3-ASR-0.6B
+  # Both engines through Virelo's own speech service, on the backend network (qwen3 needs Qwen3-ASR-1.7B
+  # installed; a clip it could not take falls back to Whisper and is counted).
+  for engine in whisper qwen3; do
+    docker run --rm --user 0 --network virelo_backend -e EVAL_DIR=/asr -v "$HERE:/scripts:ro" -v "$EVAL_ROOT/asr:/asr" \
+      python:3.12-slim python -I /scripts/asr_eval.py service "$engine"
+  done
+  py /asr asr_eval.py score whisper service-qwen3 Qwen3-ASR-1.7B Qwen3-ASR-0.6B
   ;;
 search)
   serve() { # name model-dir stage [qwen]

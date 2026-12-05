@@ -182,7 +182,12 @@ def _load(req: dict[str, Any]) -> dict[str, Any]:
     dtype = torch.bfloat16 if DEVICE.startswith("cuda") else torch.float32
     if _model_type(path) == "qwen3_asr":
         _stub_nagisa()
+        import logging
+
         from qwen_asr import Qwen3ASRModel
+
+        # "Setting `pad_token_id` to `eos_token_id`" on every segment batch: noise, not a problem.
+        logging.getLogger("transformers.generation.utils").setLevel(logging.ERROR)
 
         _model = Qwen3ASRModel.from_pretrained(
             path,
@@ -223,12 +228,16 @@ def _transcribe(req: dict[str, Any]) -> dict[str, Any]:
     if _model is None or _kind != "asr":
         raise ValueError("no Qwen3-ASR model is loaded")
     audio = np.fromfile(req["pcm16_path"], dtype="<i2").astype(np.float32) / 32768.0
+    pad = np.zeros(max(0, int(float(req.get("pad_s") or 0) * ASR_RATE)), dtype=np.float32)
     items = []
     for start, end in req["spans"]:
         start, end = max(0, int(start)), min(len(audio), int(end))
         if end <= start:
             raise ValueError(f"empty span {start}-{end}")
-        items.append((audio[start:end], ASR_RATE))
+        # Silence around each segment (see SPEECH_QWEN_ASR_PAD_SECONDS); timestamps are unaffected.
+        items.append(
+            (np.concatenate([pad, audio[start:end], pad]) if len(pad) else audio[start:end], ASR_RATE)
+        )
     if DEVICE.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
     t0 = time.monotonic()

@@ -57,6 +57,9 @@ class Config:
     qwen_asr_enabled: bool = _env("QWEN_ASR_ENABLED", "true").lower() in ("1", "true", "yes", "on")
     # Longest segment (subtitle cue) handed to Qwen3-ASR; voice activity detection cuts at pauses first.
     qwen_asr_segment_seconds: float = float(_env("QWEN_ASR_SEGMENT_SECONDS", "20"))
+    # Silence added before and after each segment. Cut tightly at the speech, Qwen3-ASR writes worse (numbers
+    # spelt out, more errors); with 1 s it matched or beat whole clips in all four languages measured.
+    qwen_asr_pad_seconds: float = float(_env("QWEN_ASR_PAD_SECONDS", "1.0"))
     qwen_asr_batch: int = int(_env("QWEN_ASR_BATCH", "8"))
     qwen_asr_max_new_tokens: int = int(_env("QWEN_ASR_MAX_NEW_TOKENS", "1024"))
     # How long a transcription waits for the Qwen worker (busy with speech synthesis) before using Whisper.

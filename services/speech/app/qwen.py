@@ -501,6 +501,7 @@ class QwenEngine:
                 "pcm16_path": path,
                 "spans": [[int(a), int(b)] for a, b in spans],
                 "language": language,
+                "pad_s": self.cfg.qwen_asr_pad_seconds,
             }
             # At least one second of processing time per second of audio, never less than the TTS timeout.
             timeout = max(self.cfg.qwen_timeout, audio_seconds)
