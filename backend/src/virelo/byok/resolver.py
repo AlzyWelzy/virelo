@@ -22,6 +22,10 @@ from pydantic_ai.models import Model, ModelResolutionContext
 from virelo.byok.catalog import is_ref, parse_ref
 from virelo.byok.errors import ERROR_TYPE, ExternalModelUnavailable
 
+# Imported here, not when first needed: the workflow sandbox would re-import it (and its dependencies) inside
+# the workflow otherwise. This module is imported where the agents are defined, outside any workflow.
+from virelo.byok.models import planning_model
+
 
 async def resolve(ctx: ModelResolutionContext[Any], model_id: str) -> Model | None:
     if not is_ref(model_id):
@@ -29,8 +33,6 @@ async def resolve(ctx: ModelResolutionContext[Any], model_id: str) -> Model | No
     from temporalio import activity, workflow
 
     if workflow.in_workflow():
-        from virelo.byok.models import planning_model
-
         r = parse_ref(model_id)
         return planning_model(r.kind, r.model)
     deps = ctx.deps

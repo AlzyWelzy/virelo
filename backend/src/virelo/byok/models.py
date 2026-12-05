@@ -21,8 +21,19 @@ from typing import Any
 import httpx2
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.models.mistral import MistralModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.google import GoogleProvider
+from pydantic_ai.providers.mistral import MistralProvider
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.settings import ModelSettings
+from temporalio import activity
 
 from virelo.byok.catalog import KINDS
 from virelo.byok.errors import ERROR_TYPE, friendly
@@ -40,38 +51,23 @@ def _provider_and_model(
 ) -> Model:
     spec = KINDS[kind]
     if kind in ("openai_compatible", "openai"):
-        from pydantic_ai.models.openai import OpenAIChatModel
-        from pydantic_ai.providers.openai import OpenAIProvider
-
         url = base_url if kind == "openai_compatible" else spec.endpoint
         return OpenAIChatModel(
             model, provider=OpenAIProvider(base_url=url, api_key=key or NO_KEY, http_client=client)
         )
     if kind == "anthropic":
-        from pydantic_ai.models.anthropic import AnthropicModel
-        from pydantic_ai.providers.anthropic import AnthropicProvider
-
         return AnthropicModel(
             model, provider=AnthropicProvider(api_key=key, base_url=spec.endpoint, http_client=client)
         )
     if kind == "google":
-        from pydantic_ai.models.google import GoogleModel
-        from pydantic_ai.providers.google import GoogleProvider
-
         return GoogleModel(
             model, provider=GoogleProvider(api_key=key, base_url=spec.endpoint, http_client=client)
         )
     if kind == "mistral":
-        from pydantic_ai.models.mistral import MistralModel
-        from pydantic_ai.providers.mistral import MistralProvider
-
         return MistralModel(
             model, provider=MistralProvider(api_key=key, base_url=spec.endpoint, http_client=client)
         )
     if kind == "openrouter":
-        from pydantic_ai.models.openrouter import OpenRouterModel
-        from pydantic_ai.providers.openrouter import OpenRouterProvider
-
         return OpenRouterModel(
             model, provider=OpenRouterProvider(api_key=key, base_url=spec.endpoint, http_client=client)
         )
@@ -93,8 +89,6 @@ class ExternalModel(WrapperModel):
 
     def _fail(self, e: BaseException) -> BaseException:
         msg = friendly(e, self._label, self._secret)
-        from temporalio import activity
-
         if activity.in_activity():
             from temporalio.exceptions import ApplicationError
 
