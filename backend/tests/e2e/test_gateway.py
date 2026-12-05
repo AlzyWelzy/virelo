@@ -293,9 +293,9 @@ def test_gateway(owner_db):  # noqa: F811
         assert c.post("/anthropic/v1/messages", json={"model": "virelo-coder"}).status_code == 401
 
 
-@pytest.mark.parametrize("path", ["/v1/metrics", "/metrics", "/healthz"])
-def test_gateway_internal_paths_not_public(path):
+@pytest.mark.parametrize("path", ["/v1/metrics", "/metrics", "/healthz", "/anthropic/metrics"])
+def test_no_metrics_on_the_public_entrypoint(path):
+    """Neither the gateway's nor Traefik's metrics are reachable through Traefik's public entrypoint."""
     with httpx.Client(base_url=BASE, timeout=30) as c:
         r = c.get(path)
-    # /metrics and /healthz are not routed by Traefik; /v1/metrics is not a gateway route
-    assert r.status_code in (401, 404) or "virelo_gateway" not in r.text
+    assert "virelo_gateway_" not in r.text and "traefik_" not in r.text and "go_gc_duration" not in r.text
