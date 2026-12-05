@@ -163,6 +163,19 @@ GPU with 48 GB or more. Details: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
 2× L4 and 64 GB of RAM, even with its expert layers offloaded to the CPU.
 It needs 128 GB or more of RAM, or one 80–96 GB GPU.
 
+Speech and search models were compared with newer Qwen3 models on public
+test sets ([MODEL_REGISTRY.md](../MODEL_REGISTRY.md#speech-to-text)):
+
+- **Qwen3-ASR-1.7B** transcribes more accurately than Whisper
+  large-v3-turbo, roughly halving the word error rate in Hindi (18.8 % vs
+  37.1 %). It is a candidate to replace Whisper, but the speech service does
+  not run it yet: subtitles also need its separate timestamp model.
+- **Qwen3-Embedding-0.6B** retrieves worse than BGE-M3 in English, German,
+  Hindi and Chinese, so BGE-M3 stays.
+- **Qwen3-Reranker-0.6B** ranks slightly better than bge-reranker-v2-m3
+  (+1.5 nDCG@10 on average), but the reranking server Virelo uses (TEI)
+  cannot run it yet.
+
 ## Planned
 
 | Milestone | Models |

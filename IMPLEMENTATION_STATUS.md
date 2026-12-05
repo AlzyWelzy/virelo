@@ -132,6 +132,18 @@ An adversarial pass over everything built in M1 to M7, in three areas (identity;
 | openai/gpt-oss-120b | **not feasible** | 65.8 GB of weights; does not fit 2× L4 with 64 GB RAM, even with expert layers on the CPU. Not run. |
 | cyankiwi/Qwen3.8-27B-AWQ-INT4 on one L4 | VERIFIED, **rejected** | 14.5 tok/s single stream, 52 tok/s with 4 streams, KV cache ~15.8k tokens in total. Details in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
 
+## Speech and search models
+
+Compared on GPU 1 on 2026-12-05 with `infrastructure/inference/eval` (public test sets; details in
+[MODEL_REGISTRY.md](MODEL_REGISTRY.md#speech-to-text)).
+
+| Model | Status | Result |
+|-------|--------|--------|
+| Qwen/Qwen3-ASR-1.7B vs Whisper large-v3-turbo (in use) | MEASURED, **not integrated** | Word error rate, 40 clips per language: Hindi 18.8 % vs 37.1 %, German 3.03 % vs 3.85 %, Chinese (CER) 5.97 % vs 7.50 %, English 2.04 % vs 2.17 %. 4.7 GB GPU peak. Integrating it needs a Qwen3-ASR engine in the speech service and a forced aligner for subtitle timestamps (not tested). |
+| Qwen/Qwen3-ASR-0.6B | MEASURED, not integrated | Hindi 25.1 %, German 5.13 %, Chinese 6.18 %, English 1.91 %; 1.9 GB GPU peak. |
+| Qwen/Qwen3-Embedding-0.6B vs BGE-M3 (in use) | MEASURED, **not adopted** | nDCG@10 mean 57.1 vs 59.6: worse on MIRACL in all four languages (Hindi 50.9 vs 60.3), better only on SciFact (69.6 vs 62.9). |
+| Qwen3-Reranker-0.6B vs bge-reranker-v2-m3 (in use) | MEASURED, **not adopted** | nDCG@10 mean 67.3 vs 65.8 reranking BGE-M3's top 20 (better in German, Hindi, Chinese and SciFact, slightly worse in English). TEI 1.10 cannot serve it, so it was scored with transformers. |
+
 ## Known gaps and risks (to fix next)
 
 1. **Egress for `fetch_url`.** The worker shares a network with internal services. Connections are pinned to checked public IPs, but a dedicated egress proxy or network would be defence in depth.

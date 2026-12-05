@@ -146,6 +146,14 @@ First public version: milestones M1 to M7.
   `infrastructure/tests/cpu-stack.sh`; the default CPU model is benchmarked.
   New CPU installs turn the model's thinking off (`--reasoning off`), which
   makes answers 10–100 times faster on a CPU.
+- `infrastructure/inference/eval/`: a speech and search model comparison on
+  public test sets, run beside a live install. Results in
+  `MODEL_REGISTRY.md`: Qwen3-ASR-1.7B transcribes better than Whisper
+  (Hindi word error rate 18.8 % vs 37.1 %) and is a candidate replacement;
+  BGE-M3 and bge-reranker-v2-m3 stay, as Qwen3-Embedding-0.6B retrieves
+  worse and Qwen3-Reranker-0.6B, slightly better, cannot run on TEI.
+- `infrastructure/tests/cpu-stack.sh` can run a release's signed images
+  (`VIRELO_CPU_TEST_RELEASE`), verified and pulled with the installer's code.
 
 ### Security (pre-launch hardening)
 

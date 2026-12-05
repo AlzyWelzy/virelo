@@ -55,6 +55,60 @@ its 16 threads, 8k context, `virelo-cli models bench`:
 | off (default) | 0.091 s / 0.506 s | 28.7 (1) · 12.6 (4) | 47.6 (4 streams) | 6/8 in all three runs, about 8 s for the whole check: tool loop, JSON, logic, format and translation right; two-step arithmetic wrong; the 9,000-word document does not fit in 8k tokens |
 | on | not benchmarked | — | — | 5/8 in one run, about 5 minutes: arithmetic right, but a one-sentence translation took 19–76 s and twice the thinking used up the 2,048-token reply budget, leaving an empty answer |
 
+## Speech to text
+
+Compared 2026-12-05 on GPU 1 (L4) with [infrastructure/inference/eval](infrastructure/inference/eval/README.md):
+40 LibriSpeech test-clean clips (English) and 40 FLEURS test clips each for Hindi, German and Chinese, the
+language given to every model. Word error rate after Unicode normalisation with punctuation removed;
+character error rate for Chinese. Lower is better.
+
+| Model | Licence | Weights | English WER | Hindi WER | German WER | Chinese CER | Decision |
+|-------|---------|---------|-------------|-----------|------------|-------------|----------|
+| Whisper large-v3-turbo (`mobiuslabsgmbh/faster-whisper-large-v3-turbo`, float16, through Virelo's speech service) | MIT | 1.6 GB | 2.17 % | 37.1 % | 3.85 % | 7.50 % | **Default** |
+| Qwen/Qwen3-ASR-1.7B (bf16, transformers) | Apache-2.0 | 4.4 GB; 4.7 GB GPU peak | 2.04 % | **18.8 %** | **3.03 %** | **5.97 %** | Better on every language; **candidate replacement**, not integrated |
+| Qwen/Qwen3-ASR-0.6B (bf16, transformers) | Apache-2.0 | 1.8 GB; 1.9 GB GPU peak | **1.91 %** | 25.1 % | 5.13 % | 6.18 % | Better than Whisper except on German; not integrated |
+
+Notes:
+- Hindi is the clear difference. Whisper writes Hindi phonetically and often misspells it ("सुरुबात" for
+  "शुरुआत", "सासन" for "शासन"); Qwen3-ASR-1.7B made fewer errors on 38 of the 40 Hindi clips and tied on 2.
+  Elsewhere the gains are small, and 40 clips per language cannot separate differences of a few tenths of a
+  point (English).
+- Truncated transcripts (under 85 % of the reference length) were equally rare for all three systems (3–4
+  clips, mostly the same ones), so the comparison is not skewed by output limits.
+- Speed is not comparable here: Whisper ran in Virelo's tuned CTranslate2 service (22–44× real time), Qwen3-ASR
+  with plain transformers, one clip at a time (1.7B: 5–22×, 0.6B: 8–34×; Hindi slowest). Qwen3-ASR also has a
+  vLLM backend.
+- To replace Whisper, the speech service would need a Qwen3-ASR engine, and subtitles (`.srt`/`.vtt`) need
+  segment timestamps, which Qwen3-ASR only provides with its separate forced-alignment model
+  (`Qwen/Qwen3-ForcedAligner-0.6B`, not tested). The consent check for voice cloning also transcribes with
+  Whisper.
+
+## Search (embeddings and reranking)
+
+Compared 2026-12-05 on GPU 1 with the same scripts: MIRACL (MTEB's hard-negatives dev set, 200 queries per
+language; 63k–179k passages each) in English, German, Hindi and Chinese, and SciFact (300 queries, 5,183
+abstracts). nDCG@10 in %, higher is better. The rerankers re-order BGE-M3's top 20.
+
+| Model | Licence | MIRACL en | de | hi | zh | SciFact | Mean | Decision |
+|-------|---------|-----------|----|----|----|---------|------|----------|
+| BAAI/bge-m3 (dense) | MIT | **54.9** | **57.6** | **60.3** | **62.4** | 62.9 | **59.6** | **Default** |
+| Qwen/Qwen3-Embedding-0.6B (dense, with its query instruction) | Apache-2.0 | 50.4 | 54.5 | 50.9 | 60.4 | **69.6** | 57.1 | Not adopted |
+| BGE-M3 → BAAI/bge-reranker-v2-m3 | Apache-2.0 | **62.4** | 63.3 | 67.3 | 65.6 | 70.6 | 65.8 | **Default** |
+| BGE-M3 → Qwen3-Reranker-0.6B (`tomaarsen/Qwen3-Reranker-0.6B-seq-cls`, with its prompt format) | Apache-2.0 | 61.9 | **64.9** | **70.0** | **67.8** | **72.0** | **67.3** | Not adopted for now |
+
+Notes:
+- Qwen3-Embedding-0.6B is better only on English scientific abstracts (SciFact) and worse on all four MIRACL
+  languages, most of all Hindi (−9.4); recall@20 drops from 84.4 % to 74.7 % there. It is also slower to index:
+  TEI on one L4 embedded 178–243 passages/s in English, German and Chinese, but 59 in Hindi, where its
+  tokenizer produces many more tokens (BGE-M3: 335–443 passages/s in all four). Switching the embedding
+  model would also mean re-indexing every document.
+- Qwen3-Reranker-0.6B adds 1.5 points on average (most in Hindi, +2.7) and is slightly worse in English. TEI
+  1.10, which serves Virelo's reranker, cannot run Qwen3 as a classifier ("`classifier` model type is not
+  supported for Qwen3"), so it was scored with transformers; adopting it needs another serving path. Worth
+  revisiting when TEI supports it.
+- Virelo's own search reranks up to 40 candidates from dense and keyword search combined; this test reranks
+  the dense top 20 only.
+
 ## Planned (M2/M3; GPU1)
 
 Embeddings: BGE-M3, bge-reranker-v2-m3. Image: Qwen-Image, FLUX.1-schnell (FLUX.1-dev is excluded because of

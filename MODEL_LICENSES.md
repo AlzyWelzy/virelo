@@ -54,6 +54,9 @@ is only possible from a voice profile whose speaker consented; see [docs/VOICE.m
 | --- | --- | --- | --- |
 | Qwen3.8-27B, AWQ INT4 quantisation | `cyankiwi/Qwen3.8-27B-AWQ-INT4` (base `Qwen/Qwen3.8-27B`) | Apache-2.0 (quant and base model, per their model cards) | Rejected for a single 24 GB L4: too slow and too little room for context. Measurements in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
 | gpt-oss-120b | `openai/gpt-oss-120b` | Apache-2.0 | Too large for the reference server (65.8 GB of weights, 64 GB of RAM). See [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
+| Qwen3-ASR 1.7B and 0.6B | `Qwen/Qwen3-ASR-1.7B` @ `7278e1e`, `Qwen/Qwen3-ASR-0.6B` @ `5eb1441` | Apache-2.0 | Compared with Whisper large-v3-turbo: more accurate, above all in Hindi; a candidate replacement, not integrated yet. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#speech-to-text). |
+| Qwen3-Embedding-0.6B | `Qwen/Qwen3-Embedding-0.6B` @ `97b0c61` | Apache-2.0 | Worse than BGE-M3 on multilingual retrieval. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#search-embeddings-and-reranking). |
+| Qwen3-Reranker-0.6B (sequence-classification conversion) | `tomaarsen/Qwen3-Reranker-0.6B-seq-cls` @ `6a5829f` (from `Qwen/Qwen3-Reranker-0.6B`) | Apache-2.0 | Slightly better than bge-reranker-v2-m3, but Virelo's reranking server (TEI 1.10) cannot run it. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#search-embeddings-and-reranking). |
 
 ## Deliberately not used
 
