@@ -35,9 +35,9 @@ class Config:
     # Model size for preset speakers and voice cloning ("0.6b" or "1.7b"). Voice design exists only as 1.7B.
     qwen_size: str = _env("QWEN_SIZE", "1.7b").lower()
     qwen_idle_seconds: float = float(_env("QWEN_IDLE_SECONDS", "300"))
-    # Extra free GPU memory required on top of a variant's measured need before it is loaded.
+    # Extra free GPU memory required on top of a variant's estimated need before it is loaded.
     qwen_vram_margin_mb: int = int(_env("QWEN_VRAM_MARGIN_MB", "512"))
-    # Per-variant overrides of the measured need, e.g. "1.7b-design=7000,0.6b-clone=4000".
+    # Per-variant overrides of the estimated need, e.g. "1.7b-design=7000,0.6b-clone=4000".
     qwen_vram_mb: str = _env("QWEN_VRAM_MB", "")
     qwen_max_text_chars: int = int(_env("QWEN_MAX_TEXT_CHARS", "2000"))
     # Codec frames at 12.5 per second: 4096 is about 5.5 minutes of audio.

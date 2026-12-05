@@ -33,8 +33,10 @@ REPOS = {
     "0.6b-clone": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
     "1.7b-clone": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
 }
-# GPU memory a variant needs (MB): peak of the worker process measured with nvidia-smi while generating a
-# 30-second paragraph, CUDA context included (services/speech/README.md, "Qwen3-TTS measurements").
+# GPU memory a variant needs (MB), CUDA context included. ESTIMATES, not measurements: bf16 weights (0.6B: 1.83 GB,
+# 1.7B: 3.86 GB) + speech tokenizer in bf16 (0.34 GB) + CUDA context (~0.5 GB) + generation buffers (~0.6 GB).
+# GPU 1 of the development server never had enough free memory to measure them; see docs/VOICE.md. Override
+# with SPEECH_QWEN_VRAM_MB, and measure with scripts/qwen_measure.py.
 NEED_MB = {
     "0.6b-preset": 3300,
     "1.7b-preset": 5300,

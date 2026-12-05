@@ -91,7 +91,8 @@ CATALOG: list[dict[str, Any]] = [
         notes="Fast text-to-speech, preset voices.",
     ),
     # Qwen3-TTS (services/speech, loaded on demand in a worker process; see docs/VOICE.md). Voice design exists
-    # only as 1.7B; preset speakers and cloning use SPEECH_QWEN_SIZE (0.6b or 1.7b).
+    # only as 1.7B; preset speakers and cloning use SPEECH_QWEN_SIZE (0.6b or 1.7b). vram_gb are estimates from
+    # the weight sizes (not measured; docs/VOICE.md).
     dict(
         id="qwen3-tts-1.7b-voicedesign",
         task="tts",

@@ -178,6 +178,7 @@ context length and batch size. Measured figures for the chat model are in
 | `bge-reranker-v2-m3` | reranking | TEI (`rerank`) | Yes | 1.5 GB | 2.3 GB | 1 |
 | `whisper-large-v3-turbo` | speech to text | speech service | GPU mode (`speech`) | 3 GB | 1.6 GB | 1 |
 | `kokoro-82m` | text to speech | speech service | GPU mode (`speech`) | 1 GB | 0.4 GB | 1 |
+| `qwen3-tts-*` (1.7B / 0.6B) | text to speech, voice design, cloning | speech service, loaded on demand | GPU mode (`speech`) | 5.3 / 3.3 GB (estimates, [VOICE.md](VOICE.md#gpu-memory)) | 13.6 GB (1.7b) / 9.5 GB (0.6b) | 1 |
 | `flux.1-schnell` | images | ComfyUI | GPU mode (`comfyui`) | 16 GB | 17.2 GB | 1 |
 | `qwen-image` | images | ComfyUI | GPU mode (`comfyui`) | 22 GB | 29 GB | 1 |
 | `wan2.2-ti2v-5b` | video | ComfyUI | GPU mode (`comfyui`) | 20 GB | 16 GB | 1 |
