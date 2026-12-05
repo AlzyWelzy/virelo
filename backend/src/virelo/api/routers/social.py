@@ -820,8 +820,14 @@ async def update_post(
             return await _full_post(s, post)
         if body.scheduled_at is not None and post.status != "draft":
             body.scheduled_at = _when(body.scheduled_at)  # the same rules as scheduling
+        was_scheduled = post.status == "scheduled"
+        st = await service.settings_of(s, post.workspace_id)
+        if was_scheduled and st.require_approval and role not in service.MANAGER_ROLES:
+            # A member may not leave a post scheduled where approval is required (the row policy refuses
+            # it), so it goes back for approval before any query below flushes the edit.
+            post.status = "pending_approval"
         await _apply(s, post, body, post.workspace_id)
-        if post.status == "scheduled":
+        if was_scheduled:
             targets = await service.targets_of(s, post.id)
             if not targets:
                 raise HTTPException(422, "Choose at least one account.")
@@ -834,7 +840,6 @@ async def update_post(
                     for c in bad
                 ]
                 raise HTTPException(422, " · ".join(msgs))
-            st = await service.settings_of(s, post.workspace_id)
             # Any edit of an approved post (text, accounts, time, or turning a dry run into a real post) by
             # someone who needs approval sends it back for approval.
             if service.needs_approval(st, role, post, list(accounts_by.values()), via_api=p.via_api_key):
