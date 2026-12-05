@@ -120,7 +120,10 @@ Members can choose a conversation's model; viewers cannot.
 
 Before a user's first request to any external model, Virelo asks them to confirm once that their messages
 then leave the server (see below). Until they do, chats and evaluations on an external model are refused
-with HTTP 409, code `external_ai_ack_required`. The confirmation is stored per user and audited.
+with HTTP 409, code `external_ai_ack_required`. The same holds for regenerating an answer, for a custom
+agent the assistant delegates to, for department members and for evaluations of an agent whose own model is
+external: such an agent answers "could not run" instead of reaching the provider. The confirmation is stored
+per user and audited.
 
 ## Privacy
 

@@ -132,8 +132,9 @@ encrypted at rest (AES-GCM, key derived per workspace) and is never returned by 
 - Every secret a request reads must allow the request's host, and the request must use `https://`.
   Otherwise the node fails before anything is sent. If a redirect leaves the original origin, the request's
   headers are dropped.
-- Run history shows `[secret]` in place of headers that used a secret, and redacts secret values anywhere
-  else they appear.
+- Run history shows `[secret]` in place of any header, URL path and query, or body whose template read a
+  secret (also when the template transformed it, for example `|urlencode`), shows only "details hidden" for
+  errors in such templates, and redacts secret values anywhere else they appear.
 - Anyone who can edit automations (owners, admins, members) can *use* a secret, towards its allowed hosts.
   Treat that as the boundary when you choose the hosts.
 
@@ -170,7 +171,10 @@ enabled and still has the trigger, so a stale schedule cannot run anything.
 `https://<your host>/api/hooks/whk_…`. It is shown **once**; only its SHA-256 hash is stored. You can rotate
 or revoke it in the editor.
 
-- Only POST is accepted. The body can be up to 64 KiB of JSON, form data or text.
+- Only POST is accepted. The body can be up to 64 KiB of JSON, form data or text. `NaN` and `Infinity` are
+  not JSON and are refused (400).
+- Headers whose name contains `token`, `secret`, `key`, `auth`, `password`, `session` or `cookie` (for
+  example `X-Gitlab-Token`) are not stored in the trigger payload, which every workspace member can read.
 - Unknown tokens, disabled automations and automations without a webhook trigger all get the same 404.
 - Requests are rate-limited per client address (120 a minute) and per automation (30 a minute). An
   automation has at most 5 active runs, and a workspace at most 20.
