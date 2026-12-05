@@ -85,9 +85,9 @@ export const DEFAULT_SPEECH: SpeechOptions = {
 };
 
 const DESIGN_EXAMPLES = [
-  "A calm, warm female narrator in her forties with a clear, slightly low voice.",
-  "An energetic young male sports commentator, fast and excited.",
-  "An elderly storyteller with a deep, gravelly voice who speaks slowly.",
+  { label: "Calm narrator", text: "A calm, warm female narrator in her forties with a clear, slightly low voice." },
+  { label: "Sports commentator", text: "An energetic young male sports commentator, fast and excited." },
+  { label: "Elderly storyteller", text: "An elderly storyteller with a deep, gravelly voice who speaks slowly." },
 ];
 
 /** The speech.tts input for the Qwen3-TTS options (Kokoro's fields are added by the caller). */
@@ -183,13 +183,13 @@ export function QwenFields({ value, onChange, engines, enginesError, profiles }:
             value={value.description}
             maxLength={1000}
             onChange={(e) => set({ description: e.target.value })}
-            placeholder={DESIGN_EXAMPLES[0]}
+            placeholder={DESIGN_EXAMPLES[0].text}
             required
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {DESIGN_EXAMPLES.map((ex) => (
-              <button key={ex} type="button" className="btn btn-ghost btn-sm text-left" onClick={() => set({ description: ex })}>
-                {ex.split(" with ")[0].split(",")[0]}
+              <button key={ex.label} type="button" className="btn btn-ghost btn-sm text-left" title={ex.text} onClick={() => set({ description: ex.text })}>
+                Example: {ex.label}
               </button>
             ))}
           </div>
