@@ -15,6 +15,10 @@ from pathlib import Path
 import pytest
 
 SPEECH = Path(__file__).resolve().parents[3] / "services" / "speech"
+# Needs the repository checkout: the speech service is not part of the backend image (e2e.sh runs tests there).
+pytestmark = pytest.mark.skipif(
+    not (SPEECH / "app" / "qwen.py").is_file(), reason="services/speech not present"
+)
 
 
 @pytest.fixture(scope="module")

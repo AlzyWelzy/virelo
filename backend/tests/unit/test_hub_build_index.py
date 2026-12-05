@@ -9,11 +9,15 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from virelo.hub import signing
 from virelo.hub.archive import build_package
 from virelo.hub.index import normalise_index
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "hub" / "build_index.py"
+# Needs the repository checkout: scripts/ is not part of the backend image (e2e.sh runs tests there).
+pytestmark = pytest.mark.skipif(not SCRIPT.is_file(), reason="scripts/hub/build_index.py not present")
 
 
 def _load():

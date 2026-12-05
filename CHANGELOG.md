@@ -152,6 +152,15 @@ First public version: milestones M1 to M7.
   reset when the catalog syncs.
 - Readiness (`/api/health/ready`) checks object storage.
 - `VIRELO_MAX_UPLOAD_BYTES` is passed to the backend containers.
+- Qwen3-TTS generation failed on GPU: PyTorch sent a matmul to a Triton
+  kernel that needs a C compiler at runtime; the speech image now sets
+  `TORCH_DISABLE_NATIVE_JIT=1`.
+- The speech service reserved too little GPU memory for long Qwen3-TTS
+  requests (5.3 GB estimated, 6.4 GB measured): it now reserves 6.5 GB.
+- `doctor.sh` reported the one-shot `sandbox-image` job as failed; one-shot
+  jobs now pass when they exit 0, and a failed migration is reported.
+- `inactive_profile_services` sorted in the locale's order before `comm`,
+  which compares bytes; both now use the C locale.
 
 ### Removed
 

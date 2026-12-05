@@ -133,6 +133,10 @@ def test_tracing_endpoint_must_be_local(url, ok):
 
 
 def test_tracing_off_by_default_and_refuses_remote(monkeypatch):
+    for k in ("VIRELO_OTEL_ENABLED", "VIRELO_OTEL_ENDPOINT", "VIRELO_OTEL_SAMPLE_RATIO"):
+        monkeypatch.delenv(
+            k, raising=False
+        )  # the installation's own settings (tracing is on in a running stack)
     monkeypatch.setattr(tracing, "_state", {"configured": False, "enabled": False})
     monkeypatch.setattr(tracing, "ops_settings", lambda: OpsSettings())
     assert tracing.setup_tracing("t") is False
