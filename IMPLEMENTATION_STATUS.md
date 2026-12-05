@@ -120,7 +120,7 @@ An adversarial pass over everything built in M1 to M7, in three areas (identity;
 | `restore.sh` on the live install | NOT VERIFIED | The dump/restore path is proven by `--verify`. A full in-place restore replaces live data, so it was not run. |
 | `update.sh` | VERIFIED | `sudo ./update.sh` on the server (a git checkout of this repository): backup taken, `git pull --ff-only`, host config re-applied, images rebuilt, stack restarted, doctor 0 failures. |
 | `uninstall.sh` | NOT VERIFIED | Destructive; shellcheck-clean only. |
-| CPU mode (llama.cpp) | NOT VERIFIED | Compose profile and entrypoint exist; the default GGUF path is a placeholder and has not been run. |
+| CPU mode (llama.cpp, TEI CPU) | **VERIFIED** (stack), NOT VERIFIED (`install.sh --cpu-only` on a fresh machine) | A CPU-mode stack configured like the installer's (`infrastructure/tests/cpu-stack.sh`, 8 of 16 threads) passed `test_m1_flow` (chat with a `calculate` tool call), `test_m2_flow` (knowledge indexing, reranked search, `search_knowledge` in chat) and `test_agents`. Qwen3.5-4B Q4_K_M: 28.7 tok/s for one stream, 47.6 tok/s for four; 6/8 on `qcheck.py` with thinking off. Found and fixed on the way: the CPU embedding and reranking services were OOM-killed in a loop at start-up (now `--max-batch-tokens 2048`); Virelo now reads llama.cpp's context size (`meta.n_ctx`). Switching between CPU and GPU mode is not verified. |
 | CI (GitHub Actions) | VERIFIED | All jobs green on GitHub: backend lint + unit tests, migrations + RLS on a fresh Postgres 19, web/admin typecheck + build, shellcheck + compose validation, SPDX/forbidden-content checks, source SBOM. |
 
 ## Language models

@@ -45,7 +45,15 @@ They can be reached through bring-your-own provider keys (off by default).
 
 | Model | Licence | Status |
 |-------|---------|--------|
-| ggml-org/Qwen3.5-4B-GGUF (Q4_K_M) via llama.cpp | Apache-2.0 | Default for `install.sh --cpu-only`. **Not benchmarked yet.** |
+| ggml-org/Qwen3.5-4B-GGUF (Q4_K_M) via llama.cpp | Apache-2.0 | Default for `install.sh --cpu-only`, with thinking off (`--reasoning off`). Measured below. |
+
+Measured 2026-12-05 on the reference server's CPU (AMD EPYC 9015), llama.cpp `server-b12973` pinned to 8 of
+its 16 threads, 8k context, `virelo-cli models bench`:
+
+| Thinking | TTFT (1 / 4 streams) | Decode tok/s per stream | Aggregate tok/s | `qcheck.py` |
+|----------|----------------------|-------------------------|-----------------|-------------|
+| off (default) | 0.091 s / 0.506 s | 28.7 (1) · 12.6 (4) | 47.6 (4 streams) | 6/8 in all three runs, about 8 s for the whole check: tool loop, JSON, logic, format and translation right; two-step arithmetic wrong; the 9,000-word document does not fit in 8k tokens |
+| on | not benchmarked | — | — | 5/8 in one run, about 5 minutes: arithmetic right, but a one-sentence translation took 19–76 s and twice the thinking used up the 2,048-token reply budget, leaving an empty answer |
 
 ## Planned (M2/M3; GPU1)
 

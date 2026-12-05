@@ -72,9 +72,12 @@ The installer downloads that one file from `ggml-org/Qwen3.5-4B-GGUF`
   virelo-cli models pull ggml-org/Qwen3.5-4B-GGUF --include 'Qwen3.5-4B-Q4_K_M.gguf'
 ```
 
-`VIRELO_LLM_ARGS` passes extra arguments to `llama-server`. Expect answers
-to be much slower than on a GPU. **CPU mode is not yet tested end to end,
-and this model has not been benchmarked.**
+The installer also writes `VIRELO_LLM_ARGS="--reasoning off"`: with
+thinking on, short answers take a minute or more on a CPU. `VIRELO_LLM_ARGS`
+passes extra arguments to `llama-server`. On 8 CPU threads the model
+generates about 29 tokens/s for one conversation. CPU mode is verified end to
+end ([CPU_SETUP.md](CPU_SETUP.md)); measurements in
+[MODEL_REGISTRY.md](../MODEL_REGISTRY.md#cpu-mode).
 
 ## Downloading models
 

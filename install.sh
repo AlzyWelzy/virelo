@@ -306,6 +306,9 @@ prepare_data_dirs() {
 # CPU mode: a small GGUF model served by llama.cpp
 VIRELO_LLM_GGUF=/models/ggml-org/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf
 VIRELO_LLM_MAX_LEN=8192
+# Thinking off: on a CPU it makes short answers take a minute or more and can use up the whole reply budget.
+# Remove this line for more careful (much slower) answers, e.g. arithmetic.
+VIRELO_LLM_ARGS="--reasoning off"
 LLM
     else
       cat >"$llm" <<'LLM'

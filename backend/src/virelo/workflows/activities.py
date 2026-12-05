@@ -28,7 +28,9 @@ _context_tokens: int | None = None
 
 
 async def model_context_tokens() -> int:
-    """The local model's context length in tokens, as vLLM reports it (`max_model_len`); cached."""
+    """The local model's context length in tokens, as the model server reports it; cached. vLLM reports
+    `max_model_len`; llama.cpp (CPU mode) reports `meta.n_ctx`, the context it was started with
+    (VIRELO_LLM_MAX_LEN)."""
     global _context_tokens
     if _context_tokens is None:
         import httpx
@@ -38,8 +40,12 @@ async def model_context_tokens() -> int:
             async with httpx.AsyncClient(timeout=5) as c:
                 r = await c.get(get_settings().llm_base_url.rstrip("/") + "/models")
             for m in r.json().get("data") or []:
-                if isinstance(m, dict) and isinstance(m.get("max_model_len"), int):
-                    found = max(found, m["max_model_len"])
+                if not isinstance(m, dict):
+                    continue
+                meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+                for n in (m.get("max_model_len"), meta.get("n_ctx")):
+                    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                        found = max(found, n)
         except Exception as e:  # model server starting or unreachable: assume the small default this time
             log.info("could not read the model's context length: %s", e)
             return DEFAULT_CONTEXT_TOKENS

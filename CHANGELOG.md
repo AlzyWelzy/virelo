@@ -141,6 +141,11 @@ First public version: milestones M1 to M7.
   jobs (`COMFYUI_IDLE_FREE_MINUTES`, 0 = never). It used to hold about 20 GB
   of RAM indefinitely after a video job; the first image after an idle period
   now takes about 14 s longer while the model reloads.
+- CPU mode verified end to end (chat with tools, knowledge base, agents) on
+  a CPU-mode stack run beside the GPU install with the new
+  `infrastructure/tests/cpu-stack.sh`; the default CPU model is benchmarked.
+  New CPU installs turn the model's thinking off (`--reasoning off`), which
+  makes answers 10–100 times faster on a CPU.
 
 ### Security (pre-launch hardening)
 
@@ -180,6 +185,12 @@ First public version: milestones M1 to M7.
 
 ### Fixed
 
+- CPU mode: the embedding and reranking services were OOM-killed in a loop at
+  start-up (warming up at 8,192 tokens needs more than their 6 GB limit), so
+  a CPU install never became healthy. They now accept up to 2,048 tokens.
+- CPU mode: the chat history budget now follows llama.cpp's context size
+  (`meta.n_ctx`); before, Virelo assumed 8,192 tokens whatever
+  `VIRELO_LLM_MAX_LEN` said.
 - Pre-launch hardening: workspace membership races, last-owner removal, files
   left behind by deleted workspaces, TOTP codes reusable within their window,
   email header injection, chat runs left active after a cancelled workflow,

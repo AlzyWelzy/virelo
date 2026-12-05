@@ -5,11 +5,13 @@ embedding and reranking models on the CPU build of Text Embeddings
 Inference. Everything else (accounts, workspaces, admin console, email,
 monitoring, backups) is the same code as in GPU mode.
 
-> **Status: NOT VERIFIED.** CPU mode is built (a compose profile, an
-> entrypoint, the installer path and a default model), but it has not been
-> run end to end, and the default model has not been benchmarked
-> ([IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md)). Expect rough
-> edges, and please report what you find ([SUPPORT.md](../SUPPORT.md)).
+> **Status: verified on 2026-12-05**, with the CPU services pinned to 8 of the
+> reference server's 16 threads (AMD EPYC 9015): chat with tool calls, the
+> knowledge base and agents pass their end-to-end tests
+> ([IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md)). The installer's
+> CPU path itself (`install.sh --cpu-only` on a fresh machine) has not been
+> run; the stack it configures has. Please report what you find
+> ([SUPPORT.md](../SUPPORT.md)).
 
 ## Install
 
@@ -31,6 +33,9 @@ Compared with GPU mode, the installer:
   # CPU mode: a small GGUF model served by llama.cpp
   VIRELO_LLM_GGUF=/models/ggml-org/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf
   VIRELO_LLM_MAX_LEN=8192
+  # Thinking off: on a CPU it makes short answers take a minute or more and can use up the whole reply budget.
+  # Remove this line for more careful (much slower) answers, e.g. arithmetic.
+  VIRELO_LLM_ARGS="--reasoning off"
   ```
 
 - downloads that one file from `ggml-org/Qwen3.5-4B-GGUF` (about 2.7 GB),
@@ -47,7 +52,7 @@ disk guideline still applies even though the models are smaller.
 | Service | Image | Notes |
 | --- | --- | --- |
 | `llm-cpu` | `ghcr.io/ggml-org/llama.cpp:server` | `llama-server` with the GGUF from `llm.env`, using every core (`-t $(nproc)`), 8k context, `--jinja` chat templates. Served as `virelo-chat` on the internal name `llm`. Health check allows 5 minutes to start. |
-| `embed-cpu`, `rerank-cpu` | `ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.0` | BGE-M3 and bge-reranker-v2-m3, on the internal names `embed` and `rerank`. 6 GB memory limit each. |
+| `embed-cpu`, `rerank-cpu` | `ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.0` | BGE-M3 and bge-reranker-v2-m3, on the internal names `embed` and `rerank`. 6 GB memory limit each; inputs are limited to 2,048 tokens (`--max-batch-tokens 2048`, about 4 GB each after start-up), because warming up at the models' full 8,192 tokens needs more than 6 GB on a CPU. Knowledge chunks are about 600 tokens. |
 
 Not started in CPU mode: `llm` (vLLM), `embed`, `rerank` and
 `dcgm-exporter`. All other services are the same as in GPU mode.
@@ -57,10 +62,11 @@ Not started in CPU mode: `llm` (vLLM), `embed`, `rerank` and
 | Feature | CPU mode |
 | --- | --- |
 | Accounts, MFA, workspaces, admin console, email, audit log | Same code as GPU mode, where it is verified. Not separately tested in CPU mode. |
-| Chat with tools | Built, **not verified**. Much slower than a GPU, and an 8k-token context instead of 64k. Tool calling with this model and llama.cpp has not been checked; a model without working tool calls answers but cannot use tools. |
-| Knowledge base (indexing and search) | Built, **not verified** on CPU. Indexing is slower; embedding and the chat model compete for the same cores. |
+| Chat with tools | **Verified** (end-to-end test with a `calculate` tool call). On 8 threads: about 29 tokens/s for one conversation, 48 tokens/s in total for four. Context is 8k tokens instead of 64k: older turns of a long conversation are left out to fit (Virelo reads the size from llama.cpp), and a single message longer than that is refused. |
+| Knowledge base (indexing and search) | **Verified** (end-to-end test: indexing, hybrid search with reranking, and a `search_knowledge` tool call in chat). Embedding and the chat model compete for the same cores. |
+| Agents (approvals, delegation) | **Verified** (end-to-end test). |
 | Durable runs, backups, updates, monitoring | Same as GPU mode. Grafana's GPU panels stay empty. |
-| `virelo-cli models bench` | Works against the CPU model; no published numbers yet. |
+| `virelo-cli models bench` | Works; numbers in [MODEL_REGISTRY.md](../MODEL_REGISTRY.md#cpu-mode). |
 | Image, video and speech generation | Not available in either mode in this version. |
 
 ## Changing the model
@@ -78,6 +84,31 @@ sudoedit /srv/virelo/config/llm.env          # VIRELO_LLM_GGUF=/models/<org>/<na
 `VIRELO_LLM_MAX_LEN` sets the context length and `VIRELO_LLM_ARGS` passes
 extra arguments to `llama-server`. Check the model's licence first
 ([MODEL_LICENSES.md](../MODEL_LICENSES.md)). More: [models.md](models.md).
+
+## Answer quality
+
+With thinking off (the default above), Qwen3.5-4B answered 6 of 8 quick
+checks ([`qcheck.py`](../infrastructure/inference/qcheck.py)) in about 8
+seconds in total: tool calls, JSON, logic, formatting and translation were
+right; it got a two-step arithmetic question wrong, and a 9,000-word document
+does not fit in 8k tokens. With thinking on, the arithmetic was right but a
+one-sentence translation took 19 to 76 seconds, and twice the thinking used
+up the whole reply budget, leaving an empty answer. To turn thinking back on,
+remove the `VIRELO_LLM_ARGS` line and restart `llm-cpu`.
+
+## Testing CPU mode on a GPU machine
+
+[`infrastructure/tests/cpu-stack.sh`](../infrastructure/tests/cpu-stack.sh)
+starts a throwaway CPU-mode stack next to a running install (compose project
+`virelo-cpu`, front door on `127.0.0.1:8090`, its own networks, database and
+secrets; only the models directory is shared), then runs backend tests
+against it:
+
+```sh
+infrastructure/tests/cpu-stack.sh setup && infrastructure/tests/cpu-stack.sh up
+infrastructure/tests/cpu-stack.sh e2e tests/e2e/test_m1_flow.py tests/e2e/test_m2_flow.py tests/e2e/test_agents.py
+infrastructure/tests/cpu-stack.sh purge
+```
 
 ## Updating a `--cpu-only` install on GPU hardware
 

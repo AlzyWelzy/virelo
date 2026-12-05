@@ -235,6 +235,20 @@ async def test_model_context_length_comes_from_the_model_server(monkeypatch):
     monkeypatch.setattr(activities, "_context_tokens", None)
     assert await activities.model_context_tokens() == 65536
 
+    # llama.cpp (CPU mode) has no max_model_len; it reports the context it was started with as meta.n_ctx
+    # (n_ctx_train is the model's training maximum, not what the server accepts).
+    def llamacpp(request):
+        meta = {"n_ctx": 4096, "n_ctx_train": 262144, "n_vocab": 248320}
+        return httpx.Response(
+            200, json={"data": [{"id": "virelo-chat", "owned_by": "llamacpp", "meta": meta}]}
+        )
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(llamacpp), **kw)
+    )
+    monkeypatch.setattr(activities, "_context_tokens", None)
+    assert await activities.model_context_tokens() == 4096
+
     def down(request):
         raise httpx.ConnectError("down")
 
