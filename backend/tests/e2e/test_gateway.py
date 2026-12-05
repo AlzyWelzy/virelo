@@ -231,11 +231,13 @@ def test_gateway(owner_db):  # noqa: F811
 
     # --- the request log: rows with tokens and timing; each user sees only their own
     time.sleep(1)
-    rows = owner_db.execute(
-        text("SELECT protocol, alias, status_code, prompt_tokens, completion_tokens, ttft_ms, client, tool_calls "
-             "FROM gateway_requests g JOIN api_keys k ON k.id = g.key_id WHERE k.key_hash = encode(sha256(:k), 'hex')"),
-        {"k": key.encode()},
-    ).all()  # fmt: skip
+    with owner_db.begin() as db:
+        rows = db.execute(
+            text("SELECT protocol, alias, status_code, prompt_tokens, completion_tokens, ttft_ms, client, tool_calls "
+                 "FROM gateway_requests g JOIN api_keys k ON k.id = g.key_id "
+                 "WHERE k.key_hash = encode(sha256(:k), 'hex')"),
+            {"k": key.encode()},
+        ).all()  # fmt: skip
     protocols = {r.protocol for r in rows}
     assert {"openai_chat", "openai_responses", "anthropic", "embeddings", "rerank"} <= protocols, protocols
     ok = [r for r in rows if r.status_code == 200 and r.protocol == "openai_chat"]
@@ -275,13 +277,12 @@ def test_gateway(owner_db):  # noqa: F811
         )
 
     # --- expiry and revocation take effect within the cache time
-    owner_db.execute(
-        text(
-            "UPDATE api_keys SET expires_at = now() - interval '1 minute' WHERE key_hash = encode(sha256(:k), 'hex')"
-        ),
-        {"k": only_embed.encode()},
-    )
-    owner_db.commit()
+    with owner_db.begin() as db:
+        db.execute(
+            text("UPDATE api_keys SET expires_at = now() - interval '1 minute' "
+                 "WHERE key_hash = encode(sha256(:k), 'hex')"),
+            {"k": only_embed.encode()},
+        )  # fmt: skip
     kid = next(k["id"] for k in alice.get("/api/auth/api-keys").json() if k["kind"] == "inference"
                and k["allowed_protocols"] == ["anthropic"])  # fmt: skip
     assert alice.delete(f"/api/auth/api-keys/{kid}").status_code == 204
