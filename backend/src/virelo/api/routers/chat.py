@@ -197,6 +197,36 @@ async def _admit(s, p: Principal) -> None:
             raise HTTPException(429, "Your daily token allowance on this installation is used up.")
 
 
+async def _model_for_turn(s, c: Conversation, p: Principal):
+    """The model this turn uses (docs/EXTERNAL_PROVIDERS.md); the local model unless the conversation, its agent
+    or the workspace chose an external one. An explicit choice that is not usable now is refused clearly, and
+    nothing goes to an external model before the user acknowledged once that messages then leave the server."""
+    from virelo.byok.errors import ExternalModelUnavailable
+    from virelo.byok.service import effective_for_conversation, has_acknowledged
+
+    try:
+        choice = await effective_for_conversation(s, c)
+    except ExternalModelUnavailable as e:
+        raise HTTPException(
+            409,
+            {
+                "code": "external_model_unavailable",
+                "message": f"{e} Choose another model for this conversation, for example the local model.",
+            },
+        ) from e
+    if choice.external and not await has_acknowledged(s, p.user.id):
+        raise HTTPException(
+            409,
+            {
+                "code": "external_ai_ack_required",
+                "message": f"This conversation uses {choice.label}, an external model: your messages, the "
+                "conversation history and tool results are sent to that provider. Confirm once that you "
+                "understand this, then send again.",
+            },
+        )
+    return choice
+
+
 @router.post("/conversations/{conv_id}/messages", status_code=201)
 async def send_message(
     conv_id: uuid.UUID, body: MessageIn, p: Principal = Depends(current_principal)
@@ -218,12 +248,13 @@ async def send_message(
                 409, "Wait for the current answer to finish (or stop it) before sending another message."
             )
         await _admit(s, p)
+        choice = await _model_for_turn(s, c, p)
         run = Run(
             workspace_id=c.workspace_id,
             conversation_id=c.id,
             kind="chat",
             created_by=p.user.id,
-            model=st.llm_model,
+            model=choice.usage_label or st.llm_model,
         )
         s.add(run)
         await s.flush()
@@ -250,6 +281,8 @@ async def send_message(
                 workspace_id=str(c.workspace_id),
                 conversation_id=str(c.id),
                 user_id=str(p.user.id),
+                model=choice.ref,
+                model_usage=choice.usage_label if choice.external else "",
             ),
             id=run.workflow_id,
             task_queue=st.temporal_task_queue,

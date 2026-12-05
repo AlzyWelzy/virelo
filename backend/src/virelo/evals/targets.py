@@ -31,6 +31,9 @@ class Target(BaseModel):
     k: int = Field(default=5, ge=1, le=20)
     collection_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
     rerank: bool = True
+    # One of the workspace's external models (docs/EXTERNAL_PROVIDERS.md) instead of the local model (or, for an
+    # agent target, instead of the agent's own model). None: the local model (or the agent's configuration).
+    model_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Target:
@@ -48,6 +51,8 @@ class Target(BaseModel):
             self.agent = None
         if self.type != "knowledge":
             self.collection_ids = None
+        else:
+            self.model_id = None
         return self
 
     def label(self) -> str:
@@ -109,6 +114,7 @@ def eval_chat_agent():
         from virelo.agents.knowledge_tools import search_knowledge
         from virelo.agents.specialists import delegate
         from virelo.agents.tools import ALL_TOOLS
+        from virelo.byok.resolver import byok_capability
         from virelo.research.tools import RESEARCH_TOOLS
 
         _eval_chat_agent = Agent(
@@ -118,6 +124,7 @@ def eval_chat_agent():
             instructions=INSTRUCTIONS,
             tools=[*ALL_TOOLS, *RESEARCH_TOOLS, search_knowledge, delegate],
             model_settings=chat_agent.model_settings,
+            capabilities=[byok_capability()],
         )
     return _eval_chat_agent
 
@@ -166,6 +173,8 @@ def describe(target: Target, agent_spec: Any = None) -> dict[str, Any]:
 
     s = get_settings()
     info: dict[str, Any] = {"target": target.model_dump(mode="json"), "llm_model": s.llm_model}
+    if agent_spec is not None and getattr(agent_spec, "model_usage", "") and target.model_id is None:
+        info["external_model"] = agent_spec.model_usage
     if target.type == "agent":
         if agent_spec is not None:
             info.update(describe_agent(agent_spec))
@@ -217,6 +226,18 @@ async def run_target(target: Target, user_id: uuid.UUID, workspace_id: uuid.UUID
     return out
 
 
+async def external_choice(target: Target, user_id: uuid.UUID, workspace_id: uuid.UUID):
+    """The external model the target uses (byok.service.Choice), or None for the local model. Raises
+    ExternalModelUnavailable when the chosen model cannot be used now."""
+    if target.model_id is None:
+        return None
+    from virelo.byok.service import resolve_model
+    from virelo.db import db_session
+
+    async with db_session(user_id) as s:
+        return await resolve_model(s, workspace_id, target.model_id, source="evaluation")
+
+
 async def _run(target: Target, user_id: uuid.UUID, workspace_id: uuid.UUID, prompt: str) -> Outcome:
     if target.type == "knowledge":
         from virelo.db import db_session
@@ -253,22 +274,42 @@ async def _run(target: Target, user_id: uuid.UUID, workspace_id: uuid.UUID, prom
     # No run_id: nobody can approve a tool call during an evaluation, so calls that need approval are denied
     # (agents/custom.py ask_for_approval) instead of waiting.
     deps = ChatDeps(user_id=str(user_id), workspace_id=str(workspace_id))
+    from virelo.byok.errors import ExternalModelUnavailable
+
+    try:
+        choice = await external_choice(target, user_id, workspace_id)
+    except ExternalModelUnavailable as e:
+        return Outcome(error=str(e))
+    model_ref, model_usage = (choice.ref, choice.usage_label) if choice else ("", "")
     if target.type == "agent":
         from virelo.agents import custom
 
         res = await load_agent(user_id, workspace_id, target.agent or "")
         if res.spec is None:
             return Outcome(error=res.error or "The agent is not available.")
+        if not model_ref and res.spec.model_error:
+            return Outcome(error=res.spec.model_error)
+        if not model_ref:
+            model_ref, model_usage = res.spec.model, res.spec.model_usage
         custom.apply_spec(deps, res.spec)
         result = await custom.custom_sub_agent.run(
-            prompt, deps=deps, usage_limits=limits, model_settings=custom.model_settings_for(res.spec)
+            prompt,
+            deps=deps,
+            usage_limits=limits,
+            model_settings=custom.model_settings_for(res.spec),
+            **({"model": model_ref} if model_ref else {}),
         )
     else:
         if target.type == "chat":
             # The workspace's custom agents and departments, as the supervisor sees them in chat.
             deps.roster = await load_roster(user_id, workspace_id)
-        result = await _agent_for(target).run(prompt, deps=deps, usage_limits=limits)
+        result = await _agent_for(target).run(
+            prompt, deps=deps, usage_limits=limits, **({"model": model_ref} if model_ref else {})
+        )
     u = result.usage
+    by_model = dict(deps.model_tokens)
+    if model_usage:
+        by_model[model_usage] = by_model.get(model_usage, 0) + u.input_tokens + u.output_tokens
     return Outcome(
         output=str(result.output),
         usage={
@@ -277,6 +318,7 @@ async def _run(target: Target, user_id: uuid.UUID, workspace_id: uuid.UUID, prom
             "requests": u.requests + deps.sub_requests,
             "tool_calls": u.tool_calls,
             "delegations": deps.delegations,
+            **({"by_model": by_model} if by_model else {}),
         },
         trace=_trace(result.new_messages()),
     )

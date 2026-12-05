@@ -39,6 +39,7 @@ from virelo.agents.common import build_model, make_durability
 from virelo.agents.deps import ChatDeps
 from virelo.agents.limits import MAX_ASSIGNMENTS, MAX_DEPTH, SUB_REQUESTS, SUB_TOOL_CALLS
 from virelo.agents.spec import AgentSpec, InvocationRecord, SpecRequest, SpecResult
+from virelo.byok.resolver import byok_capability
 from virelo.config import get_settings
 
 # The chat's Workflow Stream topic (same value as virelo.agents.chat.EVENT_TOPIC, which imports this module).
@@ -174,6 +175,8 @@ async def run_custom(parent: ChatDeps, spec: AgentSpec, task: str, mode: str) ->
     returned as text for the caller to handle, never raised: one failing agent does not fail the turn.
     """
     deps = sub_deps(parent, spec)
+    if spec.model_error:  # an explicitly configured external model never silently becomes the local one
+        return f"The agent {spec.name} could not run: {spec.model_error}"
     started = now()
     rec = InvocationRecord(
         workspace_id=parent.workspace_id,
@@ -192,18 +195,25 @@ async def run_custom(parent: ChatDeps, spec: AgentSpec, task: str, mode: str) ->
             deps=deps,
             usage_limits=UsageLimits(request_limit=SUB_REQUESTS, tool_calls_limit=SUB_TOOL_CALLS),
             model_settings=model_settings_for(spec),
+            **({"model": spec.model} if spec.model else {}),
         )
     except Exception as e:
-        rec.latency_ms, rec.error = _elapsed_ms(started), f"{type(e).__name__}: {e}"
+        from virelo.byok.errors import describe_failure
+
+        rec.latency_ms, rec.error = _elapsed_ms(started), describe_failure(e)
         rec.requests, rec.input_tokens, rec.output_tokens = (
             deps.sub_requests,
             deps.sub_input_tokens,
             deps.sub_output_tokens,
         )
         await record(rec)
-        _tally(parent, deps.sub_requests, deps.sub_input_tokens, deps.sub_output_tokens)
-        return f"The agent {spec.name} could not finish: {type(e).__name__}: {e}"
+        _tally(parent, deps.sub_requests, deps.sub_input_tokens, deps.sub_output_tokens, deps.model_tokens)
+        return f"The agent {spec.name} could not finish: {rec.error}"
     u = result.usage
+    if spec.model_usage:
+        deps.model_tokens[spec.model_usage] = (
+            deps.model_tokens.get(spec.model_usage, 0) + u.input_tokens + u.output_tokens
+        )
     rec.status, rec.latency_ms = "succeeded", _elapsed_ms(started)
     rec.requests, rec.tool_calls = u.requests, u.tool_calls
     rec.input_tokens, rec.output_tokens = u.input_tokens, u.output_tokens
@@ -213,15 +223,20 @@ async def run_custom(parent: ChatDeps, spec: AgentSpec, task: str, mode: str) ->
         u.requests + deps.sub_requests,
         u.input_tokens + deps.sub_input_tokens,
         u.output_tokens + deps.sub_output_tokens,
+        deps.model_tokens,
     )
     label = f"{spec.name} ({spec.department} department)" if spec.department else spec.name
     return f"[{label}]\n{result.output}"
 
 
-def _tally(parent: ChatDeps, requests: int, inp: int, out: int) -> None:
+def _tally(
+    parent: ChatDeps, requests: int, inp: int, out: int, model_tokens: dict[str, int] | None = None
+) -> None:
     parent.sub_requests += requests
     parent.sub_input_tokens += inp
     parent.sub_output_tokens += out
+    for label, n in (model_tokens or {}).items():
+        parent.model_tokens[label] = parent.model_tokens.get(label, 0) + n
 
 
 async def _assign(ctx: RunContext[ChatDeps], member: str, task: str) -> str:
@@ -329,6 +344,7 @@ def make_custom_agent(name: str, event_topic: str | None, model: Any = None) -> 
             HandleDeferredToolCalls(
                 ask_for_approval, id="approvals", name="tool_approval", timeout=APPROVAL_TIMEOUT
             ),
+            byok_capability(),  # an agent may be configured with a workspace's external model
         ],
         model_settings={"max_tokens": s.agent_max_output_tokens, "temperature": 0.4},
     )

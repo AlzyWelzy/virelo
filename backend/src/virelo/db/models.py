@@ -450,6 +450,7 @@ WORKSPACE_SCOPED_TABLES = (
 from virelo.db import models_admin as _models_admin  # noqa: F401  (evaluation lab tables)
 from virelo.db import models_agents as _models_agents  # noqa: F401  (registers agent tables)
 from virelo.db import models_automation as _models_automation  # noqa: F401  (registers automation tables)
+from virelo.db import models_byok as _models_byok  # noqa: F401  (bring-your-own-key external providers)
 from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
 from virelo.db import models_creative as _models_creative  # noqa: F401  (brand kits, video projects)

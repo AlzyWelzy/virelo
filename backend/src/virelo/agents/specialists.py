@@ -31,6 +31,7 @@ from virelo.agents.knowledge_tools import search_knowledge
 from virelo.agents.limits import MAX_DELEGATIONS, SUB_REQUESTS, SUB_TOOL_CALLS
 from virelo.agents.spec import DEPT_PREFIX, InvocationRecord
 from virelo.agents.tools import calculate, current_datetime, fetch_url
+from virelo.byok.resolver import byok_capability
 from virelo.config import get_settings
 from virelo.research.tools import RESEARCH_TOOLS
 
@@ -130,7 +131,8 @@ def _make(spec: Specialist) -> Agent[ChatDeps, str]:
         deps_type=ChatDeps,
         instructions=f"{spec.instructions}\n{UNTRUSTED}\nFormat answers in Markdown.",
         tools=spec.tools,
-        capabilities=[make_durability()],
+        # In chat, specialists always run on the local model; an evaluation may run one on a workspace model.
+        capabilities=[make_durability(), byok_capability()],
         model_settings={"max_tokens": s.agent_max_output_tokens, "temperature": 0.4},
     )
 

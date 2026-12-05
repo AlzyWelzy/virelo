@@ -24,6 +24,10 @@ class ChatTurnInput:
     workspace_id: str
     conversation_id: str
     user_id: str
+    # An external model chosen for this turn (docs/EXTERNAL_PROVIDERS.md): its model ref
+    # (`byok:<kind>:<provider id>:<model>`, never a key) and usage label. Empty: the local model.
+    model: str = ""
+    model_usage: str = ""
 
 
 @dataclass
@@ -133,21 +137,26 @@ async def save_chat_turn(res: TurnResult) -> None:
         ws_id = run.workspace_id
         event = {**_run_event(run, "succeeded"), "output": res.output[:16000]}
     await emit_event(ws_id, "run.succeeded", event)
-    # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server.
+    # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server. Tokens of
+    # external models are recorded under their own label (`ext:<kind>:<model>`), the rest under the local model.
     from virelo.services.assets import record_usage
 
     tokens = int(res.usage.get("input_tokens") or 0) + int(res.usage.get("output_tokens") or 0)
+    by_model = {str(k): int(v) for k, v in (res.usage.get("by_model") or {}).items() if int(v or 0) > 0}
+    local = max(0, tokens - sum(by_model.values()))
+    rows = [*by_model.items(), *([(get_settings().llm_model, local)] if local or not by_model else [])]
     async with db_session(is_admin=True) as s:
-        await record_usage(
-            s,
-            workspace_id=ws_id,
-            user_id=uuid.UUID(res.user_id),
-            kind="llm_tokens",
-            quantity=tokens,
-            unit="tokens",
-            model=get_settings().llm_model,
-            run_id=uuid.UUID(res.run_id),
-        )
+        for model, quantity in rows:
+            await record_usage(
+                s,
+                workspace_id=ws_id,
+                user_id=uuid.UUID(res.user_id),
+                kind="llm_tokens",
+                quantity=quantity,
+                unit="tokens",
+                model=model,
+                run_id=uuid.UUID(res.run_id),
+            )
 
 
 @activity.defn

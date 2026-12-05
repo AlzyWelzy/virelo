@@ -194,6 +194,20 @@ async def _check_collections(s, ws_id: uuid.UUID, cfg: AgentConfig) -> None:
         raise HTTPException(422, "Some knowledge collections don't exist in this workspace.")
 
 
+async def _check_model(s, ws_id: uuid.UUID, cfg: AgentConfig, current: dict[str, Any] | None = None) -> None:
+    """An external model for the agent (docs/EXTERNAL_PROVIDERS.md) must be one of this workspace's models and
+    usable now. Re-saving an agent whose (unchanged) model became unavailable is still allowed."""
+    if cfg.model_id is None or str(cfg.model_id) == str((current or {}).get("model_id") or ""):
+        return
+    from virelo.byok.errors import ExternalModelUnavailable
+    from virelo.byok.service import resolve_model
+
+    try:
+        await resolve_model(s, ws_id, cfg.model_id, source="agent")
+    except ExternalModelUnavailable as e:
+        raise HTTPException(409, f"Model: {e}") from e
+
+
 def _dump(cfg: AgentConfig) -> dict[str, Any]:
     return cfg.model_dump(mode="json")
 
@@ -264,6 +278,7 @@ async def create_agent(ws_id: uuid.UUID, body: AgentIn, p: Principal = Depends(c
     async with db_session(p.user.id) as s:
         await _writer(s, ws_id, p)
         await _check_collections(s, ws_id, body.config)
+        await _check_model(s, ws_id, body.config)
         if body.slug:
             if err := check_slug(body.slug):
                 raise HTTPException(422, f"Handle: {err}")
@@ -336,6 +351,7 @@ async def update_agent(
         cfg = await _config(s, a)
         if body.config is not None:
             await _check_collections(s, a.workspace_id, body.config)
+            await _check_model(s, a.workspace_id, body.config, cfg)
             new_cfg = _dump(body.config)
             if new_cfg != cfg:
                 a.current_version += 1

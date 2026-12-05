@@ -270,15 +270,18 @@ async def eval_run(ctx: JobContext, inp: EvalRunIn) -> dict:
                     error=outcome.error,
                 )
             )
-            if tokens:
+            # External models' tokens under their own label (docs/EXTERNAL_PROVIDERS.md), the rest as local.
+            by_model = {str(k): int(v) for k, v in (usage.get("by_model") or {}).items() if int(v or 0) > 0}
+            local = max(0, tokens - sum(by_model.values()))
+            for model_name, quantity in [*by_model.items(), *([(llm_model, local)] if local else [])]:
                 await record_usage(
                     s,
                     workspace_id=ws_id,
                     user_id=user_id,
                     kind="llm_tokens",
-                    quantity=tokens,
+                    quantity=quantity,
                     unit="tokens",
-                    model=llm_model,
+                    model=model_name,
                     job_id=ctx.job_id,
                 )
 
