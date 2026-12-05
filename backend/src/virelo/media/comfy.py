@@ -365,6 +365,15 @@ class ComfyClient:
             except MediaError:
                 pass
 
+    async def idle(self) -> bool:
+        """True when ComfyUI has nothing running or queued."""
+        body = (await self._request("GET", "/queue")).json()
+        return not body.get("queue_running") and not body.get("queue_pending")
+
+    async def free_memory(self) -> None:
+        """Ask ComfyUI to unload its cached models (it reloads them, from the page cache, on the next job)."""
+        await self._request("POST", "/free", json={"unload_models": True, "free_memory": True})
+
     async def forget(self, prompt_id: str) -> None:
         try:
             await self._request("POST", "/history", json={"delete": [prompt_id]})

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Qwen3-TTS engine (Apache-2.0): the official `qwen-tts` inference package and the exact transformers and
+# accelerate versions it pins. It runs in a separate process from an overlay virtual environment
+# (/opt/qwen) that has its own transformers 4.57 but shares PyTorch, NumPy and the CUDA libraries with the
+# main environment (/opt/venv, transformers 5 for Kokoro). See app/qwen_engine.py.
+#
+# requirements-qwen.txt is generated from this file in two steps:
+#   1. resolve against the main lock (everything in requirements.txt except the four packages the overlay
+#      replaces), dropping gradio (used only by qwen-tts's web demo) and torchaudio (used only by the 25 Hz
+#      tokenizer, which the 12 Hz models never load; no torchaudio build matches PyTorch 2.14, so the engine
+#      installs a stub module instead, see app/qwen_worker.py):
+#        grep -E '^[a-z0-9_.-]+==' requirements.txt \
+#          | grep -vE '^(transformers|huggingface-hub|tokenizers|accelerate)==' | sed 's/ .*//' > /tmp/c.txt
+#        printf "gradio ; python_version < '3'\ntorchaudio ; python_version < '3'\n" > /tmp/o.txt
+#        uv pip compile requirements-qwen.in -c /tmp/c.txt --override /tmp/o.txt --python-version 3.12 \
+#          --python-platform x86_64-manylinux_2_28 --index-strategy unsafe-best-match \
+#          --extra-index-url https://download.pytorch.org/whl/cu126 --no-header --no-annotate -o /tmp/q.txt
+#   2. keep only the pins that are not already in requirements.txt (comm -13 of the two sorted lists).
+qwen-tts==0.1.1
+transformers==4.57.3
+accelerate==1.12.0
+librosa==1.0.1
+soundfile==0.14.0
+sox==1.5.0
+einops==0.8.2
+onnxruntime==1.32.0

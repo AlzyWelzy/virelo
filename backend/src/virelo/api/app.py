@@ -37,6 +37,7 @@ from virelo.api.routers import (
     social,
     sso,
     system,
+    voice,
     webhooks,
     workspaces,
     workspaceui,
@@ -92,6 +93,7 @@ def create_app() -> FastAPI:
         workspaceui.router,
         social.router,
         admin_social.router,
+        voice.router,
     ):
         app.include_router(r, prefix="/api")
 

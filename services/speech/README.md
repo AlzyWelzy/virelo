@@ -2,10 +2,13 @@
 
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-A small FastAPI service that keeps two models resident on one GPU:
+A small FastAPI service that keeps two models resident on one GPU and loads a third on demand:
 
-- **Text to speech:** Kokoro-82M (Apache-2.0).
-- **Speech to text:** Whisper large-v3-turbo (MIT), run by faster-whisper on CTranslate2.
+- **Text to speech:** Kokoro-82M (Apache-2.0), resident.
+- **Speech to text:** Whisper large-v3-turbo (MIT), run by faster-whisper on CTranslate2, resident.
+- **Text to speech, second engine:** Qwen3-TTS (Apache-2.0): preset speakers, voice design and voice cloning.
+  It is loaded on first use in a worker process and unloaded when idle. See [docs/VOICE.md](../../docs/VOICE.md)
+  for the design, settings, models and the consent rules for cloning.
 
 The platform calls it through `virelo.media.speech` (`backend/src/virelo/media/speech.py`).
 
@@ -14,8 +17,11 @@ The platform calls it through `virelo.media.speech` (`backend/src/virelo/media/s
 | Method and path | Body | Returns |
 | --- | --- | --- |
 | `GET /health` | | `200` when both models are loaded, `503` while loading or after a load error. Reports model state, limits and GPU memory. |
+| `GET /v1/engines` | | Kokoro and Qwen3-TTS availability, Qwen3-TTS modes, speakers, languages and limits |
 | `GET /v1/voices` | | `{"voices": [{"id", "lang", "lang_code", "gender"}], "default": "af_heart"}` |
 | `POST /v1/tts` | JSON `{"text", "voice": "af_heart", "speed": 1.0, "lang": null}` | `audio/wav` (24 kHz, mono, 16-bit). Headers `X-Audio-Duration`, `X-Processing-Time`. |
+| `POST /v1/tts` (Qwen3-TTS) | JSON `{"text", "engine": "qwen3", "mode": "preset"\|"design", "speaker", "instruct", "lang", "seed"}` | `audio/wav` (24 kHz, mono, 16-bit). Headers also `X-Engine`, `X-Model`, `X-Model-Revision`, `X-Model-Variant`. |
+| `POST /v1/tts/clone` | multipart: `file` (reference, 3 to 60 s), `text`, `ref_text`, `lang`, `seed` | As above. Called only by the platform's worker, with a consented voice profile's recording. |
 | `POST /v1/asr?format=json\|srt\|vtt` | multipart: `file` (any format FFmpeg decodes), optional `language` (ISO 639-1, default: detect), optional `vad` (default `true`) | JSON `{"text", "language", "language_probability", "duration", "segments": [{"start", "end", "text"}]}`, or SubRip / WebVTT text |
 
 `speed` is 0.5 to 2.0. `lang` accepts `en-us`, `en-gb`, `es`, `fr`, `hi`, `it`, `pt-br` (or the Kokoro
@@ -23,6 +29,9 @@ letter code); by default it follows the voice's prefix (`a` = American English, 
 `e` Spanish, `f` French, `h` Hindi, `i` Italian, `p` Brazilian Portuguese).
 
 Errors: `413` over a limit, `422` invalid input (unknown voice, unreadable audio), `503` model not ready.
+Qwen3-TTS also answers `409` when the model is not downloaded, and `503` with
+`{"detail": {"code": "vram_short" | "busy", ...}}` and `Retry-After` when the GPU lacks memory or the worker is
+busy restarting; the platform retries those.
 
 ### Limits
 
@@ -37,6 +46,8 @@ Requests over a limit are refused, never truncated. All are environment variable
 | `SPEECH_ASR_BEAM_SIZE` | 5 | Whisper beam size |
 | `SPEECH_PRELOAD_LANGS` | `a,b` | Kokoro language pipelines built at start-up; others are built on first use |
 | `SPEECH_DEVICE` | `cuda` | `cuda` or `cpu` |
+
+Qwen3-TTS settings (`SPEECH_QWEN_*`) are listed in [docs/VOICE.md](../../docs/VOICE.md#settings).
 
 Requests are serialised per model (one TTS and one ASR at a time); FastAPI runs them in worker threads so
 `/health` stays responsive.
@@ -114,6 +125,10 @@ docker run --rm --network virelo_backend \
 ```
 
 ## Dependencies
+
+Qwen3-TTS runs in `/opt/qwen`, a second environment holding only `requirements-qwen.txt` (generated from
+`requirements-qwen.in`, command in its header), because `qwen-tts` pins transformers 4.57.3 and Kokoro needs
+transformers 5. A `.pth` file makes the main environment's packages (PyTorch and the rest) visible behind it.
 
 `requirements.in` lists the direct dependencies; `requirements.txt` is the complete lock generated from it
 with `uv pip compile` (command in its header) and installed with `--no-deps`. PyTorch is the CUDA 12.6

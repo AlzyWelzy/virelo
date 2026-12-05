@@ -174,7 +174,8 @@ if get_settings().gpu_count > 0:
         ToolInfo(
             "create_speech",
             "Text to speech",
-            "Turns text into a spoken audio file in Files. Uses the speech quota.",
+            "Turns text into a spoken audio file in Files (Kokoro or Qwen3-TTS: preset speakers, voice design, or "
+            "cloning of an existing voice profile with recorded consent). Uses the speech quota.",
             "low",
             "media",
             create_speech,

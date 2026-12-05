@@ -381,6 +381,10 @@ services:
     restart: unless-stopped
     environment:
       SPEECH_DEVICE: cuda
+      # Qwen3-TTS runs in a worker process started on demand and stopped after the idle timeout (docs/VOICE.md).
+      SPEECH_QWEN_ENABLED: ${VIRELO_QWEN_TTS:-1}
+      SPEECH_QWEN_SIZE: ${VIRELO_QWEN_TTS_SIZE:-1.7b}
+      SPEECH_QWEN_IDLE_SECONDS: ${VIRELO_QWEN_TTS_IDLE_SECONDS:-300}
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
     devices: ["nvidia.com/gpu=${VIRELO_MEDIA_GPU:-1}"]
@@ -392,7 +396,7 @@ services:
       retries: 20
       start_period: 120s
     logging: *logging
-    mem_limit: 4g
+    mem_limit: 8g  # Kokoro + Whisper ~2 GB; the Qwen3-TTS worker process adds up to ~3 GB while loaded
 
   embed-cpu: &tei-cpu
     profiles: [cpu]

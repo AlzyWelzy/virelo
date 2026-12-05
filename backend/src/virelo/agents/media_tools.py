@@ -109,17 +109,83 @@ async def create_image(
     return job if isinstance(job, str) else await _wait(ctx, job, "image")
 
 
+async def _voice_profile(ctx: RunContext[ChatDeps], ref: str) -> uuid.UUID | str:
+    """Resolve a voice profile of this workspace by id or name, as the user (row-level security)."""
+    from virelo.db.models_voice import VoiceProfile
+
+    uid, ws = uuid.UUID(ctx.deps.user_id), uuid.UUID(ctx.deps.workspace_id)
+    async with db_session(uid) as s:
+        rows = list(await s.scalars(select(VoiceProfile).where(VoiceProfile.workspace_id == ws)))
+    usable = [v for v in rows if v.status == "ready" and v.reference_asset_id]
+    key = ref.strip().lower()
+    match = [v for v in rows if str(v.id) == key or v.name.strip().lower() == key]
+    if not match:
+        names = ", ".join(f"'{v.name}'" for v in usable) or "none"
+        return (
+            f"There is no voice profile '{ref}' in this workspace. Usable voice profiles: {names}. Cloning a "
+            "voice needs a voice profile with recorded consent, created under Studio > Speech > Voice profiles; "
+            "an audio file alone cannot be cloned."
+        )
+    v = match[0]
+    if v not in usable:
+        return f"The voice profile '{v.name}' is not usable (consent check: {v.status}); it cannot be cloned."
+    return v.id
+
+
 async def create_speech(
-    ctx: RunContext[ChatDeps], text: str, voice: str = "af_heart", speed: float = 1.0
+    ctx: RunContext[ChatDeps],
+    text: str,
+    voice: str = "af_heart",
+    speed: float = 1.0,
+    engine: Literal["kokoro", "qwen3"] = "kokoro",
+    speaker: str | None = None,
+    style: str | None = None,
+    voice_description: str | None = None,
+    voice_profile: str | None = None,
+    language: str | None = None,
 ) -> str:
     """Turn text into a spoken audio file (WAV).
 
+    Two engines: "kokoro" (default; fast, preset voices, English and a few other languages) and "qwen3"
+    (Qwen3-TTS; more expressive, 10 languages, slower). With qwen3, use at most one of `speaker`,
+    `voice_description` or `voice_profile`.
+
     Args:
-        text: What to say, up to 5000 characters.
+        text: What to say, up to 5000 characters (2000 with qwen3).
         voice: Kokoro voice id, for example af_heart, af_bella, am_michael (American) or bf_emma, bm_george (British).
-        speed: 0.5 to 2.0.
+        speed: Kokoro only, 0.5 to 2.0.
+        engine: "kokoro" or "qwen3".
+        speaker: qwen3 preset speaker: aiden, ryan (English), vivian, serena, uncle_fu, dylan, eric (Chinese),
+            ono_anna (Japanese), sohee (Korean). Default aiden.
+        style: qwen3 preset speakers only: how to speak, for example "cheerful and fast".
+        voice_description: qwen3 voice design: describe a new voice, for example "a calm older man with a
+            deep, slightly raspy voice".
+        voice_profile: qwen3 voice cloning: the name of an existing voice profile of this workspace (it holds
+            the speaker's recorded consent). Never clone a voice from any other source.
+        language: auto, en, zh, ja, ko, de, fr, ru, pt, es or it for qwen3; Kokoro takes en-us, en-gb, es, fr,
+            hi, it or pt-br.
     """
-    job = await _submit(ctx, "speech.tts", {"text": text[:5000], "voice": voice, "speed": speed})
+    payload: dict = {"text": text[: 5000 if engine == "kokoro" else 2000]}
+    if language:
+        payload["lang"] = language
+    if engine == "kokoro":
+        if speaker or style or voice_description or voice_profile:
+            return "speaker, style, voice_description and voice_profile need engine='qwen3'."
+        payload |= {"voice": voice, "speed": speed}
+    else:
+        payload["engine"] = "qwen3"
+        if voice_profile:
+            pid = await _voice_profile(ctx, voice_profile)
+            if isinstance(pid, str):
+                return pid
+            payload["voice_profile_id"] = str(pid)
+        if voice_description:
+            payload["voice_description"] = voice_description[:1000]
+        if speaker:
+            payload["speaker"] = speaker
+        if style:
+            payload["style"] = style[:500]
+    job = await _submit(ctx, "speech.tts", payload)
     return job if isinstance(job, str) else await _wait(ctx, job, "audio")
 
 

@@ -11,6 +11,17 @@ import { TopBar } from "../AppShell";
 import { downloadUrl } from "../files/FilesPage";
 import { IconDownload, IconImage, IconMusic, IconRefresh, IconSparkle, IconVideo } from "../icons";
 import { Alert, EmptyState, ErrorState, Field, LoadingState, PageHeader, ProgressBar, SubmitButton, Tabs } from "../ui";
+import type { Engines, VoiceProfile } from "@/lib/voice";
+import {
+  DEFAULT_SPEECH,
+  QwenFields,
+  VoiceProfilesSection,
+  qwenInput,
+  qwenReady,
+  useEngines,
+  useVoiceProfiles,
+  type SpeechOptions,
+} from "./VoicePanel";
 
 /* ------------------------------------------------------------------ types */
 
@@ -157,11 +168,14 @@ const optionalSeed = (s: string): number | undefined => {
 
 /* ------------------------------------------------------------------ forms */
 
-function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
+function StudioForm({ ws, mode, onSubmitted, refreshKey, engines, enginesError, profiles }: {
   ws: Workspace;
   mode: Mode;
   onSubmitted: (job: Job) => void;
   refreshKey: number;
+  engines: Engines | null;
+  enginesError: string | null;
+  profiles: VoiceProfile[] | null;
 }) {
   const [prompt, setPrompt] = useState("");
   const [negative, setNegative] = useState("");
@@ -178,6 +192,9 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
   const [speed, setSpeed] = useState(1);
   const [voices, setVoices] = useState<Voice[] | null>(null);
   const [voicesError, setVoicesError] = useState<string | null>(null);
+  const [speech, setSpeech] = useState<SpeechOptions>(DEFAULT_SPEECH);
+  const qwen = speech.engine === "qwen3";
+  const textLimit = qwen ? (engines?.qwen3.max_text_chars ?? 2000) : 5000;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -226,7 +243,10 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
           },
         };
       case "speech":
-        return { kind: "speech.tts", input: { text: text.trim(), voice, speed } };
+        return {
+          kind: "speech.tts",
+          input: qwen ? { text: text.trim(), ...qwenInput(speech) } : { text: text.trim(), voice, speed },
+        };
       case "transcribe":
         return { kind: "speech.transcribe", input: { audio_asset_id: source } };
     }
@@ -234,7 +254,7 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
 
   const needsPrompt = mode === "image" || mode === "edit" || mode === "video";
   const needsSource = mode === "edit" || mode === "upscale" || mode === "transcribe";
-  const ready = (!needsPrompt || prompt.trim().length > 0) && (!needsSource || source !== "") && (mode !== "speech" || text.trim().length > 0);
+  const ready = (!needsPrompt || prompt.trim().length > 0) && (!needsSource || source !== "") && (mode !== "speech" || (text.trim().length > 0 && text.length <= textLimit && qwenReady(speech)));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -357,9 +377,21 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
 
       {mode === "speech" ? (
         <>
-          <Field label="Text" htmlFor="studio-text" hint={`${text.length} / 5000 characters`}>
+          <Segmented
+            label="Engine"
+            value={speech.engine}
+            onChange={(engine) => setSpeech({ ...speech, engine })}
+            options={[
+              { value: "kokoro", label: "Kokoro (fast)" },
+              { value: "qwen3", label: "Qwen3-TTS (expressive)" },
+            ]}
+          />
+          <Field label="Text" htmlFor="studio-text" hint={`${text.length} / ${textLimit} characters`} error={text.length > textLimit ? `Qwen3-TTS takes at most ${textLimit} characters.` : undefined}>
             <textarea id="studio-text" className="textarea min-h-36" value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} required />
           </Field>
+          {qwen ? (
+            <QwenFields value={speech} onChange={setSpeech} engines={engines} enginesError={enginesError} profiles={profiles} />
+          ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Voice" htmlFor="studio-voice">
               {voicesError ? (
@@ -376,6 +408,7 @@ function StudioForm({ ws, mode, onSubmitted, refreshKey }: {
             </Field>
             <NumberField id="studio-speed" label="Speed" value={speed} min={0.5} max={2} step={0.1} onChange={(n) => setSpeed(Math.max(0.5, Math.min(2, n || 1)))} />
           </div>
+          )}
         </>
       ) : null}
 
@@ -530,6 +563,10 @@ function StudioView({ ws }: { ws: Workspace }) {
   }, [loadJobs]);
 
   const available = kinds?.find((k) => k.kind === "image.generate")?.available ?? false;
+  const speechMode = mode === "speech" && available;
+  const { engines, error: enginesError } = useEngines(speechMode);
+  const voiceProfiles = useVoiceProfiles(ws.id, speechMode);
+  const addJob = useCallback((job: Job) => setJobs((list) => [job, ...(list ?? [])]), []);
   const onDone = useCallback(() => setRefreshKey((n) => n + 1), []);
 
   if (kindsError) return <ErrorState className="flex-1" message={kindsError} onRetry={() => window.location.reload()} />;
@@ -563,10 +600,24 @@ function StudioView({ ws }: { ws: Workspace }) {
                 ws={ws}
                 mode={mode}
                 refreshKey={refreshKey}
-                onSubmitted={(job) => setJobs((list) => [job, ...(list ?? [])])}
+                onSubmitted={addJob}
+                engines={engines}
+                enginesError={enginesError}
+                profiles={voiceProfiles.profiles}
               />
             ) : null}
           </div>
+          {mode === "speech" ? (
+            <VoiceProfilesSection
+              ws={ws}
+              writable={writable}
+              profiles={voiceProfiles.profiles}
+              error={voiceProfiles.error}
+              reload={voiceProfiles.reload}
+              engines={engines}
+              onSubmitted={addJob}
+            />
+          ) : null}
         </div>
         <section aria-labelledby="studio-recent">
           <div className="mb-3 flex items-center justify-between">

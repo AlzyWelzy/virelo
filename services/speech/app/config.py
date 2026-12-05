@@ -27,5 +27,26 @@ class Config:
     # English pipelines are built at start-up; the others on first use.
     preload_langs: tuple[str, ...] = tuple(x for x in _env("PRELOAD_LANGS", "a,b").split(",") if x)
 
+    # Qwen3-TTS (second engine). It runs in a separate worker process that is started on the first request
+    # and stopped after `qwen_idle_seconds` without one, which returns all of its GPU memory.
+    qwen_enabled: bool = _env("QWEN_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    qwen_dir: Path = Path(_env("QWEN_DIR", "/models/Qwen"))
+    qwen_python: str = _env("QWEN_PYTHON", "/opt/qwen/bin/python")
+    # Model size for preset speakers and voice cloning ("0.6b" or "1.7b"). Voice design exists only as 1.7B.
+    qwen_size: str = _env("QWEN_SIZE", "1.7b").lower()
+    qwen_idle_seconds: float = float(_env("QWEN_IDLE_SECONDS", "300"))
+    # Extra free GPU memory required on top of a variant's estimated need before it is loaded.
+    qwen_vram_margin_mb: int = int(_env("QWEN_VRAM_MARGIN_MB", "512"))
+    # Per-variant overrides of the estimated need, e.g. "1.7b-design=7000,0.6b-clone=4000".
+    qwen_vram_mb: str = _env("QWEN_VRAM_MB", "")
+    qwen_max_text_chars: int = int(_env("QWEN_MAX_TEXT_CHARS", "2000"))
+    # Codec frames at 12.5 per second: 4096 is about 5.5 minutes of audio.
+    qwen_max_new_tokens: int = int(_env("QWEN_MAX_NEW_TOKENS", "4096"))
+    qwen_timeout: float = float(_env("QWEN_TIMEOUT", "600"))
+    # How long a request waits for the engine while another Qwen3-TTS request runs.
+    qwen_queue_timeout: float = float(_env("QWEN_QUEUE_TIMEOUT", "300"))
+    clone_ref_min_seconds: float = float(_env("CLONE_REF_MIN_SECONDS", "3"))
+    clone_ref_max_seconds: float = float(_env("CLONE_REF_MAX_SECONDS", "60"))
+
 
 config = Config()

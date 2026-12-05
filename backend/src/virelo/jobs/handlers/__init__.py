@@ -13,4 +13,5 @@ from virelo.jobs.handlers import (
     media,  # noqa: F401
     models_benchmark,  # noqa: F401  (models.benchmark)
     social,  # noqa: F401  (social.assist, social.media.prepare, social.metrics)
+    voice,  # noqa: F401  (voice.prepare; Qwen3-TTS for speech.tts)
 )

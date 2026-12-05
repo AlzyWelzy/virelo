@@ -30,22 +30,23 @@ Publishers can change a card; check it again before you rely on it.
 | Real-ESRGAN x4plus | `Comfy-Org/Real-ESRGAN_repackaged` @ `5fd49b7` (upstream `xinntao/Real-ESRGAN`) | Image upscaling | BSD-3-Clause | |
 | Kokoro-82M | `hexgrad/Kokoro-82M` @ `f3ff357` | Text to speech | Apache-2.0 | |
 | faster-whisper large-v3-turbo | `mobiuslabsgmbh/faster-whisper-large-v3-turbo` @ `0a363e9` (upstream `openai/whisper-large-v3-turbo`) | Transcription and subtitles | MIT | CTranslate2 conversion. |
+| Qwen3-TTS 1.7B VoiceDesign | `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` @ `5ecdb67` | Text to speech: a new voice from a description | Apache-2.0 | Always downloaded with the speech models (4.5 GB). |
+| Qwen3-TTS 1.7B CustomVoice | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` @ `0c0e305` | Text to speech: 9 preset speakers, with style instructions | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=1.7b` (the default). |
+| Qwen3-TTS 1.7B Base | `Qwen/Qwen3-TTS-12Hz-1.7B-Base` @ `fd4b254` | Voice cloning from a consented voice profile | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=1.7b`. |
+| Qwen3-TTS 0.6B CustomVoice | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` @ `85e237c` | Preset speakers on smaller GPUs (no style instructions) | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=0.6b`. |
+| Qwen3-TTS 0.6B Base | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` @ `5d83992` | Voice cloning on smaller GPUs | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=0.6b`. |
 
 The image, video and speech models are downloaded by `services/comfyui/scripts/pull-models.sh` and
 `services/speech/scripts/pull-models.sh`, or one by one from the admin console (Models → Install), each pinned
-to the commit above.
+to the commit above. Each Qwen3-TTS repository contains its own copy of the speech tokenizer
+(`Qwen/Qwen3-TTS-Tokenizer-12Hz`, Apache-2.0), so that repository is not downloaded separately. Voice cloning
+is only possible from a voice profile whose speaker consented; see [docs/VOICE.md](docs/VOICE.md).
 
 ## Evaluated and not adopted
 
 | Model | Hugging Face repo | Licence | Status |
 | --- | --- | --- | --- |
 | Qwen3.8-27B, AWQ INT4 quantisation | `cyankiwi/Qwen3.8-27B-AWQ-INT4` (base `Qwen/Qwen3.8-27B`) | Apache-2.0 (quant and base model, per their model cards) | Rejected for a single 24 GB L4: too slow and too little room for context. Measurements in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
-
-## Planned
-
-| Model | Hugging Face repo | Licence |
-| --- | --- | --- |
-| Qwen3-TTS (text to speech, voice design) | `Qwen/Qwen3-TTS-12Hz-*` (0.6B and 1.7B variants) | Apache-2.0 (all variants checked) |
 
 ## Deliberately not used
 
