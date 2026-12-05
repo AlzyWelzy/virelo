@@ -219,6 +219,21 @@ prefixed with `'` so spreadsheets do not run them as formulas.
 These figures exist for local quotas, fairness and capacity planning. They
 are not billing records and never leave the server.
 
+## Data retention
+
+**Data retention** sets how long run history is kept, for the whole
+installation: automation runs with their step records, automation approval
+requests, agent tool-call approvals and agent invocation records
+(`agent_invocations`, one row per API or MCP call of an agent). The
+default is 90 days; 0 keeps everything. The nightly maintenance job
+(`virelo-collab-daily`, 03:30 UTC) deletes rows older than that in batches
+of 1,000. It never deletes the audit log, a run that is still going, or an
+approval that is still waiting. Changes are audited as
+`admin.settings_retention`.
+
+The same job also aborts chunked uploads left unfinished for more than 24
+hours and deletes their stored parts.
+
 ## Admin API
 
 All under `/api/admin`, superadmin only (others get HTTP 403):
@@ -239,6 +254,7 @@ All under `/api/admin`, superadmin only (others get HTTP 403):
 | `GET /capacity` | GPUs, disk, queues (queued, running, oldest wait, kinds, available) and installed models |
 | `GET /capacity/services` | Reachability of the chat, embedding, reranking, ComfyUI and speech services |
 | `GET /models/runtime?days=` | Per model: service, job kinds and queues, availability, observed usage and job timings |
+| `GET /settings/retention` · `PUT /settings/retention` `{history_days}` | History retention in days (0 to 3650, 0 = keep forever) |
 
 Every endpoint under `/api/admin` requires a superadmin with two-factor
 authentication enrolled (TOTP or a passkey), also through API keys; a unit

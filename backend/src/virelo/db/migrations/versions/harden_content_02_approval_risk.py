@@ -10,6 +10,11 @@ the low-risk ones as before.
 Each approval records whether it is high-risk (`high_risk`, set when the request is opened), and the update
 policies check it. New rows default to high-risk, the safe side for a writer that forgets to set it.
 
+Also: a knowledge document made from a file is deleted with the file (its chunks with it), so a deleted file
+stops being searchable at once, whichever path deleted it. The foreign key used to keep the document (and its
+chunks) with an empty asset_id. Documents already left behind that way are removed by the nightly maintenance
+(collab.maintenance.purge_knowledge_orphans), not here.
+
 Revision ID: harden_content_02
 Revises: harden_identity_01
 """
@@ -51,6 +56,11 @@ UPDATE automation_approvals a SET high_risk = true
      WHERE r.id = a.run_id AND n ->> 'type' = 'http.request');
 ALTER TABLE automation_approvals ALTER COLUMN high_risk SET DEFAULT true;
 
+ALTER TABLE knowledge_documents DROP CONSTRAINT knowledge_documents_asset_id_fkey;
+ALTER TABLE knowledge_documents ADD CONSTRAINT knowledge_documents_asset_id_fkey
+  FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS knowledge_documents_asset_idx ON knowledge_documents (asset_id);
+
 DROP POLICY agent_tool_approvals_update ON agent_tool_approvals;
 CREATE POLICY agent_tool_approvals_update ON agent_tool_approvals FOR UPDATE
   USING ({_AGENT_DECIDE}) WITH CHECK ({_AGENT_DECIDE});
@@ -63,6 +73,10 @@ _OLD_AGENT_DECIDE = f"{_MANAGERS} OR (app_ws_role(workspace_id) = 'member' AND {
 _OLD_AUTOMATION_DECIDE = "app_is_admin() OR app_ws_role(workspace_id) IN ('owner', 'admin', 'member')"
 
 DOWNGRADE_SQL = f"""
+DROP INDEX IF EXISTS knowledge_documents_asset_idx;
+ALTER TABLE knowledge_documents DROP CONSTRAINT knowledge_documents_asset_id_fkey;
+ALTER TABLE knowledge_documents ADD CONSTRAINT knowledge_documents_asset_id_fkey
+  FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE SET NULL;
 DROP POLICY agent_tool_approvals_update ON agent_tool_approvals;
 CREATE POLICY agent_tool_approvals_update ON agent_tool_approvals FOR UPDATE
   USING ({_OLD_AGENT_DECIDE}) WITH CHECK ({_OLD_AGENT_DECIDE});

@@ -54,9 +54,22 @@ async def create_asset(
         job_id=job_id,
     )
     s.add(a)
-    await s.flush()
+    try:
+        await s.flush()
+    except Exception:
+        # The row could not be written (for example its workspace was deleted at this moment): don't leave
+        # the stored object behind without a row pointing at it.
+        await _discard(key)
+        raise
     emit_asset_created(s, a)
     return a
+
+
+async def _discard(key: str) -> None:
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        await storage.delete(key)
 
 
 def emit_asset_created(s, a: Asset) -> None:

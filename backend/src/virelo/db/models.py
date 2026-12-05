@@ -404,7 +404,8 @@ class KnowledgeDocument(Timestamped, Base):
     collection_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("knowledge_collections.id", ondelete="CASCADE")
     )
-    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    # Deleting the file deletes the document and its chunks (migration harden_content_02).
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(300))
     source_url: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|processing|ready|failed
@@ -414,7 +415,10 @@ class KnowledgeDocument(Timestamped, Base):
     meta: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
-    __table_args__ = (Index("kdocs_collection_idx", "collection_id"),)
+    __table_args__ = (
+        Index("kdocs_collection_idx", "collection_id"),
+        Index("knowledge_documents_asset_idx", "asset_id"),
+    )
 
 
 class KnowledgeChunk(Base):

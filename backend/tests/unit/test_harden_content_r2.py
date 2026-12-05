@@ -568,3 +568,426 @@ async def test_saving_an_automation_with_a_public_http_url_is_a_422(monkeypatch)
     await automations._check_outbound_urls(g("http://ha.lan:8123/api/services"))
     await automations._check_outbound_urls(g("http://{{ trigger.body.host }}/x"))  # checked when it runs
     await automations._check_outbound_urls(g("https://not-yet.invalid/x"))  # may resolve later
+
+
+# ---------------------------------------------------------------------------- 6. history retention
+
+
+def test_history_period_setting():
+    from virelo.collab.maintenance import DEFAULT_HISTORY_DAYS, history_days_of
+
+    assert history_days_of(None) == history_days_of({}) == DEFAULT_HISTORY_DAYS == 90
+    assert history_days_of({"history_days": 0}) == 0  # keep forever
+    assert history_days_of({"history_days": 30}) == 30
+    for bad in (-1, 99999, "30", True, 1.5):
+        assert history_days_of({"history_days": bad}) == DEFAULT_HISTORY_DAYS
+
+
+class _Recorder:
+    """A session that records the SQL it is given; delete statements report `rowcount` rows."""
+
+    def __init__(self, log: list, counts: list[int]):
+        self.log, self.counts = log, counts
+
+    async def execute(self, stmt):
+        from sqlalchemy.dialects import postgresql
+
+        self.log.append(
+            str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        )
+        return SimpleNamespace(rowcount=self.counts.pop(0) if self.counts else 0)
+
+
+async def test_prune_history_deletes_old_finished_rows_in_batches_and_never_the_audit_log(monkeypatch):
+    from virelo.collab import maintenance as m
+
+    async def days():
+        return 90
+
+    sql: list[str] = []
+    counts = [m.HISTORY_BATCH, 5]  # automation runs: one full batch, then the rest
+    monkeypatch.setattr(m, "history_days", days)
+    monkeypatch.setattr(m, "db_session", _fake_session(_Recorder(sql, counts)))
+    out = await m.prune_history()
+    assert out["automation_runs"] == m.HISTORY_BATCH + 5 and out["days"] == 90
+    joined = "\n".join(sql)
+    assert "audit_log" not in joined
+    for table in ("automation_runs", "automation_approvals", "agent_tool_approvals", "agent_invocations"):
+        assert f"DELETE FROM {table}" in joined, table
+    assert all(f"LIMIT {m.HISTORY_BATCH}" in q for q in sql)
+    assert "'pending'" in joined  # waiting approvals are never deleted
+    assert "automation_runs.status IN ('succeeded', 'failed', 'cancelled', 'skipped')" in joined
+
+
+async def test_prune_history_keeps_everything_at_zero(monkeypatch):
+    from virelo.collab import maintenance as m
+
+    async def zero():
+        return 0
+
+    monkeypatch.setattr(m, "history_days", zero)
+    assert await m.prune_history() == {"days": 0}
+
+
+def test_nightly_maintenance_runs_the_new_steps():
+    import inspect
+
+    from virelo.collab import activities
+    from virelo.workflows import collab
+
+    src = inspect.getsource(collab.CollabDailyWorkflow)
+    assert "prune_history" in src and "clean_storage" in src and "workflow.patched" in src
+    for fn in (activities.prune_history, activities.clean_storage, activities.fill_asset_digest):
+        assert fn in activities.COLLAB_ACTIVITIES
+    assert collab.AssetDigestWorkflow in collab.COLLAB_WORKFLOWS
+
+
+async def test_admin_can_read_and_change_the_retention_period(monkeypatch):
+    from virelo.api.routers import admin
+
+    stored: dict = {}
+
+    class Sess:
+        pass
+
+    async def get_setting(s, key):
+        return dict(stored.get(key, {})), {}
+
+    async def put_setting(s, key, value, secret, *, actor):
+        stored[key] = value
+
+    async def audit(*a, **k):
+        return None
+
+    monkeypatch.setattr(admin, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(admin, "get_setting", get_setting)
+    monkeypatch.setattr(admin, "put_setting", put_setting)
+    monkeypatch.setattr(admin, "audit", audit)
+    assert (await admin.get_retention_settings())["history_days"] == 90
+    req = SimpleNamespace(headers={}, client=SimpleNamespace(host="1.2.3.4"))
+    await admin.put_retention_settings(admin.RetentionSettingsIn(history_days=0), req, _principal(True))  # type: ignore[arg-type]
+    assert stored["retention"] == {"history_days": 0}
+    assert (await admin.get_retention_settings())["history_days"] == 0
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        admin.RetentionSettingsIn(history_days=-1)
+
+
+# ---------------------------------------------------------------------------- 7. abandoned uploads
+
+
+async def test_abandoned_uploads_are_aborted_and_removed(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from virelo.collab import maintenance as m
+    from virelo.services import storage
+
+    rows = {uuid.uuid4(): ("k1", "s3-1"), uuid.uuid4(): ("k2", "s3-2")}
+    deleted, aborted, cutoffs = [], [], []
+
+    class Sess:
+        async def execute(self, stmt):
+            cutoffs.append(stmt.compile().params)
+            return SimpleNamespace(all=lambda: [(i, k, s) for i, (k, s) in rows.items()])
+
+        async def get(self, model, key, **kw):
+            return SimpleNamespace(id=key) if key in rows else None
+
+        async def delete(self, u):
+            deleted.append(u.id)
+
+    async def abort(key, s3id):
+        aborted.append(s3id)
+        if s3id == "s3-2":
+            raise RuntimeError("already gone")
+
+    monkeypatch.setattr(m, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(storage, "multipart_abort", abort)
+    now = datetime(2026, 12, 5, 3, 30, tzinfo=UTC)
+    out = await m.clean_abandoned_uploads(now)
+    assert out == {"uploads_removed": 2, "abort_failures": 1}
+    assert set(deleted) == set(rows) and aborted == ["s3-1", "s3-2"]
+    assert now - timedelta(hours=24) in cutoffs[0].values()
+
+
+# ---------------------------------------------------------------------------- 8. completing a large upload
+
+
+async def test_completing_a_chunked_upload_does_not_read_the_whole_file(monkeypatch):
+    from virelo.api.routers import assets
+    from virelo.collab import activities
+    from virelo.services import storage
+
+    p = _principal()
+    u = SimpleNamespace(id=uuid.uuid4(), workspace_id=uuid.uuid4(), created_by=p.user.id, name="big.bin",
+                        size_bytes=3 * 32 * 1024**2, parts={"1": "a", "2": "b", "3": "c"},
+                        storage_key="k", s3_upload_id="s3")  # fmt: skip
+    added: list = []
+
+    class Sess:
+        async def get(self, model, key, **kw):
+            return u
+
+        def add(self, a):
+            added.append(a)
+
+        async def delete(self, x):
+            pass
+
+        async def flush(self):
+            pass
+
+    async def nothing(*a, **k):
+        return None
+
+    calls: list = []
+
+    async def get_bytes(key, max_bytes=None):
+        calls.append(("get_bytes", max_bytes))
+        return b"\x00" * 16
+
+    async def sha256_of(key):
+        raise AssertionError("the whole file must not be read in the request")
+
+    async def object_size(key):
+        return u.size_bytes
+
+    started: list = []
+
+    async def start(aid):
+        started.append(aid)
+
+    monkeypatch.setattr(assets, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(assets, "_check_quota", nothing)
+    monkeypatch.setattr(assets, "audit", nothing)
+    monkeypatch.setattr(assets, "emit_asset_created", lambda *a: None)
+    monkeypatch.setattr(storage, "multipart_complete", nothing)
+    monkeypatch.setattr(storage, "get_bytes", get_bytes)
+    monkeypatch.setattr(storage, "sha256_of", sha256_of)
+    monkeypatch.setattr(storage, "object_size", object_size)
+    monkeypatch.setattr(activities, "start_asset_digest", start)
+    out = await assets.complete_upload(u.id, p)  # type: ignore[arg-type]
+    assert out["size_bytes"] == u.size_bytes and calls == [("get_bytes", 8192)]
+    assert added[0].sha256 == "" and started == [u.id]
+
+    async def wrong_size(key):
+        return 5
+
+    removed: list = []
+
+    async def delete(key):
+        removed.append(key)
+
+    monkeypatch.setattr(storage, "object_size", wrong_size)
+    monkeypatch.setattr(storage, "delete", delete)
+    with pytest.raises(HTTPException) as e:
+        await assets.complete_upload(u.id, p)  # type: ignore[arg-type]
+    assert e.value.status_code == 409 and removed == ["k"]
+
+
+async def test_parts_are_checked_against_the_stored_checksum(monkeypatch):
+    import hashlib
+
+    from virelo.services import storage
+
+    data = b"part data"
+
+    class Client:
+        def __init__(self, etag):
+            self.etag = etag
+
+        def upload_part(self, **kw):
+            return {"ETag": self.etag}
+
+    monkeypatch.setattr(storage, "_bucket", lambda: "b")
+    good = '"' + hashlib.md5(data).hexdigest() + '"'
+    monkeypatch.setattr(storage, "_client", lambda: Client(good))
+    assert await storage.multipart_put("k", "u", 1, data) == good
+    monkeypatch.setattr(storage, "_client", lambda: Client('"' + "0" * 32 + '"'))
+    with pytest.raises(storage.IntegrityError):
+        await storage.multipart_put("k", "u", 1, data)
+    monkeypatch.setattr(storage, "_client", lambda: Client('"opaque-etag-1"'))  # not an MD5: not compared
+    assert await storage.multipart_put("k", "u", 1, data) == '"opaque-etag-1"'
+
+
+async def test_background_digest_fills_in_the_sha256(monkeypatch):
+    import hashlib
+
+    from virelo.collab import maintenance as m
+    from virelo.services import storage
+
+    a = SimpleNamespace(id=uuid.uuid4(), sha256="", storage_key="k", size_bytes=6, meta={})
+
+    class Sess:
+        async def get(self, model, key, **kw):
+            return a
+
+    async def stream(key, chunk=1024 * 1024, byte_range=None):
+        for c in (b"abc", b"def"):
+            yield c
+
+    monkeypatch.setattr(m, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(storage, "stream", stream)
+    assert await m.fill_asset_digest(a.id) == hashlib.sha256(b"abcdef").hexdigest() == a.sha256
+    assert "integrity" not in a.meta
+
+
+# ---------------------------------------------------------------------------- 9. webhook idempotency
+
+
+async def test_incoming_webhook_honours_idempotency_key(monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from virelo.api.routers import hooks
+    from virelo.automation import graph as G
+
+    auto = SimpleNamespace(id=uuid.uuid4(), enabled=True, run_as=uuid.uuid4(), version=1)
+    runs: list = []
+    locks: list = []
+    g = {"nodes": [{"id": "w", "type": "trigger.webhook", "config": {}}], "edges": []}
+
+    last_key: list = [None]  # the key the latest lock was taken for
+
+    class Sess:
+        async def scalar(self, stmt):
+            text = str(stmt)
+            if "automation_versions" in text:
+                return g
+            if "automation_runs" not in text:
+                return auto
+            return next((r for r in runs if r.trigger_payload.get("idempotency_key") == last_key[0]), None)
+
+    async def xact_lock(s, key):
+        locks.append(key)
+        last_key[0] = key.rsplit(":", 1)[-1]
+
+    async def create_run(s, a, *, trigger, payload, actor_id, created_by, trigger_node_id):
+        r = SimpleNamespace(id=uuid.uuid4(), status="queued", trigger_payload=payload)
+        runs.append(r)
+        return r
+
+    async def nothing(*a, **k):
+        return None
+
+    monkeypatch.setattr(hooks, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(hooks, "xact_lock", xact_lock)
+    monkeypatch.setattr(hooks, "rate_limit", nothing)
+    monkeypatch.setattr(hooks.service, "create_run", create_run)
+    monkeypatch.setattr(hooks.service, "launch", nothing)
+    monkeypatch.setattr(G, "validate", lambda raw: (G.Graph.model_validate(raw), []))
+
+    def request(key: str | None) -> Request:
+        headers = [(b"content-type", b"application/json")]
+        if key is not None:
+            headers.append((b"idempotency-key", key.encode()))
+        body = [b'{"a": 1}']
+
+        async def receive():
+            return {"type": "http.request", "body": body.pop() if body else b"", "more_body": False}
+
+        return Request({"type": "http", "method": "POST", "path": "/api/hooks/x", "headers": headers,
+                        "query_string": b"", "client": ("1.2.3.4", 1)}, receive)  # fmt: skip
+
+    token = "whk_" + "a" * 30
+    r1 = await hooks.receive(token, request("delivery-1"), Response())
+    resp2 = Response()
+    r2 = await hooks.receive(token, request("delivery-1"), resp2)
+    assert r2["run_id"] == r1["run_id"] and r2["duplicate"] is True and resp2.status_code == 200
+    assert len(runs) == 1 and runs[0].trigger_payload["idempotency_key"] == "delivery-1"
+    r3 = await hooks.receive(token, request("delivery-2"), Response())
+    assert r3["run_id"] != r1["run_id"] and len(runs) == 2
+    await hooks.receive(token, request(None), Response())  # no key: always a new run
+    assert len(runs) == 3
+    assert locks and all(k.startswith(f"hook-idempotency:{auto.id}:") for k in locks)
+    with pytest.raises(HTTPException) as e:
+        await hooks.receive(token, request("has space"), Response())
+    assert e.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------- 10. deleted files leave search
+
+
+def test_deleting_a_file_deletes_its_knowledge_documents():
+    from virelo.db.models import KnowledgeDocument
+
+    (fk,) = KnowledgeDocument.__table__.c.asset_id.foreign_keys
+    assert fk.ondelete == "CASCADE"
+    from pathlib import Path
+
+    mig = (
+        Path(__file__).resolve().parents[2]
+        / "src/virelo/db/migrations/versions/harden_content_02_approval_risk.py"
+    )
+    assert "REFERENCES assets(id) ON DELETE CASCADE" in mig.read_text()
+
+
+async def test_orphaned_knowledge_documents_are_purged(monkeypatch):
+    from virelo.collab import maintenance as m
+
+    sql: list[str] = []
+    monkeypatch.setattr(m, "db_session", _fake_session(_Recorder(sql, [3])))
+    assert await m.purge_knowledge_orphans() == {"documents_removed": 3}
+    assert "DELETE FROM knowledge_documents" in sql[0]
+    assert "asset_id IS NULL" in sql[0] and "source_url = ''" in sql[0]
+
+
+# ---------------------------------------------------------------------------- 11. account deletion races
+
+
+def test_a_write_into_a_deleted_parent_is_a_409_not_a_500():
+    import psycopg
+    from sqlalchemy.exc import IntegrityError
+
+    from virelo.api.app import _parent_deleted
+
+    class FkViolation(psycopg.errors.ForeignKeyViolation):
+        pass
+
+    inner = FkViolation("insert or update on table violates foreign key constraint")
+    assert inner.sqlstate == "23503"
+    assert _parent_deleted(IntegrityError("insert", {}, inner))
+    assert not _parent_deleted(IntegrityError("insert", {}, psycopg.errors.UniqueViolation("dup")))
+    assert not _parent_deleted(RuntimeError("x"))
+
+
+async def test_a_file_whose_row_cannot_be_written_is_removed_from_storage(monkeypatch):
+    from virelo.services import assets, storage
+
+    stored, removed = [], []
+
+    async def put_bytes(key, data, mime):
+        stored.append(key)
+        return "d"
+
+    async def delete(key):
+        removed.append(key)
+
+    class Sess:
+        def add(self, a):
+            pass
+
+        async def flush(self):
+            raise RuntimeError("workspace deleted meanwhile")
+
+    monkeypatch.setattr(storage, "put_bytes", put_bytes)
+    monkeypatch.setattr(storage, "delete", delete)
+    with pytest.raises(RuntimeError):
+        await assets.create_asset(
+            Sess(), workspace_id=uuid.uuid4(), created_by=None, data=b"x", name="a.txt", source="t"
+        )
+    assert stored and removed == stored
+
+
+def test_purge_and_deletion_request_serialise():
+    import inspect
+
+    from virelo.api.routers import collab_data
+    from virelo.collab import maintenance
+
+    purge = inspect.getsource(maintenance.purge_account)
+    assert 'xact_lock(s, f"account-purge:{user_id}")' in purge
+    # the workspaces are locked before deciding which go and listing their files
+    assert purge.index("with_for_update()") < purge.index("Asset.storage_key")
+    assert 'xact_lock(s, f"account-deletion:{p.user.id}")' in inspect.getsource(collab_data.request_deletion)

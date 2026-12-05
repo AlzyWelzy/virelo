@@ -76,6 +76,27 @@ def _unstorable_value(e: BaseException) -> bool:
     return False
 
 
+GONE = (
+    "Something this request refers to was deleted while it was running (for example the workspace or the "
+    "account). Reload and try again."
+)
+
+
+def _parent_deleted(e: BaseException) -> bool:
+    """A foreign-key violation (SQLSTATE 23503) anywhere in the cause chain: a row was inserted that points at
+    one deleted at the same moment (an account or workspace deleted while one of its requests was running)."""
+    seen = 0
+    cur: BaseException | None = e
+    while cur is not None and seen < 10:
+        if (
+            getattr(cur, "sqlstate", None) == "23503"
+            or getattr(getattr(cur, "orig", None), "sqlstate", None) == "23503"
+        ):
+            return True
+        cur, seen = cur.__cause__ or cur.__context__, seen + 1
+    return False
+
+
 def _loggable_path(path: str) -> str:
     """The request path for logs, without the secret token of an incoming automation webhook."""
     from virelo.ops.tracing import loggable_path
@@ -148,6 +169,9 @@ def create_app() -> FastAPI:
                 # the client's mistake, so a clear 422 instead of a 500.
                 log.warning("refused unstorable input on %s %s: %s", request.method, path, type(e).__name__)
                 response = JSONResponse({"detail": UNSTORABLE}, status_code=422)
+            elif _parent_deleted(e):
+                log.warning("refused a write on %s %s: its parent row was deleted", request.method, path)
+                response = JSONResponse({"detail": GONE}, status_code=409)
             else:
                 log.exception("unhandled error on %s %s", request.method, path)
                 response = JSONResponse({"detail": "Internal error"}, status_code=500)

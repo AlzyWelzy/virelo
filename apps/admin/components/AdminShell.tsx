@@ -13,6 +13,7 @@ import {
   IconBox,
   IconBrain,
   IconChart,
+  IconClock,
   IconCpu,
   IconGauge,
   IconGlobe,
@@ -59,6 +60,7 @@ const NAV = [
   { href: "/external-ai", label: "External AI", icon: IconBrain },
   { href: "/hub", label: "Community Hub", icon: IconGlobe },
   { href: "/deletions", label: "Account deletions", icon: IconTrash },
+  { href: "/retention", label: "Data retention", icon: IconClock },
 ];
 
 function isActive(pathname: string, href: string): boolean {

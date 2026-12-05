@@ -29,7 +29,7 @@ from virelo.api.routers.sso import fresh_sso
 from virelo.api.routers.workspaces import MANAGERS, my_role
 from virelo.collab.maintenance import GRACE_DAYS, retention_days
 from virelo.config import get_settings
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import (
     ApiKey,
     Asset,
@@ -518,7 +518,11 @@ async def request_deletion(
                         target_id=p.user.id, ip=ip, method=method)  # fmt: skip
         raise HTTPException(400, problem)
     async with db_session(p.user.id) as s:
+        # Two requests at once (a double click) must not both insert the deletion row (a 500).
+        await xact_lock(s, f"account-deletion:{p.user.id}")
         user = await s.get(User, p.user.id)
+        if user is None:
+            raise HTTPException(409, "This account was already deleted.")
         if user.is_superadmin:
             others = await s.scalar(
                 select(func.count())

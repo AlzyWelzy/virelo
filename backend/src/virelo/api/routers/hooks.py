@@ -10,19 +10,19 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 
 from virelo.api.deps import client_ip, rate_limit
 from virelo.automation import graph as G
 from virelo.automation import service
 from virelo.automation.limits import limits
-from virelo.db import db_session
-from virelo.db.models_automation import Automation, AutomationVersion
+from virelo.db import db_session, xact_lock
+from virelo.db.models_automation import Automation, AutomationRun, AutomationVersion
 from virelo.security.tokens import token_hash
 
 router = APIRouter(tags=["automations"])
@@ -71,12 +71,27 @@ def _parse(body: bytes, content_type: str) -> Any:
 NOT_FOUND = "Not found"
 
 
+IDEMPOTENCY_HOURS = 24
+IDEMPOTENCY_KEY = re.compile(r"^[\x21-\x7e]{1,200}$")  # printable ASCII, no spaces
+
+
+def _idempotency_key(request: Request) -> str | None:
+    raw = request.headers.get("idempotency-key")
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not IDEMPOTENCY_KEY.match(key):
+        raise HTTPException(400, "Idempotency-Key must be 1-200 printable ASCII characters without spaces.")
+    return key
+
+
 @router.post("/hooks/{token}", status_code=202)
-async def receive(token: str, request: Request) -> dict:
+async def receive(token: str, request: Request, response: Response) -> dict:
     lim = limits()
     await rate_limit(f"hook-ip:{client_ip(request)}", lim.webhook_per_ip_per_minute, 60)
     if not TOKEN.match(token):
         raise HTTPException(404, NOT_FOUND)
+    idem = _idempotency_key(request)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -93,6 +108,25 @@ async def receive(token: str, request: Request) -> dict:
         a = await s.scalar(select(Automation).where(Automation.webhook_token_hash == token_hash(token)))
         if a is None or not a.enabled or a.run_as is None:
             raise HTTPException(404, NOT_FOUND)
+        if idem is not None:
+            # A sender retrying a delivery (same Idempotency-Key within 24 hours) gets the first run back
+            # instead of starting a second one. The lock makes two copies arriving at once wait for each other.
+            await xact_lock(s, f"hook-idempotency:{a.id}:{idem}")
+            first = await s.scalar(
+                select(AutomationRun)
+                .where(
+                    AutomationRun.automation_id == a.id,
+                    AutomationRun.trigger == "webhook",
+                    AutomationRun.created_at > datetime.now(UTC) - timedelta(hours=IDEMPOTENCY_HOURS),
+                    AutomationRun.trigger_payload["idempotency_key"].astext == idem,
+                )
+                .order_by(AutomationRun.created_at)
+                .limit(1)
+            )
+            if first is not None:
+                response.status_code = 200
+                return {"run_id": str(first.id), "status": first.status, "duplicate": True}
+            payload["idempotency_key"] = idem
         await rate_limit(f"hook:{a.id}", lim.webhook_per_minute, 60)
         raw = await s.scalar(
             select(AutomationVersion.graph).where(

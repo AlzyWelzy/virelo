@@ -184,6 +184,11 @@ or revoke it in the editor.
 - Requests are rate-limited per client address (120 a minute) and per automation (30 a minute). An
   automation has at most 5 active runs, and a workspace at most 20.
 - The response is `202 {"run_id", "status": "queued"}`.
+- Send an `Idempotency-Key` header (1 to 200 printable ASCII characters, no spaces) to make retries safe: a
+  second delivery with the same key to the same automation within 24 hours starts no new run and returns
+  `200 {"run_id", "status", "duplicate": true}` with the first run's id and current status. A malformed key
+  gets 400. Repeats don't count toward the per-automation rate limit. The key is stored in the run's trigger
+  payload as `idempotency_key`.
 
 The token sits in the URL path, so keep proxy access logs private. If the URL leaks, rotate it.
 

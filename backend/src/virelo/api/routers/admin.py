@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, EmailStr, StringConstraints
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import delete, func, or_, select, update
 
 from virelo.api.deps import Principal, client_ip, superadmin, valkey
@@ -293,6 +293,42 @@ async def put_signup_settings(
         await put_setting(s, "signup", {"mode": body.mode}, None, actor=p.user.id)
         await audit(s, "admin.settings_signup", actor=p.user.id, ip=client_ip(request), mode=body.mode)
     return {"mode": body.mode}
+
+
+class RetentionSettingsIn(BaseModel):
+    # 0 keeps everything. At most ten years.
+    history_days: int = Field(ge=0, le=3650)
+
+
+@router.get("/settings/retention")
+async def get_retention_settings() -> dict:
+    """How long run, approval and agent invocation history is kept (the nightly maintenance deletes older)."""
+    from virelo.collab.maintenance import DEFAULT_HISTORY_DAYS, HISTORY_SETTING, history_days_of
+
+    async with db_session(is_admin=True) as s:
+        value, _ = await get_setting(s, HISTORY_SETTING)
+    return {"history_days": history_days_of(value), "default_days": DEFAULT_HISTORY_DAYS}
+
+
+@router.put("/settings/retention")
+async def put_retention_settings(
+    body: RetentionSettingsIn, request: Request, p: Principal = Depends(superadmin)
+) -> dict:
+    from virelo.collab.maintenance import DEFAULT_HISTORY_DAYS, HISTORY_SETTING
+
+    async with db_session(is_admin=True) as s:
+        value, _ = await get_setting(s, HISTORY_SETTING)
+        await put_setting(
+            s, HISTORY_SETTING, {**value, "history_days": body.history_days}, None, actor=p.user.id
+        )
+        await audit(
+            s,
+            "admin.settings_retention",
+            actor=p.user.id,
+            ip=client_ip(request),
+            history_days=body.history_days,
+        )
+    return {"history_days": body.history_days, "default_days": DEFAULT_HISTORY_DAYS}
 
 
 @router.get("/outbox")

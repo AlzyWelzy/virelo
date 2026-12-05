@@ -136,7 +136,8 @@ async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
         vectors += await embed([c.text for c in chunks[i : i + step]])
         await ctx.progress(0.15 + 0.75 * min(1.0, (i + step) / len(chunks)), "embedding")
     async with db_session(is_admin=True) as s:
-        doc = await s.get(KnowledgeDocument, inp.document_id)
+        # Locked: a document (or its file) deleted while this job was embedding must not get chunks back.
+        doc = await s.get(KnowledgeDocument, inp.document_id, with_for_update=True)
         if doc is None:
             raise JobFailed("Document was deleted while indexing.")
         await s.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))
