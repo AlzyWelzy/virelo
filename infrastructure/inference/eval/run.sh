@@ -54,7 +54,8 @@ setup)
   docker run -d --name "$PY" --user 0 --entrypoint sleep --network "$NET" --device "nvidia.com/gpu=$GPU" \
     -v "$MODELS:/models:ro" -v "$HERE:/scripts:ro" -v "$EVAL_ROOT/asr:/asr" -v "$EVAL_ROOT/search:/search" \
     "$PY_IMAGE" infinity >/dev/null
-  docker exec "$PY" pip install -q "qwen-asr==0.0.6" pyarrow
+  # A throwaway container: installing into its system Python is fine (PEP 668 would refuse otherwise).
+  docker exec "$PY" pip install -q --break-system-packages "qwen-asr==0.0.6" pyarrow
   ;;
 asr)
   py /asr asr_eval.py prep
