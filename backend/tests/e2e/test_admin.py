@@ -138,7 +138,7 @@ def test_admin_and_evaluation_lab(owner_db):  # noqa: F811  (fixture imported ab
         r = alice.post(f"/api/workspaces/{ws}/jobs", json={"kind": kind, "input": inp})
         assert r.status_code == 403, (kind, r.text)
     kinds = {k["kind"]: k for k in alice.get("/api/jobs/kinds").json()}
-    assert kinds["eval.run"]["direct"] is False and kinds["knowledge.ingest"]["direct"] is True
+    assert kinds["eval.run"]["direct"] is False and kinds["image.generate"]["direct"] is True
 
     # ---------------------------------------------------------------- custom agent target (and isolation)
     r = alice.post(

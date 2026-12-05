@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -23,6 +24,12 @@ router = APIRouter(tags=["knowledge"])
 class CollectionIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=4000)
+
+
+class CollectionPatch(BaseModel):
+    # Omitted fields keep their value (a rename used to erase the description).
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
 
 
 class DocumentIn(BaseModel):
@@ -117,12 +124,15 @@ async def create_collection(
 
 @router.patch("/knowledge/{col_id}")
 async def update_collection(
-    col_id: uuid.UUID, body: CollectionIn, p: Principal = Depends(current_principal)
+    col_id: uuid.UUID, body: CollectionPatch, p: Principal = Depends(current_principal)
 ) -> dict:
     async with db_session(p.user.id) as s:
         c = await _collection(s, col_id)
         await _writer(s, c.workspace_id, p)
-        c.name, c.description = body.name, body.description
+        if body.name is not None:
+            c.name = body.name
+        if body.description is not None:
+            c.description = body.description
         return col_out(c)
 
 
@@ -155,7 +165,10 @@ async def add_document(
     if bool(body.asset_id) == bool(body.url):
         raise HTTPException(422, "Give exactly one of asset_id or url.")
     if body.url:
-        u = httpx.URL(body.url)
+        try:
+            u = httpx.URL(body.url)
+        except (httpx.InvalidURL, ValueError) as e:
+            raise HTTPException(422, f"That URL is not valid: {e}") from e
         if u.scheme not in ("http", "https") or not u.host:
             raise HTTPException(422, "Only http(s) URLs can be indexed.")
     async with db_session(p.user.id) as s:
@@ -180,11 +193,25 @@ async def add_document(
         await s.flush()
         await s.refresh(d)
         ws_id, doc_id = c.workspace_id, d.id
-    job = await create_job(p.user, ws_id, "knowledge.ingest", {"document_id": str(doc_id)})
+    job = await _start_ingest(p, ws_id, doc_id)
     async with db_session(p.user.id) as s:
-        d = await s.get(KnowledgeDocument, doc_id)
+        d = await _document(s, doc_id)  # 404 if it was deleted meanwhile
         d.meta = {**d.meta, "job_id": str(job.id)}
         return {**doc_out(d), "job_id": str(job.id)}
+
+
+async def _start_ingest(p: Principal, ws_id: uuid.UUID, doc_id: uuid.UUID):
+    """Queue indexing. If it cannot start (an allowance used up, the job system down) the document is marked
+    failed with the reason, instead of staying "pending" for ever."""
+    try:
+        return await create_job(p.user, ws_id, "knowledge.ingest", {"document_id": str(doc_id)})
+    except Exception as e:
+        reason = e.detail if isinstance(e, HTTPException) and isinstance(e.detail, str) else "try again later"
+        async with db_session(p.user.id) as s:
+            d = await s.get(KnowledgeDocument, doc_id)
+            if d is not None and d.status == "pending":
+                d.status, d.error = "failed", f"Indexing could not start: {reason}"[:2000]
+        raise
 
 
 async def _document(s, doc_id: uuid.UUID) -> KnowledgeDocument:
@@ -202,7 +229,10 @@ async def get_document(doc_id: uuid.UUID, p: Principal = Depends(current_princip
 
 @router.get("/knowledge/documents/{doc_id}/chunks")
 async def document_chunks(
-    doc_id: uuid.UUID, offset: int = 0, limit: int = 50, p: Principal = Depends(current_principal)
+    doc_id: uuid.UUID,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    p: Principal = Depends(current_principal),
 ) -> list[dict]:
     async with db_session(p.user.id) as s:
         await _document(s, doc_id)
@@ -211,8 +241,8 @@ async def document_chunks(
                 select(KnowledgeChunk.id, KnowledgeChunk.seq, KnowledgeChunk.text, KnowledgeChunk.meta)
                 .where(KnowledgeChunk.document_id == doc_id)
                 .order_by(KnowledgeChunk.seq)
-                .offset(max(offset, 0))
-                .limit(min(limit, 200))
+                .offset(offset)
+                .limit(limit)
             )
         ).all()
         return [{"id": r[0], "seq": r[1], "text": r[2], "meta": r[3]} for r in rows]
@@ -223,18 +253,24 @@ async def reindex(doc_id: uuid.UUID, p: Principal = Depends(current_principal)) 
     async with db_session(p.user.id) as s:
         d = await _document(s, doc_id)
         await _writer(s, d.workspace_id, p)
+        # Locked, and marked as starting before the job exists, so two requests at once cannot both start one.
+        await s.refresh(d, with_for_update=True)
+        meta = dict(d.meta or {})
         if d.status in ("pending", "processing"):
-            jid = (d.meta or {}).get("job_id")
+            if float(meta.get("ingest_starting_at") or 0) > time.time() - 60:
+                raise HTTPException(409, "This document is already being indexed.")
+            jid = meta.get("job_id")
             job = await s.get(Job, uuid.UUID(jid)) if jid else None
             if job is not None and job.status in ACTIVE:
                 raise HTTPException(409, "This document is already being indexed.")
         d.status, d.error, d.version = "pending", "", d.version + 1
+        d.meta = {**meta, "ingest_starting_at": time.time()}
         ws_id = d.workspace_id
-    job = await create_job(p.user, ws_id, "knowledge.ingest", {"document_id": str(doc_id)})
+    job = await _start_ingest(p, ws_id, doc_id)
     async with db_session(p.user.id) as s:
         d = await s.get(KnowledgeDocument, doc_id)
         if d:
-            d.meta = {**d.meta, "job_id": str(job.id)}
+            d.meta = {**{k: v for k, v in d.meta.items() if k != "ingest_starting_at"}, "job_id": str(job.id)}
     return {"ok": True, "job_id": str(job.id)}
 
 

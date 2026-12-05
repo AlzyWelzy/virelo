@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,6 +19,47 @@ from virelo.db import db_session
 from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
 from virelo.services import email as email_service
 from virelo.services.events import emit_event
+
+log = logging.getLogger(__name__)
+
+# Context length assumed when the model server does not report one (llama.cpp's CPU default is 8192 tokens).
+DEFAULT_CONTEXT_TOKENS = 8192
+_context_tokens: int | None = None
+
+
+async def model_context_tokens() -> int:
+    """The local model's context length in tokens, as vLLM reports it (`max_model_len`); cached."""
+    global _context_tokens
+    if _context_tokens is None:
+        import httpx
+
+        found = 0
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                r = await c.get(get_settings().llm_base_url.rstrip("/") + "/models")
+            for m in r.json().get("data") or []:
+                if isinstance(m, dict) and isinstance(m.get("max_model_len"), int):
+                    found = max(found, m["max_model_len"])
+        except Exception as e:  # model server starting or unreachable: assume the small default this time
+            log.info("could not read the model's context length: %s", e)
+            return DEFAULT_CONTEXT_TOKENS
+        _context_tokens = found or DEFAULT_CONTEXT_TOKENS
+    return _context_tokens
+
+
+def fit_history(prior: list[list[Any]], max_chars: int) -> list[Any]:
+    """The most recent earlier turns that fit in `max_chars` (their JSON size, a conservative stand-in for
+    tokens), oldest first. Whole turns only, so a tool call is never separated from its result. Without this a
+    long conversation eventually exceeds the model's context and every further message fails."""
+    kept: list[list[Any]] = []
+    used = 0
+    for msgs in reversed(prior):
+        size = len(json.dumps(msgs or [], default=str))  # ensure_ascii: CJK and emoji count 6-12 each
+        if used + size > max_chars:
+            break
+        kept.append(msgs or [])
+        used += size
+    return [m for msgs in reversed(kept) for m in msgs]
 
 
 @dataclass
@@ -94,7 +137,9 @@ async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
             .values(status=RunStatus.running, started_at=func.now())
         )
         project_id, project_name = await _attached_project(s, run.conversation_id)
-    history: list[Any] = [m for msgs in prior for m in (msgs or [])]
+    # About half of the context for earlier turns (their JSON, with non-ASCII escaped, has at least ~4
+    # characters per token for prose); the rest is for the instructions, tools, this message and the answer.
+    history = fit_history(list(prior), 2 * await model_context_tokens())
     return TurnContext(
         prompt=prompt or "",
         history=history,

@@ -86,7 +86,7 @@ for hit in v.knowledge.search("How many days of leave?", k=5):
 ### Jobs
 
 ```python
-job = v.jobs.submit("knowledge.ingest", {"document_id": doc.id})
+job = v.jobs.submit("image.generate", {"prompt": "a lighthouse at dawn"})
 job = v.jobs.wait(job.id, timeout=600)                  # TimeoutError if still running
 print(job.status, job.output)
 print([k.kind for k in v.jobs.kinds()])

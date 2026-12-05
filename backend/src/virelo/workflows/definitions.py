@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import CancelledError
+from temporalio.exceptions import ActivityError, CancelledError
 
 with workflow.unsafe.imports_passed_through():
     from pydantic_ai import UsageLimits
@@ -141,13 +142,15 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
                     ),
                     **run_kwargs,
                 )
-        except CancelledError:
-            await self._record(rec, started, "cancelled", "Cancelled by user", deps)
-            await workflow.execute_activity(
-                fail_run, RunFailure(inp.run_id, inp.user_id, "cancelled", "Cancelled by user"), **DB_ACTIVITY
-            )
+        except (asyncio.CancelledError, CancelledError):
+            # Stop: a cancelled workflow raises asyncio.CancelledError at the awaited activity. Record it, or the
+            # run stays "running" for ever (blocking the conversation with 409s and a concurrent-run slot).
+            await self._cancelled(inp, rec, started, deps)
             raise
         except Exception as e:
+            if isinstance(e, ActivityError) and isinstance(e.cause, CancelledError):
+                await self._cancelled(inp, rec, started, deps)
+                raise
             reason = describe_failure(e)  # an external provider's error as a clear sentence; else as before
             await self._record(rec, started, "failed", reason, deps)
             await workflow.execute_activity(
@@ -194,6 +197,12 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             rec.input_tokens, rec.output_tokens = u.input_tokens, u.output_tokens
         await self._record(rec, started, "succeeded", "", deps)
         return inp.run_id
+
+    async def _cancelled(self, inp: ChatTurnInput, rec, started, deps: ChatDeps) -> None:
+        await self._record(rec, started, "cancelled", "Cancelled by user", deps)
+        await workflow.execute_activity(
+            fail_run, RunFailure(inp.run_id, inp.user_id, "cancelled", "Cancelled by user"), **DB_ACTIVITY
+        )
 
     async def _record(self, rec, started, status: str, error: str, deps: ChatDeps) -> None:
         """Workforce history for this turn; also expires approvals the turn left pending. Best effort."""

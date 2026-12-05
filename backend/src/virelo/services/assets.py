@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 
-from virelo.db.models import Asset, UsageEvent
+from virelo.db.models import Asset, Upload, UsageEvent
 from virelo.services import storage
 from virelo.services.files import kind_of, safe_name, sniff
 
@@ -82,13 +83,30 @@ def emit_asset_created(s, a: Asset) -> None:
     )
 
 
-async def storage_used_bytes(s, user_id: uuid.UUID) -> int:
-    return int(
+# Chunked uploads started this recently count against the storage allowance while they are open, so many
+# uploads started at once cannot together exceed it. Older abandoned ones stop counting; completing any upload
+# checks the allowance again.
+UPLOAD_RESERVATION = timedelta(hours=24)
+
+
+async def storage_used_bytes(s, user_id: uuid.UUID, *, include_uploads: bool = False) -> int:
+    used = int(
         await s.scalar(
             select(func.coalesce(func.sum(Asset.size_bytes), 0)).where(Asset.created_by == user_id)
         )
         or 0
     )
+    if include_uploads:
+        used += int(
+            await s.scalar(
+                select(func.coalesce(func.sum(Upload.size_bytes), 0)).where(
+                    Upload.created_by == user_id,
+                    Upload.created_at > func.now() - UPLOAD_RESERVATION,
+                )
+            )
+            or 0
+        )
+    return used
 
 
 def asset_out(a: Asset) -> dict[str, Any]:

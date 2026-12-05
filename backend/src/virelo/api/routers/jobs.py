@@ -8,15 +8,16 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sse_starlette.sse import EventSourceResponse
+from temporalio.client import WorkflowExecutionStatus
 
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
-from virelo.db.models import Job
+from virelo.db.models import Job, RunStatus
 from virelo.jobs.base import KINDS, QUEUES, kind_available
 from virelo.jobs.service import ACTIVE, create_job, job_out
 from virelo.temporal_client import get_client
@@ -25,7 +26,7 @@ router = APIRouter(tags=["jobs"])
 
 
 class JobIn(BaseModel):
-    kind: str
+    kind: str = Field(max_length=100)
     input: dict[str, Any] = Field(default_factory=dict)
     priority: int = Field(default=3, ge=1, le=5)
 
@@ -64,9 +65,9 @@ async def submit(ws_id: uuid.UUID, body: JobIn, p: Principal = Depends(current_p
 @router.get("/workspaces/{ws_id}/jobs")
 async def list_jobs(
     ws_id: uuid.UUID,
-    kind: str | None = None,
-    status: str | None = None,
-    limit: int = 50,
+    kind: str | None = Query(None, max_length=100),
+    status: RunStatus | None = None,
+    limit: int = Query(50, ge=1, le=200),
     p: Principal = Depends(current_principal),
 ) -> list[dict]:
     async with db_session(p.user.id) as s:
@@ -76,7 +77,7 @@ async def list_jobs(
             q = q.where(Job.kind.startswith(kind))
         if status:
             q = q.where(Job.status == status)
-        rows = (await s.scalars(q.order_by(Job.created_at.desc()).limit(min(limit, 200)))).all()
+        rows = (await s.scalars(q.order_by(Job.created_at.desc()).limit(limit))).all()
         return [job_out(j) for j in rows]
 
 
@@ -102,10 +103,22 @@ async def cancel(job_id: uuid.UUID, p: Principal = Depends(current_principal)) -
         if j.status not in ACTIVE:
             return job_out(j)
         wf = j.workflow_id
+    handle = (await get_client()).get_workflow_handle(wf)
     try:
-        await (await get_client()).get_workflow_handle(wf).cancel()
+        await handle.cancel()
     except Exception as e:
-        raise HTTPException(503, f"Could not cancel: {type(e).__name__}") from e
+        # A workflow that already ended can no longer record the cancellation; the job would stay active
+        # (and count against the concurrent-jobs allowance) for ever. Close it here instead.
+        try:
+            ended = (await handle.describe()).status != WorkflowExecutionStatus.RUNNING
+        except Exception:
+            ended = False
+        if not ended:
+            raise HTTPException(503, f"Could not cancel: {type(e).__name__}") from e
+        async with db_session(p.user.id) as s:
+            j = await s.get(Job, job_id, with_for_update=True)
+            if j is not None and j.status in ACTIVE:
+                j.status, j.error, j.finished_at = RunStatus.cancelled, "Cancelled", func.now()
     return {"ok": True}
 
 
