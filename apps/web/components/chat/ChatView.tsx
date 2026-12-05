@@ -25,7 +25,10 @@ import { ProjectAttach } from "../code/ProjectAttach";
 import { IconCalculator, IconChat, IconChevronDown, IconClock, IconGlobe, IconLock, IconSparkle } from "../icons";
 import { AgentAvatar } from "../agents/shared";
 import { Alert, EmptyState, ErrorState, LogoMark } from "../ui";
+import type { ModelSelection } from "@/lib/byok";
+import { useExternalAck } from "../byok/shared";
 import { AgentPicker } from "./AgentPicker";
+import { ModelPicker } from "./ModelPicker";
 import { RunApprovals } from "./Approvals";
 import { Composer } from "./Composer";
 import { AssistantMessage, RunNotice, segmentsFromMessage, UserMessage, type Segment } from "./Messages";
@@ -181,6 +184,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const [atBottom, setAtBottom] = useState(true);
   const [agent, setAgent] = useState<Agent | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
+  // The model of a new chat (applied when it is created) and a nudge for the model picker to reload.
+  const [modelSel, setModelSel] = useState<ModelSelection>("default");
+  const [modelRefresh, setModelRefresh] = useState(0);
+  const ack = useExternalAck();
   const [approvalNudge, setApprovalNudge] = useState(0);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   // Comments: null = drawer closed; "" = whole conversation; otherwise one message.
@@ -449,6 +456,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       try {
         created = await api<Conversation>(`/workspaces/${ws.id}/conversations`, { body: {} });
         if (agent && agent.workspace_id === ws.id) await api(`/conversations/${created.id}/agent`, { method: "PUT", body: { agent_id: agent.id } });
+        if (modelSel !== "default") await api(`/conversations/${created.id}/model`, { method: "PUT", body: { model: modelSel } });
         const res = await api<{ message: Message; run: Run }>(`/conversations/${created.id}/messages`, { body: { content } });
         seedCache.set(created.id, { ...created, messages: [res.message], active_runs: [res.run], failed_runs: [] });
         app.upsertConversation(created);
@@ -456,8 +464,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         router.push(`/c/${created.id}`);
       } catch (e) {
         if (created) api(`/conversations/${created.id}`, { method: "DELETE" }).catch(() => {});
-        setSendError(errorMessage(e));
         setSending(false);
+        if (await ackAndRetry(e, content)) return;
+        setSendError(errorMessage(e));
+        if (e instanceof ApiError && e.status === 409) setModelRefresh((k) => k + 1);
       }
       return;
     }
@@ -480,11 +490,29 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     } catch (e) {
       setConv((c) => (c ? { ...c, messages: c.messages.filter((m) => m.id !== temp.id) } : c));
       setInput(content);
+      setSending(false);
+      if (await ackAndRetry(e, content)) return;
       setSendError(errorMessage(e));
-      if (e instanceof ApiError && e.status === 409) setReloadKey((k) => k + 1);
+      if (e instanceof ApiError && e.status === 409) {
+        setReloadKey((k) => k + 1);
+        setModelRefresh((k) => k + 1);
+      }
     } finally {
       setSending(false);
     }
+  };
+
+  /** A first message to an external model waits for the user's one-time acknowledgement, then goes out. */
+  const ackAndRetry = async (e: unknown, content: string): Promise<boolean> => {
+    if (!(e instanceof ApiError && e.code === "external_ai_ack_required")) return false;
+    const ok = await ack.request();
+    if (!ok) {
+      setSendError("Not sent. Choose the local model for this conversation, or confirm to use the external model.");
+      return true;
+    }
+    setModelRefresh((k) => k + 1);
+    await send(content);
+    return true;
   };
 
   const stop = async () => {
@@ -505,6 +533,11 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     if (!conversationId && agent && agent.workspace_id !== workspaceId) setAgent(null);
   }, [conversationId, agent, workspaceId]);
 
+  // A new chat's model choice starts at the workspace default in every workspace.
+  useEffect(() => {
+    if (!conversationId) setModelSel("default");
+  }, [conversationId, workspaceId]);
+
   const chooseAgent = async (a: Agent | null) => {
     if (!conversationId) {
       setAgent(a); // bound when the first message creates the conversation
@@ -515,6 +548,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     try {
       const b = await api<{ agent: Agent | null }>(`/conversations/${conversationId}/agent`, { method: "PUT", body: { agent_id: a?.id ?? null } });
       setAgent(b.agent);
+      setModelRefresh((k) => k + 1); // the agent may bring its own model
     } catch (e) {
       setSendError(errorMessage(e));
     } finally {
@@ -628,6 +662,18 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         {workspaceId && loadState === "ready" ? (
           <AgentPicker workspaceId={workspaceId} value={agent} onChange={chooseAgent} disabled={!writable || running || sending} busy={agentBusy} />
         ) : null}
+        {workspaceId && loadState === "ready" ? (
+          <ModelPicker
+            workspaceId={workspaceId}
+            conversationId={convReady ? conversationId : null}
+            pending={modelSel}
+            onPending={setModelSel}
+            disabled={!writable || running || sending}
+            requestAck={ack.request}
+            onError={setSendError}
+            refreshKey={modelRefresh}
+          />
+        ) : null}
         {conv ? <ProjectAttach conversationId={conv.id} workspaceId={conv.workspace_id} writable={writable} /> : null}
         {!writable ? (
           <span className="badge">
@@ -704,6 +750,7 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         ) : null}
       </div>
 
+      {ack.dialog}
       <div className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-5">
         <div className="mx-auto w-full max-w-3xl">
           {sendError ? (

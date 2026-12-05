@@ -11,6 +11,7 @@ import {
   IconAlert,
   IconArrowLeft,
   IconBox,
+  IconBrain,
   IconChart,
   IconCpu,
   IconGauge,
@@ -55,6 +56,7 @@ const NAV = [
   { href: "/signup", label: "Sign-up", icon: IconUserPlus },
   { href: "/identity", label: "Sign-in providers", icon: IconKey },
   { href: "/social", label: "Social platforms", icon: IconSend },
+  { href: "/external-ai", label: "External AI", icon: IconBrain },
   { href: "/hub", label: "Community Hub", icon: IconGlobe },
   { href: "/deletions", label: "Account deletions", icon: IconTrash },
 ];
