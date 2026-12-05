@@ -41,15 +41,17 @@ pull_support_models() {
 }
 
 # ------------------------------------------------------------------ media models (GPU only, optional)
-# Image/video (ComfyUI) and speech models: ~85 GB and ~2 GB. Downloaded by the services' own scripts, which
+# Image/video (ComfyUI) and speech models: ~85 GB and ~16 GB (Kokoro and Whisper ~2 GB, Qwen3-TTS ~13.5 GB
+# with the default 1.7B size; VIRELO_QWEN_TTS=0 in virelo.env skips Qwen3-TTS, VIRELO_QWEN_TTS_SIZE=0.6b
+# takes ~9.5 GB). Downloaded by the services' own scripts, which
 # pin every repository to a tested commit. VIRELO_MEDIA_MODELS in virelo.env: auto (default: yes on GPU
 # hosts with enough free disk), 1 (always), 0 (never). A stamp records which version of the scripts ran,
 # so an update that pins new media models downloads them, and an unchanged one does nothing.
 MEDIA_COMFY_GB=85
-MEDIA_SPEECH_GB=2
+MEDIA_SPEECH_GB=16
 MEDIA_MARGIN_GB=30   # room left for uploads, databases and backups after the download
 MEDIA_SCRIPTS=(services/speech/scripts/pull-models.sh services/comfyui/scripts/pull-models.sh)
-MEDIA_REPO_DIRS=(Comfy-Org lightx2v hexgrad mobiuslabsgmbh)
+MEDIA_REPO_DIRS=(Comfy-Org lightx2v hexgrad mobiuslabsgmbh Qwen)
 
 media_scripts_hash() {
   (cd "$VIRELO_ROOT" && sha256sum "${MEDIA_SCRIPTS[@]}") | sha256sum | cut -c1-16
@@ -90,7 +92,9 @@ pull_media_models() {
   local image s rc=0
   image=$(backend_image)
   for s in "${MEDIA_SCRIPTS[@]}"; do
-    VIRELO_DATA_DIR=$VIRELO_DATA_DIR VIRELO_BACKEND_IMAGE=$image bash "$VIRELO_ROOT/$s" || { rc=1; warn "$s failed; re-run the installer to resume"; }
+    VIRELO_DATA_DIR=$VIRELO_DATA_DIR VIRELO_BACKEND_IMAGE=$image \
+      VIRELO_QWEN_TTS=$(env_get VIRELO_QWEN_TTS) VIRELO_QWEN_TTS_SIZE=$(env_get VIRELO_QWEN_TTS_SIZE) \
+      bash "$VIRELO_ROOT/$s" || { rc=1; warn "$s failed; re-run the installer to resume"; }
   done
   # Media is optional: a failed download leaves those features unavailable, never a broken install.
   (( rc == 0 )) && { echo "$want" >"$stamp"; ok "Media models downloaded"; }

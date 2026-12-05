@@ -49,8 +49,8 @@ rm -f "$T_TMP/bin/docker"; hash -r
 # media models: on by default only with enough disk; explicit choices win.
 t_eq yes "$(media_decision auto 200 0)" "auto, plenty of disk"
 t_eq no-disk "$(media_decision auto 100 0)" "auto, not enough disk (needs download + margin)"
-t_eq yes "$(media_decision auto 40 80)" "auto, mostly downloaded already"
-t_eq yes "$(media_decision 1 95 0)" "forced on, enough for the download itself"
+t_eq yes "$(media_decision auto 40 95)" "auto, mostly downloaded already"
+t_eq yes "$(media_decision 1 110 0)" "forced on, enough for the download itself"
 t_eq no-disk "$(media_decision 1 50 0)" "forced on, cannot fit"
 t_eq no "$(media_decision 0 900 0)" "turned off"
 t_eq 16 "$(media_scripts_hash | tr -d '\n' | wc -c | tr -d ' ')" "media scripts hash"

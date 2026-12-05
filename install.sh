@@ -43,7 +43,7 @@ Usage: sudo ./install.sh [options]
   --use-release VERSION      Run the signed release images of VERSION (e.g. 1.2.3) instead of building
                              Virelo's images here; their cosign signatures are verified first. Remembered.
   --build-from-source        Build the images from this checkout again (undoes --use-release)
-  --media-models             Download the image, video and speech models (~87 GB) even if disk is tight
+  --media-models             Download the image, video and speech models (~101 GB) even if disk is tight
   --no-media-models          Never download them (default: only on GPU hosts with enough free disk)
   --host-only                Prepare the host only; do not start Virelo
   --skip-stack               Prepare host and config; do not start containers
