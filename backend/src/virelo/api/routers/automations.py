@@ -193,6 +193,34 @@ def _check_graph_size(raw: dict[str, Any]) -> None:
         )
 
 
+async def _check_outbound_urls(raw: dict[str, Any]) -> None:
+    """HTTP request steps with a literal URL follow the outbound rule (security/outbound.py) when saved:
+    https:// for public hosts, http:// only on the local network, never internal addresses. URLs built from
+    templates are checked when the step runs. Call it after the permission check (it resolves host names)."""
+    from virelo.automation.templating import is_template
+    from virelo.security.outbound import OutboundRefused, OutboundUnresolvable, check_outbound_url
+
+    for n in (raw.get("nodes") or [])[:500]:
+        if not isinstance(n, dict) or n.get("type") != "http.request":
+            continue
+        url = str((n.get("config") or {}).get("url") or "").strip()
+        if not url or is_template(url):
+            continue
+        try:
+            await check_outbound_url(url, max_length=4000)
+        except OutboundUnresolvable:
+            continue  # may resolve later (or on the server's network); checked again when it runs
+        except OutboundRefused as e:
+            raise HTTPException(
+                422,
+                {
+                    "code": "invalid_graph",
+                    "message": f"Step {n.get('id')}: {e}",
+                    "problems": [{"node_id": n.get("id"), "field": "url", "message": str(e)}],
+                },
+            ) from None
+
+
 async def _sync(a: Automation, graph: dict[str, Any]) -> None:
     """Bring the Temporal schedule in line with the automation; remember a failure to show in the editor."""
     g, problems = G.validate(graph)
@@ -341,6 +369,9 @@ async def create_automation(
     _check_graph_size(raw)
     async with db_session(p.user.id) as s:
         await _writer(s, ws_id, p)
+    await _check_outbound_urls(raw)
+    async with db_session(p.user.id) as s:
+        await _writer(s, ws_id, p)
         count = await s.scalar(
             select(func.count()).select_from(Automation).where(Automation.workspace_id == ws_id)
         )
@@ -419,6 +450,9 @@ async def update_automation(
 ) -> dict:
     if body.graph is not None:
         _check_graph_size(body.graph)
+        async with db_session(p.user.id) as s:
+            await _writer(s, (await _automation(s, automation_id)).workspace_id, p)
+        await _check_outbound_urls(body.graph)
     async with db_session(p.user.id) as s:
         a = await _automation(s, automation_id)
         await _writer(s, a.workspace_id, p)

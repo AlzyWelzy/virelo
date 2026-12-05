@@ -83,6 +83,21 @@ async def webhook_attempt(inp: AttemptInput) -> AttemptOutcome:
             d.next_attempt_at = func.now() + timedelta(seconds=delay)
             return AttemptOutcome(False, "retrying", max_attempts)
         d.status, d.finished_at, d.next_attempt_at = "failed", func.now(), None
+        if res.refused and hook is not None and hook.active:
+            # The URL is no longer allowed (an http:// URL on the public internet, or a host that now resolves
+            # to an internal address): switch the webhook off with the reason, keep it for the owner to fix.
+            hook.active = False
+            hook.disabled_reason = f"Switched off: {res.error.removeprefix('Not sent: ')}"[:1000]
+            await audit(
+                s,
+                "webhook.auto_disable",
+                actor=None,
+                target_type="webhook",
+                target_id=hook.id,
+                workspace_id=hook.workspace_id,
+                reason="url_refused",
+            )
+            return AttemptOutcome(True, "failed", max_attempts)
         # Only automatic deliveries (with retries) count towards switching a webhook off; a failed manual
         # redelivery or test ping does not.
         if hook is not None and max_attempts > 1 and hook.active:

@@ -223,22 +223,31 @@ async def safe_request(
     timeout: float = 30.0,
     follow: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
+    lan: bool = False,
 ) -> HttpResult:
     """One HTTP exchange with a public address. Redirects (GET/HEAD only) are re-checked hop by hop, and the
-    caller's headers (which may carry secrets) are dropped as soon as a redirect leaves the original origin."""
+    caller's headers (which may carry secrets) are dropped as soon as a redirect leaves the original origin.
+
+    `lan`: the outbound-URL rule of security/outbound.py instead (HTTP request steps): https:// for public
+    hosts, http:// or https:// to hosts on the local network, internal addresses never."""
+    from virelo.security.outbound import OutboundUnresolvable, check_outbound_url, outbound_transport
+
     current = _check_url(url)
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(timeout),
             follow_redirects=False,
             trust_env=False,
-            transport=transport or _public_transport(),
+            transport=transport or (outbound_transport() if lan else _public_transport()),
             headers={"User-Agent": USER_AGENT},
         ) as c:
             for _ in range(MAX_REDIRECTS + 1):
                 if transport is None:
                     # Early, friendly refusal; the transport enforces it again at connect time.
-                    await _resolve_public(urlparse(current).hostname or "")
+                    if lan:
+                        await check_outbound_url(current, max_length=10_000)
+                    else:
+                        await _resolve_public(urlparse(current).hostname or "")
                 async with c.stream(method, current, headers=headers, content=content) as r:
                     if follow and method in ("GET", "HEAD") and r.is_redirect and r.headers.get("location"):
                         nxt = _check_url(urljoin(current, r.headers["location"]))
@@ -264,6 +273,8 @@ async def safe_request(
         raise
     except httpx.InvalidURL as e:
         raise NodeError(f"Invalid URL: {e}") from None
+    except OutboundUnresolvable as e:
+        raise NodeError(str(e), retryable=True) from None
     except ValueError as e:  # refused address
         raise NodeError(f"Refused: {e}") from None
     except (httpx.TimeoutException, httpcore.TimeoutException):
@@ -371,6 +382,7 @@ async def ex_http_request(
             timeout=float(graph.timeout_s(node)),
             follow=cfg.method in ("GET", "HEAD"),
             transport=transport,
+            lan=True,
         )
     except NodeError as e:
         if url_secret and str(e).startswith("Invalid URL"):  # httpx quotes the URL

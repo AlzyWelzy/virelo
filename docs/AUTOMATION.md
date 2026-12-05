@@ -37,7 +37,7 @@ This page is for workspace members who build automations, for operators, and for
 | `tool.web_search` | Searches the bundled SearXNG. | `{query, results[{title,url,snippet,published}], count, text}` |
 | `tool.fetch_url` | Reads a public web page as text. Internal addresses are refused. | `{url, status, title, text}` |
 | `knowledge.search` | Searches the workspace knowledge base (`search`), or lists documents added in the last N hours (`recent`), optionally in one collection. | `{results, count, text}` |
-| `job.submit` | Starts a background job of any workspace job kind with templated input, and waits for it to finish. | `{job_id, status, output, error}` |
+| `job.submit` | Starts a background job with templated input, and waits for it to finish. Only the kinds `POST /workspaces/{id}/jobs` accepts (image, video, speech, render and brand jobs); kinds that belong to a feature's own page (imports, exports, indexing, social, evaluations, ...) are refused when the workflow is saved, and a saved workflow that still uses one fails its run with the reason. | `{job_id, status, output, error}` |
 | `condition` | Evaluates an expression and follows the `true` or the `false` edges. | `{result}` |
 | `transform` | Builds text, or JSON (`output: "json"`), from a template. | `{text}` or `{value, text}` |
 | `http.request` | Calls a public HTTP API. Methods: GET, POST, PUT, PATCH, DELETE, HEAD. JSON or text body. | `{status, url, headers, body, json?}` |
@@ -144,9 +144,14 @@ encrypted at rest (AES-GCM, key derived per workspace) and is never returned by 
 |--------|---------------|--------|--------|----------------------|
 | See automations, versions, runs, approvals | yes | yes | yes | 404 |
 | Create, edit, delete, enable, run, cancel, re-run | yes | yes | 403 | 404 |
-| Approve or reject | yes | yes | 403 | 404 |
+| Approve or reject | yes | yes (not high-risk) | 403 | 404 |
 | See secret names and hosts / use secrets | yes | yes | 403 | 404 |
 | Create, change, delete secrets | yes | 403 | 403 | 404 |
+
+**High-risk approvals.** An approval step from which an `http.request` step can be reached (on either
+branch) is high-risk: only workspace owners and admins (and installation administrators who are in the
+workspace) can approve or reject it. Members still see it; the API answers 403 and row-level security refuses
+the change (`automation_approvals.high_risk`, set when the request opens). Other approvals are unchanged.
 
 **Run as.** Manual and test runs act as the person who starts them. Schedule and webhook runs act as the
 person who last changed the graph or enabled the automation (shown in the editor as "Triggered runs act
@@ -229,10 +234,15 @@ Creating an automation from a template copies the graph. Edit the query, schedul
   (`/ops/temporal`) shows runs as `automation-run-<id>`.
 - If enabling an automation cannot reach Temporal, the editor shows a schedule error. Save or toggle it again
   to retry.
-- Outbound requests (`http.request`, `tool.fetch_url`, agent `fetch_url`) use the SSRF-safe transport. Every
-  connection is pinned to an address that was checked to be public, so loopback, private, link-local,
-  CGNAT, metadata and NAT64/6to4-embedded private addresses are refused, DNS rebinding included. Redirects
-  are checked hop by hop.
+- Outbound requests (`http.request`, `tool.fetch_url`, agent `fetch_url`) use an SSRF-safe transport. Every
+  connection is pinned to an address that was checked at connect time, DNS rebinding included, and redirects
+  are checked hop by hop. `tool.fetch_url` and the agents' `fetch_url` reach public addresses only.
+  `http.request` follows the outbound-URL rule shared with webhooks (`virelo.security.outbound`): a public
+  host must use `https://`; `http://` is allowed only for a host on your local network (all of its addresses
+  RFC 1918 or unique-local IPv6, for example a home automation server). Loopback, link-local, metadata,
+  CGNAT, reserved and NAT64/6to4-embedded forms of them, and the networks of Virelo's own containers are
+  always refused. A literal URL is checked when the workflow is saved (422); a URL built from a template is
+  checked when the step runs, and a refusal fails the step with the reason.
 - Emails go through the outbox and the existing email workflow, so they need email delivery to be
   configured (see `administration.md`).
 

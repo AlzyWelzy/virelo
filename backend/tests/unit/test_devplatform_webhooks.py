@@ -201,9 +201,9 @@ async def test_emit_on_commit_fires_only_after_commit(monkeypatch):
     "url",
     [
         "http://127.0.0.1/hook",
-        "http://10.0.0.5/hook",
-        "https://192.168.1.10/",
+        # (10.0.0.5 and 192.168.1.10 are the local network: allowed since harden_content r2)
         "http://169.254.169.254/latest/meta-data",
+        "http://100.64.0.1/",
         "http://[::1]:8080/",
         "http://[::ffff:127.0.0.1]/",
         "http://0.0.0.0/",
@@ -311,6 +311,7 @@ async def test_attempt_through_guarded_transport_refuses_private_target():
     # The real (SSRF-safe) transport: a literal private address is refused at connect time.
     res = await wh.attempt("http://127.0.0.1:9/hook", SECRET, PAYLOAD, delivery_id="d", attempt_no=1)
     assert not res.ok and "private or internal" in res.error
+    assert res.permanent and res.refused  # the webhook is switched off with this reason
 
 
 def test_retry_schedule_spans_about_a_day():
@@ -338,7 +339,7 @@ async def test_dns_rebinding_is_refused_at_delivery_time(monkeypatch):
     import asyncio
     import socket
 
-    answers = iter(["93.184.215.14", "10.0.0.5", "10.0.0.5"])
+    answers = iter(["93.184.215.14", "127.0.0.1", "127.0.0.1"])
     asked: list[str] = []
 
     async def fake_getaddrinfo(self, host, port, *a, **kw):

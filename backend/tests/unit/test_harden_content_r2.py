@@ -392,3 +392,179 @@ async def test_high_risk_automation_approvals_need_an_owner_or_admin(monkeypatch
         assert e.value.status_code == 409  # got past the role check: "already decided"
     else:
         assert e.value.status_code == 403 and "high-risk" in e.value.detail
+
+
+# ---------------------------------------------------------------------------- 5. outbound URLs
+
+
+def _fake_dns(monkeypatch, table: dict[str, list[str]]):
+    import asyncio
+    import socket
+
+    async def getaddrinfo(self, host, port, *a, **kw):
+        if host not in table:
+            raise socket.gaierror("no such host")
+        return [
+            (socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))
+            for ip in table[host]
+        ]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.parametrize(
+    ("ip", "kind"),
+    [
+        ("93.184.215.14", "public"),
+        ("2606:4700::1111", "public"),
+        ("10.1.2.3", "lan"),
+        ("172.16.5.4", "lan"),
+        ("192.168.1.20", "lan"),
+        ("fd12:3456::1", "lan"),
+        ("::ffff:192.168.1.20", "lan"),
+        ("127.0.0.1", None),
+        ("::1", None),
+        ("169.254.169.254", None),
+        ("fe80::1", None),
+        ("fd00:ec2::254", None),  # AWS metadata over IPv6, inside the unique-local range
+        ("100.64.0.1", None),  # carrier-grade NAT
+        ("0.0.0.0", None),
+        ("224.0.0.1", None),
+        ("::ffff:127.0.0.1", None),
+        ("64:ff9b::7f00:1", None),  # NAT64 form of 127.0.0.1
+        ("2002:7f00:1::1", None),  # 6to4 form of 127.0.0.1
+        ("2002:c0a8:114::1", "lan"),  # 6to4 form of 192.168.1.20
+    ],
+)
+def test_outbound_address_classes(ip, kind):
+    from virelo.security.outbound import classify
+
+    assert classify(ip, own=()) == kind
+
+
+def test_virelos_own_networks_never_count_as_the_lan():
+    import ipaddress
+
+    from virelo.security.outbound import classify
+
+    own = (ipaddress.ip_network("172.18.0.0/16"), ipaddress.ip_network("fd00:dead::/64"))
+    assert classify("172.18.0.5", own=own) is None  # a sibling container (database, model server, ...)
+    assert classify("fd00:dead::5", own=own) is None
+    assert classify("172.19.0.5", own=own) == "lan"
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://hooks.example.org/x", True),
+        ("http://hooks.example.org/x", False),  # public over http
+        ("http://nas.lan:8123/api", True),
+        ("https://nas.lan/api", True),
+        ("http://192.168.1.20/hook", True),
+        ("http://127.0.0.1/hook", False),
+        ("https://localhost/hook", False),
+        ("http://metadata.internal/", False),
+        ("https://mixed.example.org/", False),
+        ("https://user:pw@hooks.example.org/", False),
+        ("ftp://hooks.example.org/", False),
+        ("https://nowhere.invalid/", False),
+    ],
+)
+async def test_check_outbound_url(monkeypatch, url, ok):
+    from virelo.security import outbound
+
+    monkeypatch.setattr(outbound, "own_networks", lambda: ())
+    _fake_dns(
+        monkeypatch,
+        {
+            "hooks.example.org": ["93.184.215.14"],
+            "nas.lan": ["192.168.1.20"],
+            "localhost": ["127.0.0.1"],
+            "metadata.internal": ["169.254.169.254"],
+            "mixed.example.org": ["93.184.215.14", "10.0.0.1"],
+        },
+    )
+    if ok:
+        assert await outbound.check_outbound_url(url) == url
+    else:
+        with pytest.raises(outbound.OutboundRefused):
+            await outbound.check_outbound_url(url)
+
+
+async def test_http_to_a_public_host_is_refused_at_connect_time(monkeypatch):
+    """The transport applies the rule to the address it dials: a name that resolved to the LAN when the URL was
+    saved and to a public address at send time does not get the body over http://."""
+    from virelo.security import outbound
+
+    monkeypatch.setattr(outbound, "own_networks", lambda: ())
+    _fake_dns(monkeypatch, {"flip.example": ["93.184.215.14"], "inner.example": ["127.0.0.1"]})
+    async with httpx.AsyncClient(transport=outbound.outbound_transport()) as c:
+        with pytest.raises(httpx.ConnectError, match="https://"):
+            await c.post("http://flip.example/hook", content=b"{}")
+        with pytest.raises(httpx.ConnectError, match="private or internal"):
+            await c.post("https://inner.example/hook", content=b"{}")
+
+
+async def test_a_public_http_webhook_is_switched_off_with_a_reason(monkeypatch):
+    from virelo.services import webhooks as wh
+    from virelo.workflows import webhooks as wf
+
+    monkeypatch.setattr("virelo.security.outbound.own_networks", lambda: ())
+    _fake_dns(monkeypatch, {"hooks.example.org": ["93.184.215.14"]})
+    res = await wh.attempt("http://hooks.example.org/x", "s" * 30, {"id": "e"}, delivery_id="d", attempt_no=1)
+    assert not res.ok and res.permanent and res.refused and "https://" in res.error
+
+    hook = SimpleNamespace(id=uuid.uuid4(), workspace_id=uuid.uuid4(), active=True, url="http://hooks.example.org/x",
+                           secret_enc=b"", failure_count=0, disabled_reason="", last_failure_at=None)  # fmt: skip
+    d = SimpleNamespace(status="pending", webhook_id=hook.id, payload={"id": "e"}, max_attempts=8, attempts=0)
+
+    class Sess:
+        async def get(self, model, key, **kw):
+            return d if model.__name__ == "WebhookDelivery" else hook
+
+    async def attempt(*a, **kw):
+        return res
+
+    audits: list = []
+
+    async def audit(s, action, **kw):
+        audits.append(action)
+
+    monkeypatch.setattr(wf, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(wf.wh, "attempt", attempt)
+    monkeypatch.setattr(wf.wh, "decrypt_secret", lambda *a: "s" * 30)
+    monkeypatch.setattr(wf, "audit", audit)
+    out = await wf.webhook_attempt(wf.AttemptInput(delivery_id=str(uuid.uuid4()), attempt_no=1))
+    assert out.done and out.status == "failed"
+    assert hook.active is False and "https://" in hook.disabled_reason
+    assert audits == ["webhook.auto_disable"]
+    assert hook.url == "http://hooks.example.org/x"  # kept, not deleted
+
+
+async def test_automation_http_steps_follow_the_outbound_rule(monkeypatch):
+    from virelo.automation.executors import NodeError, safe_request
+    from virelo.security import outbound
+
+    monkeypatch.setattr(outbound, "own_networks", lambda: ())
+    _fake_dns(monkeypatch, {"api.example.org": ["93.184.215.14"]})
+    with pytest.raises(NodeError, match="https://"):
+        await safe_request("POST", "http://api.example.org/x", lan=True)
+
+
+async def test_saving_an_automation_with_a_public_http_url_is_a_422(monkeypatch):
+    from virelo.api.routers import automations
+    from virelo.security import outbound
+
+    monkeypatch.setattr(outbound, "own_networks", lambda: ())
+    _fake_dns(monkeypatch, {"api.example.org": ["93.184.215.14"], "ha.lan": ["192.168.1.5"]})
+
+    def g(url):
+        return {"nodes": [{"id": "h", "type": "http.request", "config": {"url": url}}], "edges": []}
+
+    with pytest.raises(HTTPException) as e:
+        await automations._check_outbound_urls(g("http://api.example.org/x"))
+    assert e.value.status_code == 422 and "https://" in e.value.detail["message"]
+    await automations._check_outbound_urls(g("https://api.example.org/x"))
+    await automations._check_outbound_urls(g("http://ha.lan:8123/api/services"))
+    await automations._check_outbound_urls(g("http://{{ trigger.body.host }}/x"))  # checked when it runs
+    await automations._check_outbound_urls(g("https://not-yet.invalid/x"))  # may resolve later
