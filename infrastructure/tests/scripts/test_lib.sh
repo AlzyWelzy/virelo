@@ -20,6 +20,22 @@ kv_set "$f" P 'first'; kv_set "$f" P 'C:\new\temp & a|b \\ "q"'
 t_eq 'C:\new\temp & a|b \\ "q"' "$(kv_get "$f" P)" "kv_set keeps backslashes when replacing"
 t_eq 4 "$(grep -c . "$f")" "kv_set adds no lines when replacing"
 
+# opt_value: an option's value, never the next option
+t_eq "x@y.z" "$(opt_value --admin-email x@y.z --cpu-only)" "opt_value returns the value"
+t_not "opt_value refuses a following option" bash -c 'source "$1"; opt_value --admin-email --cpu-only' _ "$(dirname "$0")/../../install/lib.sh"
+t_not "opt_value refuses a missing value" bash -c 'source "$1"; opt_value --public-url' _ "$(dirname "$0")/../../install/lib.sh"
+# install.sh checks its options before it needs root.
+ROOT_DIR=$(cd "$(dirname "$0")/../../.." && pwd)
+out=$(bash "$ROOT_DIR/install.sh" --admin-email --cpu-only 2>&1); t_contains "--admin-email needs a value" "$out" "install.sh: flag as a value refused"
+out=$(bash "$ROOT_DIR/install.sh" --public-url 2>&1); t_contains "--public-url needs a value" "$out" "install.sh: trailing flag refused"
+out=$(bash "$ROOT_DIR/install.sh" --public-url ftp://x 2>&1); t_contains "must start with https://" "$out" "install.sh: odd URL refused"
+
+# doctor.sh --json is valid JSON (no daemon, no GPU, no jq needed) and refuses unknown options
+t_stub docker 'exit 1'
+out=$(bash "$ROOT_DIR/doctor.sh" -v 2>&1); t_contains "unknown option: -v" "$out" "doctor: unknown option refused"
+json=$(PATH="$T_TMP/bin:/usr/bin:/bin" bash "$ROOT_DIR/doctor.sh" --json 2>/dev/null)
+t_ok "doctor --json parses" python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["checks"] and d["failures"] >= 1' "$json"
+
 # auto_set: recomputed while untouched, kept once changed by hand
 auto_set "$VIRELO_ENV_FILE" VIRELO_MEDIA_GPU 1 >/dev/null
 t_eq 1 "$(env_get VIRELO_MEDIA_GPU)" "auto_set sets a missing value"

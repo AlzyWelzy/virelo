@@ -31,6 +31,14 @@ mv "$VIRELO_ENV_FILE" "$T_TMP/env.bak"
 out=$(run restore.sh --yes latest); t_contains "run sudo ./install.sh first" "$out" "fresh machine without an install"
 mv "$T_TMP/env.bak" "$VIRELO_ENV_FILE"
 
+# uninstall.sh refuses to purge something that is not a Virelo data directory
+mkdir -p "$T_TMP/notvirelo/keep"
+out=$(VIRELO_DATA_DIR=$T_TMP/notvirelo bash "$ROOT/uninstall.sh" --purge-everything --yes 2>&1)
+t_contains "does not look like a Virelo data directory" "$out" "purge refuses a foreign directory"
+t_ok "foreign directory untouched" test -d "$T_TMP/notvirelo/keep"
+out=$(VIRELO_DATA_DIR=/ bash "$ROOT/uninstall.sh" --purge-everything --yes 2>&1)
+t_contains "does not look like a Virelo data directory" "$out" "purge refuses /"
+
 # uninstall.sh --purge-data keeps backups, models and the backup password
 out=$(run uninstall.sh --purge-data --yes); rc=$?
 t_eq 0 "$rc" "uninstall --purge-data ran"

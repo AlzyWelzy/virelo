@@ -19,8 +19,10 @@ for a in "$@"; do case $a in
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
 if (( PURGE )); then
   # Deleting "everything under the data directory" is only safe when it really is one: never /, /srv, ...
-  [[ $VIRELO_DATA_DIR == /?*/?* && $VIRELO_DATA_DIR != *..* && -f $VIRELO_DATA_DIR/config/virelo.env ]] \
-    || fail "$VIRELO_DATA_DIR does not look like a Virelo data directory (no config/virelo.env); nothing deleted"
+  # (What --purge-data keeps, backups/ and the backup password, still marks one.)
+  [[ $VIRELO_DATA_DIR == /?*/?* && $VIRELO_DATA_DIR != *..* ]] && {
+    [[ -f $VIRELO_DATA_DIR/config/virelo.env || -f $PASSFILE || -d $VIRELO_DATA_DIR/backups/restic ]]
+  } || fail "$VIRELO_DATA_DIR does not look like a Virelo data directory; nothing deleted"
 fi
 if (( PURGE && ! YES )); then
   what="$VIRELO_DATA_DIR (databases, files, secrets$( ((ALL)) && echo ', models AND backups, and the backup password'))"
