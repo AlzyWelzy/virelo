@@ -75,6 +75,8 @@ The body is always this envelope:
 | `asset.created` | A file was uploaded or generated | `asset_id`, `name`, `kind`, `mime`, `size_bytes`, `sha256`, `source`, `job_id`, `parent_id`, `created_by`, `url` |
 | `knowledge.document.ready` | A knowledge document was indexed and is searchable | `document_id`, `collection_id`, `asset_id`, `title`, `source_url`, `status`, `chunk_count`, `version`, `error` |
 | `knowledge.document.failed` | Indexing a knowledge document failed | same as `knowledge.document.ready` |
+| `social.post.published` | A social media post was published to one account | `post_id`, `target_id`, `account_id`, `platform`, `handle`, `dry_run`, `url`, `external_id`, `error` |
+| `social.post.failed` | Publishing a post to one account failed | same as `social.post.published` |
 | `webhook.ping` | A test event, sent only to the webhook it was requested for | `webhook_id`, `message`, `requested_by` |
 
 Event filters accept exact types (`job.failed`), group prefixes (`job.*`, `knowledge.*`) and `*` for all

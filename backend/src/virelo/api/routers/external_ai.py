@@ -35,7 +35,7 @@ from virelo.byok.service import (
     unavailable_reason,
 )
 from virelo.config import get_settings
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import Conversation
 from virelo.db.models_byok import (
     ExternalAIAcknowledgement,
@@ -178,6 +178,7 @@ async def status(p: Principal = Depends(current_principal)) -> dict:
 async def acknowledge(request: Request, p: Principal = Depends(current_principal)) -> dict:
     """The user's one-time acknowledgement that messages to an external model leave this server."""
     async with db_session(p.user.id) as s:
+        await xact_lock(s, f"external-ai-ack:{p.user.id}")  # a double click inserted twice: a 500
         if not await has_acknowledged(s, p.user.id):
             s.add(ExternalAIAcknowledgement(user_id=p.user.id))
             await audit(s, "external_ai.acknowledge", actor=p.user.id, target_type="user", target_id=p.user.id,
@@ -531,6 +532,7 @@ async def set_workspace_default(
                 await resolve_model(s, ws_id, body.default_model_id, source="workspace")
             except ExternalModelUnavailable as e:
                 raise HTTPException(409, str(e)) from e
+        await xact_lock(s, f"external-ai-ws-settings:{ws_id}")
         row = await s.get(ExternalAIWorkspaceSettings, ws_id)
         if row is None:
             row = ExternalAIWorkspaceSettings(workspace_id=ws_id)
@@ -595,6 +597,7 @@ async def set_conversation_model(
                 await resolve_model(s, c.workspace_id, model_id, source="conversation")
             except ExternalModelUnavailable as e:
                 raise HTTPException(409, str(e)) from e
+        await xact_lock(s, f"external-ai-conv-model:{c.id}")
         row = await s.get(ExternalAIConversationModel, c.id)
         if body.model == "default":
             if row is not None:

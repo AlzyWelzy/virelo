@@ -283,7 +283,11 @@ async def _send(
                 chunks += chunk
                 if len(chunks) >= MAX_RESPONSE_BYTES:
                     break
-            text = bytes(chunks[:MAX_RESPONSE_BYTES]).decode("utf-8", errors="replace")
+            # NUL cannot be stored in Postgres text: a receiver answering with binary data made recording the
+            # outcome fail, so Temporal retried the activity, POSTing the event again each time.
+            text = (
+                bytes(chunks[:MAX_RESPONSE_BYTES]).decode("utf-8", errors="replace").replace("\x00", "\ufffd")
+            )
             ms = int((time.monotonic() - start) * 1000)
             if 200 <= r.status_code < 300:
                 return AttemptResult(True, r.status_code, text, "", ms)
@@ -296,7 +300,7 @@ async def _send(
         msg = str(e) or type(e).__name__
         if "private or internal" in msg:
             msg = "Refused: the host now resolves to a private or internal address."
-        return AttemptResult(False, None, "", f"{type(e).__name__}: {msg}"[:500], ms)
+        return AttemptResult(False, None, "", f"{type(e).__name__}: {msg}".replace("\x00", "")[:500], ms)
     except Exception as e:  # never let an unexpected client error fail the activity
         log.warning("webhook attempt failed unexpectedly: %s", type(e).__name__)
         ms = int((time.monotonic() - start) * 1000)

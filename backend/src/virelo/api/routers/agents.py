@@ -342,6 +342,7 @@ async def update_agent(
     async with db_session(p.user.id) as s:
         a = await _agent(s, agent_id)
         await _writer(s, a.workspace_id, p)
+        await _lock_agent(s, a)
         changed: list[str] = []
         for f in ("name", "avatar", "color", "enabled", "delegable"):
             v = getattr(body, f)
@@ -385,6 +386,11 @@ async def update_agent(
             )
         links = await _department_links(s, a.workspace_id)
         return agent_out(a, cfg, links.get(a.id))
+
+
+async def _lock_agent(s, a: Agent) -> None:
+    """Lock the agent and reload it, so two saves at once write versions n+1 and n+2 instead of both n+1."""
+    await s.refresh(a, with_for_update=True)
 
 
 @router.delete("/agents/{agent_id}", status_code=204)
@@ -485,6 +491,7 @@ async def rollback(agent_id: uuid.UUID, body: RollbackIn, p: Principal = Depends
     async with db_session(p.user.id) as s:
         a = await _agent(s, agent_id)
         await _writer(s, a.workspace_id, p)
+        await _lock_agent(s, a)
         old = await s.scalar(
             select(AgentVersion).where(
                 AgentVersion.agent_id == agent_id, AgentVersion.version == body.version
@@ -864,6 +871,9 @@ async def decide(approval_id: uuid.UUID, body: DecisionIn, p: Principal = Depend
                 .where(AgentToolApproval.token == a.token)
                 .order_by(AgentToolApproval.id)
                 .with_for_update()
+                # The row is already loaded: refresh it, or a decision committed meanwhile is not seen and
+                # approve and deny at once could both "win" (the run would act on one, the record the other).
+                .execution_options(populate_existing=True)
             )
         ).all()
         a = next(x for x in batch if x.id == approval_id)

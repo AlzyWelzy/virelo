@@ -38,7 +38,7 @@ from virelo.db.models import (
 USER_AGENT = "VireloAutomation/0.1 (+self-hosted)"
 MAX_HTTP_BYTES = 2_000_000
 MAX_REDIRECTS = 5
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 
 
 class NodeError(Exception):
@@ -300,26 +300,47 @@ async def ex_fetch_url(
     return Executed({"url": url}, {"url": res.url, "status": res.status, "title": title, "text": text})
 
 
+def _without_path(url: str) -> str:
+    """A URL that contained a secret, as run history shows it: scheme and host only."""
+    p = urlparse(url)
+    return f"{p.scheme}://{p.hostname or ''}{f':{p.port}' if p.port else ''}/{templating.REDACTED}"
+
+
 async def ex_http_request(
     rc: RunCtx, node: graph.NodeIn, cfg: graph.HttpRequest, tctx: dict, *, transport=None
 ) -> Executed:
     # Secrets are readable here only, and every one the templates read must allow the destination host.
     bag = rc.secret_bag()
     tctx = {**tctx, "secrets": bag}
-    url = str(_render(cfg.url, tctx)).strip()
+
+    def render_field(v: Any) -> tuple[str, bool]:
+        """The rendered field, and whether it read a secret. Such fields are never recorded: redaction only
+        finds a secret's exact value, not `secrets.X|urlencode`, a slice or a reversed copy of it. An error
+        while rendering one is not shown either (its message can contain the secret)."""
+        before = bag.reads
+        try:
+            out = str(_render(v, tctx))
+        except NodeError:
+            if bag.reads != before:
+                raise NodeError("A template that reads a secret failed (details hidden).") from None
+            raise
+        return out, bag.reads != before
+
+    url, url_secret = render_field(cfg.url)
+    url = url.strip()
     headers: dict[str, str] = {}
     secret_headers: set[str] = set()
     for k, v in cfg.headers.items():
-        before = len(bag.used)
-        headers[k] = str(_render(v, tctx))
-        if len(bag.used) != before:
+        headers[k], used = render_field(v)
+        if used:
             secret_headers.add(k)
     for k, v in headers.items():
         if "\r" in v or "\n" in v:
             raise NodeError(f"Header {k} contains a line break.")
     content: bytes | None = None
+    body_secret = False
     if cfg.method not in ("GET", "HEAD") and cfg.body:
-        body = str(_render(cfg.body, tctx))
+        body, body_secret = render_field(cfg.body)
         if cfg.body_type == "json":
             try:
                 json.loads(body)
@@ -341,17 +362,24 @@ async def ex_http_request(
                     f"The secret {name} may only be sent to {', '.join(hosts) or 'no host'}, "
                     f"not to {p.hostname}."
                 )
-    res = await safe_request(
-        cfg.method,
-        url,
-        headers=headers,
-        content=content,
-        timeout=float(graph.timeout_s(node)),
-        follow=cfg.method in ("GET", "HEAD"),
-        transport=transport,
-    )
+    try:
+        res = await safe_request(
+            cfg.method,
+            url,
+            headers=headers,
+            content=content,
+            timeout=float(graph.timeout_s(node)),
+            follow=cfg.method in ("GET", "HEAD"),
+            transport=transport,
+        )
+    except NodeError as e:
+        if url_secret and str(e).startswith("Invalid URL"):  # httpx quotes the URL
+            raise NodeError("Invalid URL (not shown: it contains a secret).") from None
+        raise
     text = _decode(res)
-    out: dict[str, Any] = {"status": res.status, "url": res.url, "headers": res.headers, "body": text}
+    shown_url = _without_path(url) if url_secret else url
+    final_url = _without_path(res.url) if url_secret else res.url
+    out: dict[str, Any] = {"status": res.status, "url": final_url, "headers": res.headers, "body": text}
     if "json" in res.content_type:
         try:
             out["json"] = json.loads(text)
@@ -359,13 +387,13 @@ async def ex_http_request(
             pass
     recorded = {
         "method": cfg.method,
-        "url": url,
+        "url": shown_url,
         "headers": {k: (templating.REDACTED if k in secret_headers else v) for k, v in headers.items()},
-        "body": (content or b"").decode()[:20_000],
+        "body": templating.REDACTED if body_secret else (content or b"").decode()[:20_000],
         "secrets_used": sorted(bag.used),
     }
     if cfg.fail_on_status and res.status >= 400:
-        raise NodeError(f"{cfg.method} {res.url} returned HTTP {res.status}.", retryable=res.status >= 500)
+        raise NodeError(f"{cfg.method} {final_url} returned HTTP {res.status}.", retryable=res.status >= 500)
     return Executed(recorded, out)
 
 

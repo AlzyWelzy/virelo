@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 
 CASE_TIMEOUT_S = 300
 # A custom agent's slug, or dept:<slug> for a department (agents/config.py SLUG_RE).
-AGENT_KEY_RE = re.compile(r"^(dept:)?[a-z0-9][a-z0-9_-]{0,59}$")
+AGENT_KEY_RE = re.compile(r"^(dept:)?[a-z0-9][a-z0-9_-]{0,59}\Z")
 
 
 class Target(BaseModel):

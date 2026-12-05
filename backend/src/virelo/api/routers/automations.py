@@ -419,7 +419,9 @@ async def update_automation(
     async with db_session(p.user.id) as s:
         a = await _automation(s, automation_id)
         await _writer(s, a.workspace_id, p)
-        a = await s.get(Automation, automation_id, with_for_update=True)
+        # populate_existing: the row is already loaded; without it the lock would not refresh its values, so
+        # two saves at once both wrote version n+1 (a 500) and two first enables both minted a token.
+        a = await s.get(Automation, automation_id, with_for_update=True, populate_existing=True)
         graph = await _current_graph(s, a)
         if body.name is not None:
             a.name = body.name.strip()
@@ -552,7 +554,9 @@ async def set_enabled(
     async with db_session(p.user.id) as s:
         a = await _automation(s, automation_id)
         await _writer(s, a.workspace_id, p)
-        a = await s.get(Automation, automation_id, with_for_update=True)
+        # populate_existing: the row is already loaded; without it the lock would not refresh its values, so
+        # two saves at once both wrote version n+1 (a 500) and two first enables both minted a token.
+        a = await s.get(Automation, automation_id, with_for_update=True, populate_existing=True)
         graph = await _current_graph(s, a)
         g, problems = G.validate(graph)
         if body.enabled and problems:
@@ -902,7 +906,7 @@ async def decide(
 
 # ---------------------------------------------------------------------------- secrets
 
-SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 
 
 HOST_PATTERN = re.compile(

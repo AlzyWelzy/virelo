@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -241,3 +242,220 @@ async def test_model_context_length_comes_from_the_model_server(monkeypatch):
     monkeypatch.setattr(activities, "_context_tokens", None)
     assert await activities.model_context_tokens() == activities.DEFAULT_CONTEXT_TOKENS
     assert activities._context_tokens is None  # not cached: asked again next turn
+
+
+# ---------------------------------------------------------------------------- automation templates and secrets
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        '{{ (["x"*100000]*100000)|join }}',  # 10 GB in one join
+        '{{ ([["x"*1000]*1000]*1000)|length }}',  # nested repetition
+        '{% set ns = namespace(s="x") %}{% for i in range(40) %}{% set ns.s = ns.s ~ ns.s %}{% endfor %}x',
+        '{% set ns = namespace(l=["x"*1000]) %}{% for i in range(40) %}{% set ns.l = ns.l + ns.l %}{% endfor %}',
+        '{{ (["x"*100000]*20)|sum(start="") }}',
+    ],
+)
+def test_templates_cannot_build_huge_values(src):
+    from virelo.automation.templating import TemplateProblem, render
+
+    with pytest.raises(TemplateProblem, match="too large"):
+        render(src, {"trigger": {}})
+
+
+def test_ordinary_template_arithmetic_still_works():
+    from virelo.automation.templating import render
+
+    out = render(
+        '{{ ["a","b"]|join(",") }} {{ [1,2]|sum }} {{ "x" + "y" }} {{ [1] + [2] }} {{ "ab" * 3 }}', {}
+    )
+    assert out == "a,b 3 xy [1, 2] ababab"
+
+
+async def test_secrets_never_reach_run_history_even_encoded():
+    from tests.unit.test_automation_executors import rc, run
+    from virelo.automation.executors import NodeError
+
+    secret = "tok+abc/123=="
+    seen: list[httpx.Request] = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(500, text="no")
+
+    c = rc(secrets={"TOKEN": secret}, secret_hosts={"TOKEN": ["api.example.com"]})
+    out = await run(
+        "http.request",
+        c,
+        transport=httpx.MockTransport(handler),
+        method="POST",
+        url="https://api.example.com/x?k={{ secrets.TOKEN|urlencode }}",
+        body='{"k": "{{ secrets.TOKEN|reverse }}", "p": "{{ secrets.TOKEN[0:6] }}"}',
+        fail_on_status=False,
+    )
+    assert seen and "tok%2Babc" in str(seen[0].url)  # the request itself carries the secret
+    recorded = json.dumps({"in": out.input, "out": out.output})
+    for leak in ("tok%2Babc", "tok+ab", secret[::-1], "123"):
+        assert leak not in recorded, leak
+    assert out.input["url"] == "https://api.example.com/[secret]" and out.input["body"] == "[secret]"
+    # an error message would quote the secret: hidden
+    with pytest.raises(NodeError) as e:
+        await run(
+            "http.request",
+            c,
+            transport=httpx.MockTransport(handler),
+            url="https://api.example.com/",
+            headers={"X": "{{ trigger[secrets.TOKEN] + 1 }}"},
+        )
+    assert secret not in str(e.value) and "details hidden" in str(e.value)
+    # a failing status names the host only
+    with pytest.raises(NodeError) as e:
+        await run(
+            "http.request",
+            c,
+            transport=httpx.MockTransport(handler),
+            url="https://api.example.com/x?k={{ secrets.TOKEN|urlencode }}",
+        )
+    assert "tok" not in str(e.value) and "api.example.com" in str(e.value)
+
+
+def test_incoming_webhooks_drop_secret_headers_and_refuse_nan():
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from virelo.api.routers.hooks import _headers, _parse
+
+    raw = [
+        (b"content-type", b"application/json"),
+        (b"x-gitlab-token", b"shared-secret"),
+        (b"x-api-key", b"k"),
+        (b"x-github-event", b"push"),
+        (b"x-hub-signature-256", b"sha256=abc"),
+        (b"authorization", b"Bearer t"),
+    ]
+    h = _headers(Request({"type": "http", "headers": raw}))
+    assert h == {
+        "content-type": "application/json",
+        "x-github-event": "push",
+        "x-hub-signature-256": "sha256=abc",
+    }
+    for bad in (b'{"a": NaN}', b"[Infinity]", b"-Infinity"):
+        with pytest.raises(HTTPException) as e:
+            _parse(bad, "application/json")
+        assert e.value.status_code == 400
+
+
+def test_a_bad_schedule_node_does_not_break_listings():
+    from virelo.automation import graph as G
+
+    raw = {
+        "nodes": [
+            {"id": "s", "type": "trigger.schedule", "config": {"cron": "0 7 * * *", "x": 1}},
+            {"id": "t", "type": "transform", "config": {"template": "x"}},
+        ],
+        "edges": [{"id": "e", "source": "s", "target": "t"}],
+    }
+    g, problems = G.validate(raw)
+    assert problems  # reported to the author
+    assert G.schedule_nodes(g) == [] if g else True  # and no exception
+
+
+def test_cron_and_names_refuse_lookalike_input():
+    from virelo.agents.config import SLUG_RE
+    from virelo.automation import cron
+    from virelo.automation import graph as G
+
+    for bad in ("² 7 * * *", "0 ٧ * * *", "*/² * * * *"):
+        with pytest.raises(cron.CronError):
+            cron.parse(bad)
+    for rx, ok in ((G.NODE_ID, "step_1"), (G.SECRET_NAME, "API_TOKEN"), (SLUG_RE, "writer")):
+        assert rx.match(ok) and not rx.match(ok + "\n")
+
+
+def test_expression_membership_with_a_list_key_is_a_clear_error():
+    from virelo.automation import expr
+
+    for src in ("[1] in trigger", "contains(trigger, [1])"):
+        with pytest.raises(expr.ExprError, match="looked up"):
+            expr.eval_condition(src, {"trigger": {"a": 1}})
+    assert expr.eval_condition('"a" in trigger', {"trigger": {"a": 1}})
+
+
+# ---------------------------------------------------------------------------- external models, webhooks, evals
+
+
+async def test_delegated_agents_do_not_reach_external_models_without_acknowledgement(monkeypatch):
+    from virelo.agents import activities as act
+    from virelo.agents.spec import AgentSpec
+    from virelo.byok import service
+
+    acked: set[uuid.UUID] = set()
+
+    async def resolve_model(s, ws, model_id, source):
+        return SimpleNamespace(
+            external=True, ref="byok:openai:p:m", usage_label="ext:openai:m", label="m (P)"
+        )
+
+    async def has_acknowledged(s, user_id):
+        return user_id in acked
+
+    monkeypatch.setattr(service, "resolve_model", resolve_model)
+    monkeypatch.setattr(service, "has_acknowledged", has_acknowledged)
+    agent = SimpleNamespace(workspace_id=uuid.uuid4(), name="Writer")
+    user = uuid.uuid4()
+    spec = AgentSpec(id="a", key="writer", name="Writer", version=1)
+    await act._external_model(None, agent, "m1", spec, user)
+    assert spec.model == "" and "has not yet confirmed" in spec.model_error
+    acked.add(user)
+    spec = AgentSpec(id="a", key="writer", name="Writer", version=1)
+    await act._external_model(None, agent, "m1", spec, user)
+    assert spec.model == "byok:openai:p:m" and not spec.model_error
+
+
+async def test_a_binary_webhook_response_is_stored_without_nul():
+    from virelo.services import webhooks as wh
+
+    t = httpx.MockTransport(lambda req: httpx.Response(200, content=b"ok\x00\x01binary"))
+    res = await wh.attempt(
+        "https://h.example/x", "whsec_" + "a" * 43, {"x": 1}, delivery_id="d", attempt_no=1, transport=t
+    )
+    assert res.ok and "\x00" not in res.body
+
+
+def test_storable_removes_nul_everywhere():
+    from virelo.workflows.activities import storable
+
+    v = {"a\x00": ["x\x00y", {"k": "\x00"}], "n": 1, "t": ("q\x00",)}
+    assert storable(v) == {"a�": ["x�y", {"k": "�"}], "n": 1, "t": ["q�"]}
+    assert storable("plain") == "plain"
+
+
+def test_eval_import_and_checks_refuse_deep_nesting_clearly():
+    from virelo.api.routers.evals import parse_jsonl
+    from virelo.evals.scoring import CHECKS
+
+    cases, errors = parse_jsonl("[" * 100_000 + "\n" + json.dumps({"input": "ok"}))
+    assert len(cases) == 1 and errors and errors[0]["line"] == 1
+    d: dict = {}
+    cur = d
+    for _ in range(1500):
+        cur["a"] = {}
+        cur = cur["a"]
+    with pytest.raises(ValidationError, match="nested too deeply"):
+        CHECKS.validate_python([{"type": "json_schema", "schema": d}])
+
+
+async def test_ipv6_base_urls_keep_their_brackets():
+    from virelo.byok.http import check_base_url
+
+    out = await check_base_url("http://[fd00::5]:8000/v1/", frozenset({"[fd00::5]:8000", "fd00::5:8000"}))
+    assert out == "http://[fd00::5]:8000/v1"
+    httpx.URL(out)  # parses again
+
+
+def test_social_events_are_in_the_catalogue():
+    from virelo.services.events import EVENT_TYPES, validate_filters
+
+    assert {"social.post.published", "social.post.failed"} <= set(EVENT_TYPES)
+    assert validate_filters(["social.*"]) == ["social.*"]

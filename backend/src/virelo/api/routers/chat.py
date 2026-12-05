@@ -18,14 +18,14 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from temporalio.client import WorkflowExecutionStatus
 
 from virelo.agents.attachment_tools import MAX_ATTACHMENTS, AttachmentError, attachment_parts
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.config import get_settings
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import Conversation, Message, Run, RunStatus
 from virelo.services.quotas import effective_quotas, tokens_used_24h
 from virelo.temporal_client import get_client
@@ -185,8 +185,8 @@ async def lock_turns(s, conv_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Serialize starting turns (until the transaction ends) per user and per conversation, so two requests at
     once (a double click, two tabs, two members) cannot both pass the "no answer in progress" and the
     concurrent-runs checks and start two runs. The user lock is always taken first: no deadlock."""
-    for key in (f"turn-user:{user_id}", f"turn-conv:{conv_id}"):
-        await s.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+    await xact_lock(s, f"turn-user:{user_id}")
+    await xact_lock(s, f"turn-conv:{conv_id}")
 
 
 async def _admit(s, p: Principal) -> None:

@@ -40,6 +40,8 @@ EVENT_TYPES: dict[str, str] = {
     "knowledge.document.ready": "A knowledge document was indexed and is searchable",
     "knowledge.document.failed": "Indexing a knowledge document failed",
     "hub.package.installed": "A Community Hub package was installed or updated in the workspace",
+    "social.post.published": "A social media post was published to one account",
+    "social.post.failed": "Publishing a social media post to one account failed",
     "webhook.ping": "A test event sent from the webhook settings (only to that webhook)",
 }
 

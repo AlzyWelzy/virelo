@@ -43,7 +43,7 @@ def _value(tok: str, lo: int, hi: int, names: dict[str, int], field: str) -> int
     t = tok.lower()
     if t in names:
         return names[t]
-    if not t.isdigit():
+    if not (t.isascii() and t.isdigit()):  # "²".isdigit() is True, but int("²") fails
         raise CronError(f"Invalid {field} value {tok!r}.")
     v = int(t)
     if not lo <= v <= hi:
@@ -59,7 +59,7 @@ def _field(spec: str, lo: int, hi: int, names: dict[str, int], field: str) -> se
         step = 1
         if "/" in part:
             part, step_s = part.split("/", 1)
-            if not step_s.isdigit() or int(step_s) < 1:
+            if not (step_s.isascii() and step_s.isdigit()) or int(step_s) < 1:
                 raise CronError(f"Invalid step in the {field} field.")
             step = int(step_s)
         if part in ("*", "?"):

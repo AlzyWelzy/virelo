@@ -44,6 +44,12 @@ async def db_session(
         yield session
 
 
+async def xact_lock(session: AsyncSession, key: str) -> None:
+    """A transaction-scoped advisory lock on `key`: serialises check-then-insert sequences (a double click)
+    without needing UPDATE rights on any row. Released when the transaction ends."""
+    await session.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+
+
 async def set_actor(session: AsyncSession, user_id: uuid.UUID) -> None:
     """Switch the RLS user inside an open transaction (e.g. after a login identified the user)."""
     await session.execute(text("select set_config('virelo.user_id', :u, true)"), {"u": str(user_id)})
