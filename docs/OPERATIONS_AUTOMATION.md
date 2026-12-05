@@ -136,7 +136,8 @@ monitor never lifts a pause it did not set. Thresholds: `VIRELO_OPS_DISK_PAUSE_P
   open, once on escalation, and once when an incident that was emailed about resolves. Warnings are emailed
   only with `VIRELO_OPS_ALERT_EMAIL_WARNINGS=true`. At most 12 alerts per hour (most important first).
   Each alert has a de-duplication key (`ops_alerts`), so retries and restarts of the worker never send twice.
-* **Webhook (optional, off by default)**: one HTTPS endpoint configured on the Service status page. The URL
+* **Webhook (optional, off by default)**: one HTTPS endpoint configured on the Service status page
+  (`http://` to a public host is refused with a 422: alerts never cross the internet in clear text). The URL
   is stored encrypted (it often contains a token) and never shown again, only its host. Requests go through
   the same SSRF-safe transport as web research and workspace webhooks: private, internal and link-local
   addresses are refused at connect time (also after DNS rebinding) and redirects are not followed. Bodies are

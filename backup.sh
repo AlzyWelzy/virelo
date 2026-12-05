@@ -126,7 +126,8 @@ verify_latest() { # verify_latest [offsite]
   trap 'docker rm -f "$VERIFY_PG" >/dev/null 2>&1; rm -rf "$VERIFY_WORK"' EXIT
   local work=$VERIFY_WORK pg=$VERIFY_PG
   step "Verifying the $where"
-  "$run" restore -q latest --tag virelo --target "$work" --include "$STAGING"
+  # This machine's newest snapshot (an off-site repository may hold other machines' too).
+  "$run" restore -q latest --tag virelo --host "$(hostname)" --target "$work" --include "$STAGING"
   docker run -d --name "$pg" --network none -e POSTGRES_USER=virelo -e POSTGRES_PASSWORD=verify \
     -v "$work$STAGING:/dumps:ro" "$img" >/dev/null
   for _ in $(seq 1 60); do docker exec "$pg" pg_isready -U virelo -q 2>/dev/null && break; sleep 1; done
