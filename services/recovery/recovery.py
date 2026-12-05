@@ -319,6 +319,9 @@ def log(event: str, **kw: Any) -> None:
 class Recovery:
     def __init__(self, docker: Docker, policy: Policy, ledger: Ledger, token: str, disk_path: str, stamp: str):
         self.docker, self.policy, self.ledger = docker, policy, ledger
+        # Deciding, restarting and recording happen under one lock: two requests at once (a double-click, a
+        # burst of automatic ones) would otherwise both pass the gap, hourly limit and circuit breaker.
+        self.restart_lock = threading.Lock()
         self.token = token
         self.disk_path, self.stamp = disk_path, stamp
 
@@ -347,7 +350,7 @@ class Recovery:
         return out
 
     def restart(self, req: dict[str, Any], now: float | None = None) -> tuple[int, dict[str, Any]]:
-        now = time.time() if now is None else now
+        fixed_now = now  # the time is taken once the lock is held (tests pass a fixed one)
         service = str(req.get("service", "")).strip()
         requested_by = str(req.get("requested_by", "auto"))[:80] or "auto"
         manual = requested_by != "auto"
@@ -356,7 +359,20 @@ class Recovery:
         allow_protected = bool(req.get("allow_protected", False))
         if not service or len(service) > 64 or not all(ch.isalnum() or ch in "-_." for ch in service):
             return 400, {"result": "refused", "message": "invalid service name"}
+        with self.restart_lock:
+            when = time.time() if fixed_now is None else fixed_now
+            return self._restart_locked(service, requested_by, manual, reason, incident_id, allow_protected, when)
 
+    def _restart_locked(
+        self,
+        service: str,
+        requested_by: str,
+        manual: bool,
+        reason: str,
+        incident_id: str,
+        allow_protected: bool,
+        now: float,
+    ) -> tuple[int, dict[str, Any]]:
         def done(result: str, message: str, code: int, containers: list[str] | None = None, n: int = 0):
             action = Action(now, service, requested_by, reason, result, message, incident_id, containers or [])
             self.ledger.record(action)
