@@ -174,8 +174,10 @@ To make Qwen3-ASR the default:
 3. Recreate the speech service: `./infrastructure/install/stack.sh up speech`.
    `GET /health` on the speech service then shows `"default_engine": "qwen3"`.
 
-A single job can also ask for an engine: `{"audio_asset_id": ..., "engine":
-"qwen3"}` (or `"whisper"`).
+A single job can also ask for an engine: in **Studio → Transcribe**, choose
+*Whisper* or *Qwen3-ASR* under *Speech recognition* (shown once Qwen3-ASR is
+installed), or send `{"audio_asset_id": ..., "engine": "qwen3"}` (or
+`"whisper"`) through the API.
 
 When Qwen3-ASR cannot take a request, Whisper transcribes it instead, so a
 transcription never fails because of the engine: the model is not

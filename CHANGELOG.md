@@ -12,12 +12,17 @@ version they lead to.
 ### Added
 
 - Qwen3-ASR-1.7B as an optional speech-to-text engine (Apache-2.0, 30 languages), in the speech service's
-  Qwen worker. Install `qwen3-asr-1.7b` from the model catalog, then choose it per job (`engine: "qwen3"` on
-  `speech.transcribe`) or as the default (`VIRELO_ASR_ENGINE=qwen3`). Whisper stays the default and
+  Qwen worker. Install `qwen3-asr-1.7b` from the model catalog, then choose it per job (Studio → Transcribe →
+  *Speech recognition*, or `engine: "qwen3"` on `speech.transcribe`) or as the default (`VIRELO_ASR_ENGINE=qwen3`). Whisper stays the default and
   transcribes instead whenever Qwen3-ASR cannot (not installed, no GPU memory, busy, unsupported language);
   the result's provenance records the engine that ran and why. On public test clips it halved Whisper's
   word error rate in Hindi (18.1 % vs 37.1 %) and was better in English, German and Chinese. Subtitle cues
   come from voice activity detection. See `docs/models.md`.
+- An example Community Hub index on the project's GitHub Pages (`gh-pages` branch:
+  `https://alzywelzy.github.io/virelo/hub/index.json`) with one signed CC0 package, and two opt-in end-to-end
+  tests against public test endpoints (`VIRELO_E2E_EXTERNAL=1`): a signed webhook delivered to webhook.site,
+  and an install from the example index.
+- `docs/MANUAL_TESTING.md`: every feature, where to find it and how to check it by hand.
 - `infrastructure/inference/eval`: the ASR comparison also runs through the speech service with either
   engine (`asr_eval.py service whisper|qwen3`).
 - Point-in-time recovery of the databases. PostgreSQL archives its changes continuously (at least every 5
