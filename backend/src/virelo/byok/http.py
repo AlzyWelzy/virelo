@@ -109,7 +109,7 @@ async def check_base_url(url: str, private_hosts: frozenset[str]) -> str:
     if u.scheme == "http" and not allowed:
         raise ValueError(
             "The server must use https. Plain http is only possible for a local server an administrator "
-            "allowed in the admin console."
+            "allowed in the admin console (External AI → Local servers)."
         )
     if not allowed:
         try:

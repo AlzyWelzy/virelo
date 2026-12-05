@@ -115,6 +115,12 @@ def test_byok_flow(owner_db, admin):  # noqa: F811
         json={"kind": "openai_compatible", "name": "Lab", "base_url": LLM, "api_key": FAKE_KEY},
     )
     assert r.status_code == 422 and "External AI" in r.json()["detail"], r.text
+    https = LLM.replace("http://", "https://", 1)
+    r = alice.post(
+        f"/api/workspaces/{ws}/ai-providers",
+        json={"kind": "openai_compatible", "name": "Lab", "base_url": https, "api_key": FAKE_KEY},
+    )
+    assert r.status_code == 422 and "private or internal" in r.json()["detail"], r.text
     r = admin.put("/api/admin/external-ai", json={"enabled": True, "allowed_kinds": ["openai_compatible", "openai"],
                                                    "private_hosts": [_host_port(LLM)]})  # fmt: skip
     assert r.status_code == 200 and r.json()["private_hosts"] == [_host_port(LLM)], r.text

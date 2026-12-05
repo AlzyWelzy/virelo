@@ -100,9 +100,8 @@ def upgrade() -> None:
         _user_fk("updated_by"),
         _now("updated_at"),
     )
-    # (id, workspace_id) is trivially unique (id is the key); the index lets the conversation-model table
-    # reference a conversation together with its workspace.
-    op.execute("CREATE UNIQUE INDEX conversations_id_ws_key ON conversations (id, workspace_id)")
+    # References a conversation together with its workspace through the unique constraint
+    # conversations_id_ws_key (created by agents_01).
     op.create_table(
         "ext_ai_conversation_models",
         sa.Column("conversation_id", UUID, primary_key=True),
@@ -186,7 +185,6 @@ CREATE POLICY ext_ai_acknowledgements_own ON ext_ai_acknowledgements FOR ALL
 def downgrade() -> None:
     op.drop_table("ext_ai_acknowledgements")
     op.drop_table("ext_ai_conversation_models")
-    op.execute("DROP INDEX IF EXISTS conversations_id_ws_key")
     op.drop_table("ext_ai_workspace_settings")
     op.drop_table("ext_ai_models")
     op.drop_table("ext_ai_providers")
