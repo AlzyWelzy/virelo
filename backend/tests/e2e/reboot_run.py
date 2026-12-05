@@ -60,13 +60,19 @@ def check(run_id: str) -> None:
             text("select content from messages where conversation_id = :c and role = 'assistant'"),
             {"c": conv},
         ).all()
+        # start() ran in another process (before the reboot), with its own test domain: use the run owner's.
+        owner = c.execute(
+            text("select u.email from runs r join users u on u.id = r.created_by where r.id = :i"),
+            {"i": run_id},
+        ).scalar_one_or_none()
+        domain = owner.split("@", 1)[1] if owner and owner.endswith(".example.com") else DOMAIN
         ids = [
             r[0]
-            for r in c.execute(text("select id from users where email like :d"), {"d": f"e2e-%@{DOMAIN}"})
+            for r in c.execute(text("select id from users where email like :d"), {"d": f"e2e-%@{domain}"})
         ]
         c.execute(text("delete from workspaces where created_by = any(:ids)"), {"ids": ids})
         c.execute(text("delete from users where id = any(:ids)"), {"ids": ids})
-        c.execute(text("delete from email_outbox where to_address like :d"), {"d": f"e2e-%@{DOMAIN}"})
+        c.execute(text("delete from email_outbox where to_address like :d"), {"d": f"e2e-%@{domain}"})
     ok = status == "succeeded" and len(answers) == 1 and "391" in answers[0][0]
     print(f"status={status} answers={len(answers)} -> {'PASS' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
