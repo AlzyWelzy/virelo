@@ -122,12 +122,16 @@ elif [[ -f $stamp ]]; then
   warn_ restore-test "no weekly restore test has run yet: sudo ./backup.sh --install-timer (adds it), or sudo ./backup.sh --verify-scheduled"
 fi
 # Off-site copy (backup.sh --offsite-setup). Configured: it must be recent. Not configured: a reminder only.
-if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env ]]; then
-  ostamp=$VIRELO_DATA_DIR/backups/last-offsite-success
+# The configuration is in the secrets directory, which only root can read; without root, a successful copy's
+# stamp (readable by everyone) still shows that it is configured.
+ostamp=$VIRELO_DATA_DIR/backups/last-offsite-success
+if [[ -s $VIRELO_SECRETS_DIR/backup-offsite.env || -f $ostamp ]]; then
   if [[ -f $ostamp ]]; then
     age=$(( ($(date +%s) - $(stat -c %Y "$ostamp")) / 3600 ))
     (( age <= 36 )) && pass_ offsite "last off-site copy ${age}h ago" || warn_ offsite "last off-site copy ${age}h ago: sudo ./backup.sh to retry, journalctl -u virelo-backup"
   else warn_ offsite "off-site repository configured but no copy has succeeded yet: sudo ./backup.sh"; fi
+elif [[ -f $stamp && ! -r $VIRELO_SECRETS_DIR ]]; then
+  warn_ offsite "cannot tell whether an off-site copy is configured without root: sudo ./doctor.sh"
 elif [[ -f $stamp ]]; then
   warn_ offsite "backups are on this machine only: sudo ./backup.sh --offsite-setup <repo> (docs/BACKUP_AND_RESTORE.md)"
 fi
