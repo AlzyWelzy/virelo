@@ -14,6 +14,7 @@ from virelo.api import mcp_server
 from virelo.api.routers import (
     admin,
     admin_external_ai,
+    admin_gateway,
     admin_hub,
     admin_identity,
     admin_models,
@@ -164,6 +165,7 @@ def create_app() -> FastAPI:
         voice.router,
         external_ai.router,
         admin_external_ai.router,
+        admin_gateway.router,
     ):
         app.include_router(r, prefix="/api")
 

@@ -695,6 +695,29 @@ async def list_api_keys(p: Principal = Depends(current_principal)) -> list[dict]
         return [_key_out(k) for k in rows]
 
 
+@router.get("/api-keys/options")
+async def api_key_options(p: Principal = Depends(current_principal)) -> dict:
+    """What a key can be limited to: the model gateway's aliases and protocols, and where the gateway is."""
+    from virelo.db.models_gateway import ModelAlias
+    from virelo.gateway.keys import PROTOCOLS
+
+    async with db_session() as s:
+        rows = (
+            await s.scalars(
+                select(ModelAlias)
+                .where(ModelAlias.enabled.is_(True))
+                .order_by(ModelAlias.sort, ModelAlias.alias)
+            )
+        ).all()
+    base = get_settings().public_url.rstrip("/")
+    return {
+        "models": [{"alias": r.alias, "description": r.description, "upstream": r.upstream} for r in rows],
+        "protocols": list(PROTOCOLS),
+        "openai_base_url": f"{base}/v1",
+        "anthropic_base_url": f"{base}/anthropic",
+    }
+
+
 @router.post("/api-keys", status_code=201)
 async def create_api_key(body: ApiKeyIn, request: Request, p: Principal = Depends(current_principal)) -> dict:
     if p.via_api_key:
