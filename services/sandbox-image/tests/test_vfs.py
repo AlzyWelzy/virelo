@@ -160,7 +160,7 @@ def test_tree_survives_names_that_are_not_utf8(root):
     (root / "ok.txt").write_text("x")
     code, out = vfs(root, "tree")
     assert code == 0
-    assert {e["path"] for e in out["entries"]} == {"caf�.txt", "ok.txt"}
+    assert {e["path"] for e in out["entries"]} == {"caf?.txt", "ok.txt"}
 
 
 def test_tree_stays_below_the_output_cap(root):

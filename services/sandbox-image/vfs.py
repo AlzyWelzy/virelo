@@ -58,7 +58,7 @@ class Fail(Exception):
 
 def _encode(obj: object) -> bytes:
     # File names that are not valid UTF-8 (a Latin-1 name from an unzip) come back from the OS with lone
-    # surrogates; they are shown with U+FFFD instead of breaking the whole answer.
+    # surrogates; those characters are shown as "?" instead of breaking the whole answer.
     return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
 
 
