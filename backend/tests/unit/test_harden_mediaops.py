@@ -263,3 +263,125 @@ async def test_execute_job_heartbeats_while_a_long_handler_runs(monkeypatch):
     monkeypatch.setattr(runtime, "db_session", _fake_db({jid: job}))
     out = await runtime.execute_job(str(jid))
     assert out["ok"] and len(beats) >= 3
+
+
+# ---------------------------------------------------------------------------- coding: git refs
+
+
+@pytest.mark.parametrize("start", ["--discard-changes", "-f", "-"])
+async def test_branch_start_point_can_not_be_an_option(start):
+    from virelo.services import coding
+    from virelo.services.sandbox import SandboxError
+
+    class NoSandbox:
+        async def git(self, *a, **kw):
+            raise AssertionError("git must not run")
+
+    with pytest.raises(SandboxError) as e:
+        await coding.git_branch(NoSandbox(), None, "feature", start=start)  # type: ignore[arg-type]
+    assert e.value.status == 400
+    assert (
+        coding.REF_RE.fullmatch("main")
+        and coding.REF_RE.fullmatch("HEAD")
+        and coding.REF_RE.fullmatch("v1.2")
+    )
+
+
+# ---------------------------------------------------------------------------- social
+
+
+def test_an_api_key_editing_a_persons_draft_needs_approval():
+    from virelo.db.models import WorkspaceRole
+    from virelo.db.models_social import SocialAccount, SocialPost, SocialSettings
+    from virelo.social import service
+
+    acc = SocialAccount(id=uuid.uuid4(), platform="mastodon", policy={})
+    auto = SocialAccount(id=uuid.uuid4(), platform="mastodon", policy={"autonomous": True})
+    st = SocialSettings(workspace_id=uuid.uuid4(), require_approval=False)
+    human_post = SocialPost(id=uuid.uuid4(), via_api=False)
+    assert not service.needs_approval(st, WorkspaceRole.owner, human_post, [acc])
+    assert service.needs_approval(st, WorkspaceRole.owner, human_post, [acc], via_api=True)
+    assert not service.needs_approval(st, WorkspaceRole.owner, human_post, [auto], via_api=True)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        lambda: __import__("socket").gaierror(-2, "Name or service not known"),
+        lambda: OSError(101, "Network is unreachable"),
+    ],
+)
+async def test_link_preview_of_an_unreachable_host_is_a_clear_error(exc):
+    import httpx
+
+    from virelo.social import links
+
+    def handler(request):
+        raise exc()
+
+    with pytest.raises(ValueError, match="could not be reached"):
+        await links.fetch_preview("https://nonexistent.invalid/page", transport=httpx.MockTransport(handler))
+
+
+async def test_link_preview_of_a_malformed_url_is_a_clear_error():
+    from virelo.social import links
+
+    with pytest.raises(ValueError):
+        await links.fetch_preview("http://exa mple.com:99999/")
+
+
+def test_social_times_at_the_edge_of_the_calendar_are_a_422():
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from fastapi import HTTPException
+
+    from virelo.api.routers.social import _aware
+
+    edge = datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-5)))
+    with pytest.raises(HTTPException) as e:
+        _aware(edge)
+    assert e.value.status_code == 422
+    berlin = datetime(2027, 3, 28, 3, 30, tzinfo=timezone(timedelta(hours=2)))
+    assert _aware(berlin) == datetime(2027, 3, 28, 1, 30, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------------------- deleted workspaces
+
+
+async def test_workspace_leftovers_are_released_best_effort(monkeypatch):
+    from virelo.services import sandbox, storage, workspace_cleanup
+
+    deleted_projects, deleted_keys, cancelled = [], [], []
+
+    class FakeSandbox:
+        async def delete_project(self, pid):
+            deleted_projects.append(pid)
+            if len(deleted_projects) == 1:
+                raise OSError("sandboxd down")  # one failure does not stop the rest
+
+    async def fake_delete(key):
+        deleted_keys.append(key)
+
+    class Handle:
+        def __init__(self, wf):
+            self.wf = wf
+
+        async def cancel(self):
+            cancelled.append(self.wf)
+
+    class FakeTemporal:
+        def get_workflow_handle(self, wf):
+            return Handle(wf)
+
+    async def fake_client():
+        return FakeTemporal()
+
+    import virelo.temporal_client as tc
+
+    monkeypatch.setattr(sandbox, "SandboxClient", FakeSandbox)
+    monkeypatch.setattr(storage, "delete", fake_delete)
+    monkeypatch.setattr(tc, "get_client", fake_client)
+    p1, p2 = uuid.uuid4(), uuid.uuid4()
+    left = workspace_cleanup.Leftovers(uuid.uuid4(), [p1, p2], ["hub/ws/a.vpkg"], ["job-1"])
+    await workspace_cleanup.release(left)
+    assert deleted_projects == [p1, p2] and deleted_keys == ["hub/ws/a.vpkg"] and cancelled == ["job-1"]

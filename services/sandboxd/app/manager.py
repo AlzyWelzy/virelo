@@ -197,6 +197,10 @@ class Manager:
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.last_used: dict[str, float] = {}
         self.active: dict[str, int] = defaultdict(int)
+        self.ttys: dict[str, int] = defaultdict(int)  # the part of `active` that is open terminals
+        # Deleted projects (ids are never reused): a request still in flight when its project is deleted must
+        # not recreate the sandbox or its directory, which nothing would ever clean up again.
+        self._deleted: set[str] = set()
         self._usage: dict[str, tuple[float, int]] = {}
         # Extra wall-clock time after a command's own timeout before sandboxd stops the sandbox.
         self.grace_s = 15.0
@@ -257,6 +261,8 @@ class Manager:
             raise PolicyError(f"image {key!r} is not allowed")
         name = self.cfg.container_name(pid)
         want_net = "egress" if network else "none"
+        if pid in self._deleted:
+            raise PolicyError("the project was deleted")
         async with self._locks[name]:
             info = await self.docker.inspect(name)
             if info:
@@ -314,6 +320,8 @@ class Manager:
         raise AssertionError("unreachable")
 
     def _prepare_dir(self, pid: str) -> None:
+        if pid in self._deleted:
+            raise PolicyError("the project was deleted")
         d = self.cfg.project_dir(pid)
         d.mkdir(mode=0o750, exist_ok=True)
 
@@ -327,7 +335,15 @@ class Manager:
         names = [n for n in names if n != exclude]
         if len(names) < self.cfg.max_running:
             return
-        idle = [n for n in names if not self.active.get(n)]
+        now = time.time()
+
+        def evictable(n: str) -> bool:
+            if not self.active.get(n):
+                return True
+            # Only terminals, and nobody has typed in them for a while: forgotten tabs, not work.
+            return self.active[n] <= self.ttys.get(n, 0) and now - self.last_used.get(n, now) > self.cfg.tty_idle_s
+
+        idle = [n for n in names if evictable(n)]
         if not idle:
             raise Busy("All sandboxes are busy. Try again in a few minutes.")
         victim = min(idle, key=lambda n: self.last_used.get(n, 0.0))
@@ -349,6 +365,7 @@ class Manager:
 
     async def delete_project(self, project_id: str) -> None:
         pid = check_uuid(project_id, "project id")
+        self._deleted.add(pid)
         await self.stop(pid)
         for c in await self.docker.list({f"{LABEL}.owner": self.cfg.owner, "virelo.project": pid}):
             for n in c.get("Names") or []:
@@ -515,6 +532,7 @@ class Manager:
         )
         await self.docker.exec_resize(exec_id, max(5, min(rows, 500)), max(10, min(cols, 1000)))
         self.active[name] += 1
+        self.ttys[name] += 1
         self.touch(name)
         return name, exec_id, stream
 
@@ -523,6 +541,7 @@ class Manager:
             await stream.send(b"\x03\x04")
         await stream.close()
         self.active[name] = max(0, self.active[name] - 1)
+        self.ttys[name] = max(0, self.ttys[name] - 1)
         self.touch(name)
 
     # ------------------------------------------------------------------ git transport

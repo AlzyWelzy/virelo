@@ -87,6 +87,15 @@ class PushIn(_Strict):
     username: str | None = Field(default=None, max_length=100)
 
 
+def resize_size(ctl: dict) -> tuple[int, int] | None:
+    """(rows, cols) of a terminal resize message, with the same bounds as when the terminal opens; junk is
+    ignored (None) instead of closing the terminal."""
+    try:
+        return max(5, min(int(ctl.get("rows", 30)), 500)), max(10, min(int(ctl.get("cols", 100)), 1000))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def build_app(cfg: Config | None = None, docker: Docker | None = None, *, reaper: bool = True) -> FastAPI:
     cfg = cfg or get_config()
     docker = docker or Docker(cfg.docker_url, cfg.docker_api)
@@ -279,8 +288,12 @@ def build_app(cfg: Config | None = None, docker: Docker | None = None, *, reaper
                         ctl = json.loads(msg["text"])
                     except ValueError:
                         continue
+                    if not isinstance(ctl, dict):
+                        continue
                     if ctl.get("type") == "resize":
-                        await docker.exec_resize(exec_id, int(ctl.get("rows", 30)), int(ctl.get("cols", 100)))
+                        if (size := resize_size(ctl)) is not None:
+                            with contextlib.suppress(Exception):
+                                await docker.exec_resize(exec_id, *size)
                     elif ctl.get("type") == "input" and isinstance(ctl.get("data"), str):
                         await stream.send(ctl["data"].encode())
 
