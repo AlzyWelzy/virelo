@@ -155,7 +155,7 @@ def test_validation_before_any_worker(qwen, tmp_path):
 
 def test_switching_models_unloads_first_and_design_is_always_1_7b(qwen, tmp_path):
     install(tmp_path, "Qwen3-TTS-12Hz-0.6B-CustomVoice", "Qwen3-TTS-12Hz-1.7B-VoiceDesign")
-    mod, eng, _ = make(qwen, tmp_path)
+    _mod, eng, _ = make(qwen, tmp_path)
     eng.synthesize("preset", "One.")
     r = eng.synthesize("design", "Two.", instruct="a bright young voice")
     assert r.variant == "1.7b-design"
@@ -166,7 +166,7 @@ def test_switching_models_unloads_first_and_design_is_always_1_7b(qwen, tmp_path
 
 def test_idle_worker_is_stopped(qwen, tmp_path):
     install(tmp_path, "Qwen3-TTS-12Hz-0.6B-CustomVoice")
-    mod, eng, _ = make(qwen, tmp_path, idle=3600)
+    _mod, eng, _ = make(qwen, tmp_path, idle=3600)
     eng.synthesize("preset", "Hello.")
     assert eng.reap_idle() is False and FakeWorker.instances[0].running
     eng.cfg = replace(eng.cfg, qwen_idle_seconds=0.05)

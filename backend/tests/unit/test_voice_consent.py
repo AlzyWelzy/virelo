@@ -304,7 +304,7 @@ async def test_prepare_checks_reference_length(monkeypatch, stored, speech, dura
 
 
 async def test_prepare_that_cannot_run_marks_the_profile_failed(monkeypatch):
-    p, ref = profile(status="pending")
+    p, _ref = profile(status="pending")
     patch_db(monkeypatch, {p.id: p})
     await vh._prepare_failed(vh.VoicePrepareIn(voice_profile_id=p.id), "failed", "speech service down")
     assert p.status == "failed" and "could not run" in p.verification["reason"]
