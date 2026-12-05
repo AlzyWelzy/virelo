@@ -266,7 +266,24 @@ async def apply_retention(now: datetime | None = None) -> dict[str, int]:
             )
             total += len(ids)
             touched += 1
-    return {"workspaces": touched, "conversations_deleted": total}
+    return {
+        "workspaces": touched,
+        "conversations_deleted": total,
+        "gateway_requests_deleted": await prune_gateway_log(now),
+    }
+
+
+async def prune_gateway_log(now: datetime | None = None) -> int:
+    """Delete model gateway request records older than VIRELO_GATEWAY_LOG_DAYS (at least 2: the daily token
+    allowance counts the last 24 hours from this log). The records hold no prompts or outputs."""
+    from virelo.config import get_settings
+    from virelo.db.models_gateway import GatewayRequest
+
+    days = max(2, get_settings().gateway_log_days)
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    async with db_session(is_admin=True) as s:
+        res = await s.execute(delete(GatewayRequest).where(GatewayRequest.created_at < cutoff))
+    return int(res.rowcount or 0)
 
 
 # ---------------------------------------------------------------------------- exports

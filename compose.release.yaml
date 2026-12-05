@@ -23,6 +23,10 @@ services:
     <<: *release
     build: !reset null
     image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
+  gateway:
+    <<: *release
+    build: !reset null
+    image: ${VIRELO_IMAGE_REGISTRY:-ghcr.io/alzywelzy}/virelo-backend:${VIRELO_IMAGE_TAG:?set VIRELO_IMAGE_TAG}
   api:
     <<: *release
     build: !reset null

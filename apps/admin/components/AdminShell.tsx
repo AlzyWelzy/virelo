@@ -49,6 +49,7 @@ const NAV = [
   { href: "/status", label: "Service status", icon: IconMonitor },
   { href: "/jobs", label: "Jobs", icon: IconLayers },
   { href: "/models", label: "Models", icon: IconBox },
+  { href: "/gateway", label: "Model gateway", icon: IconCpu },
   { href: "/capacity", label: "Capacity", icon: IconCpu },
   { href: "/usage", label: "Usage", icon: IconChart },
   { href: "/quotas", label: "Quotas", icon: IconSliders },

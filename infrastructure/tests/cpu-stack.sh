@@ -108,6 +108,8 @@ services:
     cpuset: "8-15"
   api:
     labels: { virelo.stack: virelo-cpu }
+  gateway:
+    labels: { virelo.stack: virelo-cpu }
   traefik:
     labels: { virelo.stack: virelo-cpu }
     command:

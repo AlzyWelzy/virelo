@@ -455,13 +455,28 @@ export type ApiKey = {
   name: string;
   /** First characters of the key, e.g. "vk_AbC123". */
   prefix: string;
+  /** "api": the whole Virelo API; "inference": only the model gateway (/v1, /anthropic). */
+  kind: "api" | "inference";
   created_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  expires_at: string | null;
+  /** Gateway restrictions; empty = all. */
+  allowed_models: string[];
+  allowed_protocols: string[];
+  requests_per_minute: number | null;
+  tokens_per_day: number | null;
 };
 
 /** Returned once, when a key is created. */
 export type NewApiKey = ApiKey & { key: string };
+
+export type ApiKeyOptions = {
+  models: { alias: string; description: string; upstream: "llm" | "coder" | "embed" | "rerank" }[];
+  protocols: string[];
+  openai_base_url: string;
+  anthropic_base_url: string;
+};
 
 export type Passkey = {
   id: string;

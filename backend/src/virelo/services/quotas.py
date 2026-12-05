@@ -74,7 +74,7 @@ async def effective_quotas(s: AsyncSession, user: Any) -> dict[str, Any]:
 
 async def tokens_used_24h(user_id: Any, *, jobs_only: bool = False) -> int:
     """Language-model tokens a user consumed in the last 24 hours, from usage records (chat answers, evaluations,
-    benchmarks), in every workspace (also ones they have since left, which their own row-level security would
+    benchmarks) and the model gateway's request log, in every workspace (also ones they have since left, which their own row-level security would
     hide). `jobs_only` leaves out chat answers (records with a run id), which chat admission counts itself."""
     from datetime import UTC, datetime, timedelta
 
@@ -82,6 +82,7 @@ async def tokens_used_24h(user_id: Any, *, jobs_only: bool = False) -> int:
 
     from virelo.db import db_session
     from virelo.db.models import UsageEvent
+    from virelo.db.models_gateway import GatewayRequest
 
     since = datetime.now(UTC) - timedelta(days=1)
     async with db_session(is_admin=True) as s:
@@ -93,7 +94,19 @@ async def tokens_used_24h(user_id: Any, *, jobs_only: bool = False) -> int:
                 *([UsageEvent.run_id.is_(None)] if jobs_only else []),
             )
         )
-    return int(used or 0)
+        # Requests through the model gateway (IDEs, coding agents, API clients) count against the same allowance.
+        gateway = await s.scalar(
+            select(
+                func.coalesce(
+                    func.sum(
+                        func.coalesce(GatewayRequest.prompt_tokens, 0)
+                        + func.coalesce(GatewayRequest.completion_tokens, 0)
+                    ),
+                    0,
+                )
+            ).where(GatewayRequest.user_id == user_id, GatewayRequest.created_at > since)
+        )
+    return int(used or 0) + int(gateway or 0)
 
 
 async def daily_tokens_left(s: AsyncSession, user: Any) -> int | None:

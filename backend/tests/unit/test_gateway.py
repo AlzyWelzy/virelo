@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The model gateway (virelo.gateway): metering of recorded streams, priority admission, fill-in-the-middle
+prompts, key headers, and the proxy itself against a fake model server (no database: authentication, aliases,
+limits and the request log are replaced by stand-ins)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+
+import httpx
+import pytest
+
+from virelo.gateway import aliases as A
+from virelo.gateway import app as G
+from virelo.gateway import fim
+from virelo.gateway.keys import AuthError, KeyContext, key_from_headers
+from virelo.gateway.metering import Meter, SSESplitter, observe_json, process_event, rename_model
+from virelo.gateway.scheduler import Busy, PriorityLimiter
+
+# ---------------------------------------------------------------------------- metering
+
+
+def sse(*objs, event: str | None = None) -> bytes:
+    out = b""
+    for o in objs:
+        head = f"event: {o.get('type')}\n".encode() if event == "typed" else b""
+        out += head + b"data: " + json.dumps(o).encode() + b"\n\n"
+    return out
+
+
+def run_stream(m: Meter, raw: bytes, keep: bool, chunk: int = 7) -> list[bytes]:
+    """Feed `raw` in small pieces (events split across chunks) and return what would be forwarded."""
+    split = SSESplitter()
+    out = []
+    for i in range(0, len(raw), chunk):
+        for ev in split.feed(raw[i : i + chunk]):
+            r = process_event(m, ev, keep_usage_chunk=keep)
+            if r is not None:
+                out.append(r)
+    return out
+
+
+CHAT_STREAM = (
+    sse(
+        {"id": "c1", "model": "virelo-chat", "choices": [{"index": 0, "delta": {"role": "assistant"}}]},
+        {"id": "c1", "model": "virelo-chat", "choices": [{"index": 0, "delta": {"reasoning_content": "hm"}}]},
+        {
+            "id": "c1",
+            "model": "virelo-chat",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "f"}}]},
+                }
+            ],
+        },
+        {
+            "id": "c1",
+            "model": "virelo-chat",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        },
+        {
+            "id": "c1",
+            "model": "virelo-chat",
+            "choices": [],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9},
+        },
+    )
+    + b"data: [DONE]\n\n"
+)
+
+
+def test_chat_stream_usage_chunk_dropped_unless_asked():
+    m = Meter("openai_chat", "virelo-coder", "virelo-chat")
+    out = run_stream(m, CHAT_STREAM, keep=False)
+    assert (m.prompt_tokens, m.completion_tokens, m.tool_calls, m.finish) == (12, 9, 1, "tool_calls")
+    assert m.ttft_ms is not None
+    assert (
+        len(out) == 5
+    )  # four choice chunks and [DONE]; the usage-only chunk the client did not ask for is gone
+    assert all(b'"usage"' not in e for e in out)
+    assert b'"model":"virelo-coder"' in out[0] and b"virelo-chat" not in b"".join(out)
+    assert out[-1] == b"data: [DONE]\n\n"
+
+    m2 = Meter("openai_chat", "virelo-coder", "virelo-chat")
+    out2 = run_stream(m2, CHAT_STREAM, keep=True)
+    assert len(out2) == 6 and b'"usage"' in out2[4]
+
+
+def test_anthropic_stream():
+    raw = sse(
+        {
+            "type": "message_start",
+            "message": {"id": "m1", "model": "virelo-chat", "usage": {"input_tokens": 30}},
+        },
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}},
+        {
+            "type": "content_block_start",
+            "index": 1,
+            "content_block": {"type": "tool_use", "id": "t", "name": "x"},
+        },
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 17}},
+        {"type": "message_stop"},
+        event="typed",
+    )
+    m = Meter("anthropic", "virelo-coder", "virelo-chat")
+    out = run_stream(m, raw, keep=False)
+    assert (m.prompt_tokens, m.completion_tokens, m.tool_calls, m.finish) == (30, 17, 1, "tool_use")
+    assert len(out) == 6
+    assert out[0].startswith(b"event: message_start\ndata: ")
+    assert b'"model":"virelo-coder"' in out[0]
+
+
+def test_responses_stream_collects_ids_and_usage():
+    raw = sse(
+        {"type": "response.created", "response": {"id": "resp_1", "model": "virelo-chat"}},
+        {"type": "response.output_item.added", "item": {"type": "function_call", "name": "f"}},
+        {"type": "response.output_text.delta", "delta": "x"},
+        {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "status": "completed",
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        },
+        event="typed",
+    )
+    m = Meter("openai_responses", "virelo-coder", "virelo-chat")
+    run_stream(m, raw, keep=False)
+    assert m.response_ids == ["resp_1"]
+    assert (m.prompt_tokens, m.completion_tokens, m.tool_calls, m.finish) == (5, 2, 1, "completed")
+
+
+def test_observe_json_and_rename():
+    m = Meter("anthropic", "a", "virelo-chat")
+    obj = {"model": "virelo-chat", "usage": {"input_tokens": 3, "output_tokens": 4}, "stop_reason": "end_turn",
+           "content": [{"type": "text"}, {"type": "tool_use"}]}  # fmt: skip
+    observe_json(m, obj)
+    rename_model(obj, "virelo-chat", "a")
+    assert (m.prompt_tokens, m.completion_tokens, m.tool_calls, obj["model"]) == (3, 4, 1, "a")
+
+
+def test_non_json_events_pass_through():
+    m = Meter("openai_chat", "a", "s")
+    assert process_event(m, b": keep-alive", keep_usage_chunk=False) == b": keep-alive\n\n"
+    assert process_event(m, b"data: not json", keep_usage_chunk=False) == b"data: not json\n\n"
+
+
+# ---------------------------------------------------------------------------- scheduler
+
+
+async def test_scheduler_priority_order_and_per_user_cap():
+    lim = PriorityLimiter(slots=1, per_user=1)
+    await lim.acquire("u0", 1)
+    order: list[str] = []
+
+    async def want(user: str, prio: int) -> None:
+        await lim.acquire(user, prio, timeout=5)
+        order.append(user)
+
+    tasks = [asyncio.create_task(want("bg", 3)), asyncio.create_task(want("chat", 1))]
+    await asyncio.sleep(0.01)
+    tasks.append(asyncio.create_task(want("fim", 0)))
+    await asyncio.sleep(0.01)
+    for _ in range(3):
+        lim.release(order[-1] if order else "u0")
+        await asyncio.sleep(0.01)
+    await asyncio.gather(*tasks)
+    assert order == ["fim", "chat", "bg"]
+
+
+async def test_scheduler_per_user_limit_lets_others_pass():
+    lim = PriorityLimiter(slots=3, per_user=1)
+    await lim.acquire("a", 1)
+    got = []
+
+    async def want(user):
+        await lim.acquire(user, 1, timeout=1)
+        got.append(user)
+
+    t1 = asyncio.create_task(want("a"))  # a is at its cap: waits
+    await asyncio.sleep(0.01)
+    await want("b")  # b is admitted although a queued first
+    assert got == ["b"] and lim.active == 2
+    lim.release("a")
+    await t1
+    assert got == ["b", "a"]
+
+
+async def test_scheduler_busy_and_cancel():
+    lim = PriorityLimiter(slots=1, per_user=5)
+    await lim.acquire("a", 1)
+    with pytest.raises(Busy):
+        await lim.acquire("b", 1, timeout=0.05)
+    t = asyncio.create_task(lim.acquire("c", 1, timeout=5))
+    await asyncio.sleep(0.01)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    lim.release("a")
+    assert lim.active == 0 and lim.stats()["waiting"] == 0
+    await lim.acquire("d", 1, timeout=0.1)  # the cancelled waiter did not take the slot
+    assert lim.active == 1
+
+
+# ---------------------------------------------------------------------------- fill-in-the-middle
+
+
+def test_fim_prompt_formats():
+    q = fim.TEMPLATES["qwen2.5-coder"]
+    p = fim.build_prompt(q, "def f(", "):\n", "src/a.py", [{"path": "src/b.py", "text": "X = 1"}])
+    assert (
+        p
+        == "<|file_sep|>src/b.py\nX = 1\n<|file_sep|>src/a.py\n<|fim_prefix|>def f(<|fim_suffix|>):\n<|fim_middle|>"
+    )
+    d = fim.TEMPLATES["deepseek-coder"]
+    assert fim.build_prompt(d, "a", "b", "x.py") == "<｜fim▁begin｜>a<｜fim▁hole｜>b<｜fim▁end｜>"
+
+
+def test_fim_transform_clips_and_validates():
+    body, path = fim.to_completions(
+        {"model": "served", "prefix": "x" * 50_000, "suffix": "y", "max_tokens": 9999, "stop": "\n\n"},
+        {"fim": "qwen2.5-coder"},
+    )
+    assert path == "/completions" and body["max_tokens"] == fim.MAX_TOKENS and body["stream"] is False
+    assert len(body["prompt"]) < fim.MAX_PREFIX_CHARS + 100
+    assert "\n\n" in body["stop"] and "<|endoftext|>" in body["stop"]
+    for bad in ({"model": "m"}, {"model": "m", "prefix": 1}, {"model": "m", "prefix": "", "context": "x"},
+                {"model": "m", "prefix": "", "max_tokens": "many"}):  # fmt: skip
+        with pytest.raises(ValueError):
+            fim.to_completions(bad, {})
+    with pytest.raises(ValueError):
+        fim.to_completions({"model": "m", "prefix": ""}, {"fim": "unknown-family"})
+
+
+def test_fim_tidy():
+    assert fim.tidy("a, b)", ")\n    return", None) == "a, b"  # drops the bracket that already follows
+    assert fim.tidy("one\ntwo\nthree", "", 1) == "one"
+    assert fim.tidy("x = 1", "", None) == "x = 1"
+
+
+# ---------------------------------------------------------------------------- keys
+
+
+def test_key_headers():
+    assert key_from_headers({"authorization": "Bearer vk_abc"}) == "vk_abc"
+    assert key_from_headers({"x-api-key": " vk_def "}) == "vk_def"
+    assert key_from_headers({}) is None
+    k = KeyContext(uuid.uuid4(), uuid.uuid4(), "inference", False, allowed_models=("virelo-coder",),
+                   allowed_protocols=("anthropic",))  # fmt: skip
+    assert k.may_use_model("virelo-coder") and not k.may_use_model("virelo-general")
+    assert k.may_use_protocol("anthropic") and not k.may_use_protocol("openai_chat")
+
+
+# ---------------------------------------------------------------------------- the proxy, against a fake vLLM
+
+
+class Chunks(httpx.AsyncByteStream):
+    """A streamed upstream body, delivered in small pieces like a real server-sent event stream."""
+
+    def __init__(self, data: bytes, size: int = 11) -> None:
+        self.data, self.size = data, size
+
+    async def __aiter__(self):
+        for i in range(0, len(self.data), self.size):
+            yield self.data[i : i + self.size]
+
+
+KEY = KeyContext(uuid.uuid4(), uuid.uuid4(), "inference", False)
+
+
+@pytest.fixture
+def gw(monkeypatch):
+    """A gateway app whose upstream is a fake model server; returns (client, seen upstream requests, recorded)."""
+    seen: list[dict] = []
+    recorded: list[dict] = []
+
+    def upstream(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen.append({"path": req.url.path, "body": body, "auth": req.headers.get("authorization")})
+        if req.url.path.endswith("/completions") and "prompt" in body:
+            return httpx.Response(200, json={"model": body["model"], "choices": [{"text": "a, b)", "finish_reason": "stop"}],
+                                             "usage": {"prompt_tokens": 20, "completion_tokens": 3}})  # fmt: skip
+        if body.get("stream"):
+            return httpx.Response(
+                200, stream=Chunks(CHAT_STREAM), headers={"content-type": "text/event-stream"}
+            )
+        if body.get("messages") == [{"role": "user", "content": "fail"}]:
+            return httpx.Response(400, json={"error": {"message": "bad thing", "type": "BadRequestError"}})
+        return httpx.Response(200, json={"model": body["model"], "choices": [{"message": {"content": "hi"}}],
+                                         "usage": {"prompt_tokens": 4, "completion_tokens": 1}})  # fmt: skip
+
+    async def authenticate(headers):
+        if headers.get("authorization") != "Bearer vk_good" and headers.get("x-api-key") != "vk_good":
+            raise AuthError(401, "Invalid API key.")
+        return KEY
+
+    aliases = {
+        "virelo-coder": A.Alias("virelo-coder", "llm", "virelo-chat", defaults={"reasoning_effort": "medium"},
+                                available=True),
+        "virelo-autocomplete": A.Alias("virelo-autocomplete", "coder", "coder-model", defaults={"fim": "qwen2.5-coder"},
+                                       available=True),
+        "virelo-down": A.Alias("virelo-down", "llm", "x", available=False),
+    }  # fmt: skip
+
+    async def resolve(name):
+        return aliases.get(name)
+
+    async def no_limits(key):
+        return None
+
+    async def record(key, m, **kw):
+        recorded.append({"alias": m.alias, "tokens": (m.prompt_tokens, m.completion_tokens), **kw})
+
+    monkeypatch.setattr(G, "authenticate", authenticate)
+    monkeypatch.setattr(A, "resolve", resolve)
+    monkeypatch.setattr(G, "check_limits", no_limits)
+    monkeypatch.setattr(G, "record", record)
+    monkeypatch.setattr(G, "_http", httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    monkeypatch.setattr(G, "_limiters", {})
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=G.create_app()), base_url="http://gw")
+    return client, seen, recorded
+
+
+async def test_proxy_auth_errors_in_each_protocols_shape(gw):
+    client, _, _ = gw
+    r = await client.post("/anthropic/v1/messages", json={"model": "virelo-coder"})
+    assert r.status_code == 401 and r.json()["type"] == "error"
+    assert r.json()["error"]["type"] == "authentication_error"
+    r = await client.post(
+        "/v1/chat/completions", json={"model": "virelo-coder"}, headers={"x-api-key": "vk_no"}
+    )
+    assert r.status_code == 401 and r.json()["error"]["type"] == "authentication_error"
+
+
+async def test_proxy_chat_rewrites_model_and_applies_defaults(gw):
+    client, seen, recorded = gw
+    r = await client.post("/v1/chat/completions", headers={"authorization": "Bearer vk_good"},
+                          json={"model": "virelo-coder", "messages": [{"role": "user", "content": "x"}]})  # fmt: skip
+    assert r.status_code == 200 and r.json()["model"] == "virelo-coder"
+    up = seen[-1]
+    assert up["body"]["model"] == "virelo-chat" and up["body"]["reasoning_effort"] == "medium"
+    assert (
+        up["auth"].startswith("Bearer ") and "vk_good" not in up["auth"]
+    )  # the client's key never reaches vLLM
+    await asyncio.sleep(0)
+    assert recorded[-1]["tokens"] == (4, 1) and recorded[-1]["status"] == 200
+
+
+async def test_proxy_unknown_unavailable_and_upstream_errors(gw):
+    client, _, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    r = await client.post("/v1/chat/completions", headers=h, json={"model": "gpt-4"})
+    assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
+    r = await client.post("/v1/chat/completions", headers=h, json={"model": "virelo-down"})
+    assert r.status_code == 503 and r.headers["retry-after"] == "30"
+    r = await client.post("/v1/chat/completions", headers=h, json={"model": "virelo-autocomplete"})
+    assert r.status_code == 400  # the autocomplete model does not serve chat
+    r = await client.post("/v1/chat/completions", headers=h,
+                          json={"model": "virelo-coder", "messages": [{"role": "user", "content": "fail"}]})  # fmt: skip
+    assert r.status_code == 400 and r.json()["error"]["message"] == "bad thing"
+    r = await client.post(
+        "/v1/chat/completions", headers={**h, "content-type": "application/json"}, content=b"{"
+    )
+    assert r.status_code == 400
+
+
+async def test_proxy_stream_forces_usage_and_hides_it(gw):
+    client, seen, recorded = gw
+    r = await client.post("/v1/chat/completions", headers={"authorization": "Bearer vk_good"},
+                          json={"model": "virelo-coder", "stream": True, "messages": []})  # fmt: skip
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    assert seen[-1]["body"]["stream_options"] == {"include_usage": True}
+    assert b'"usage"' not in r.content and r.content.endswith(b"data: [DONE]\n\n")
+    await asyncio.sleep(0.01)
+    assert recorded[-1]["tokens"] == (12, 9) and recorded[-1]["stream"] is True
+    assert G._limiters["llm"].active == 0  # the slot was released
+
+
+async def test_ide_completions(gw):
+    client, seen, recorded = gw
+    r = await client.post("/v1/ide/completions", headers={"x-api-key": "vk_good"},
+                          json={"prefix": "f(", "suffix": ")\n", "path": "a.py", "stream": True})  # fmt: skip
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["object"] == "ide.completion" and body["model"] == "virelo-autocomplete"
+    assert body["completion"] == "a, b" and body["usage"] == {"prompt_tokens": 20, "completion_tokens": 3}
+    up = seen[-1]
+    assert up["path"] == "/v1/completions" and up["body"]["model"] == "coder-model"
+    assert up["body"]["stream"] is False and up["body"]["prompt"].endswith("<|fim_middle|>")
+    await asyncio.sleep(0)
+    assert recorded[-1]["priority"] == 0
+    r = await client.post("/v1/ide/completions", headers={"x-api-key": "vk_good"}, json={"suffix": "x"})
+    assert r.status_code == 400 and "prefix" in r.json()["error"]["message"]
+
+
+async def test_priority_header_only_lowers(gw):
+    client, _, recorded = gw
+    h = {"authorization": "Bearer vk_good"}
+    await client.post("/v1/chat/completions", headers={**h, "x-virelo-priority": "0"},
+                      json={"model": "virelo-coder", "messages": []})  # fmt: skip
+    await client.post("/v1/chat/completions", headers={**h, "x-virelo-priority": "3"},
+                      json={"model": "virelo-coder", "messages": []})  # fmt: skip
+    await asyncio.sleep(0)
+    assert [x["priority"] for x in recorded[-2:]] == [1, 3]

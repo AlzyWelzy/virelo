@@ -120,7 +120,13 @@ async def load_principal(request: Request) -> Principal | None:
             ak = await s.scalar(
                 select(ApiKey).where(ApiKey.key_hash == token_hash(key), ApiKey.revoked_at.is_(None))
             )
-            if not ak:
+            # An inference key only works on the model gateway (/v1, /anthropic): an IDE or coding agent holding
+            # it cannot read files, chats or settings. An expired key works nowhere.
+            if (
+                not ak
+                or ak.kind != "api"
+                or (ak.expires_at is not None and ak.expires_at <= datetime.now(UTC))
+            ):
                 return None
             user = await s.get(User, ak.user_id)
             await s.execute(update(ApiKey).where(ApiKey.id == ak.id).values(last_used_at=datetime.now(UTC)))

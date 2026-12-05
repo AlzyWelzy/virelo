@@ -9,6 +9,19 @@ version they lead to.
 
 ## [Unreleased]
 
+### Added
+
+- Model gateway (`docs/MODEL_GATEWAY.md`): OpenAI- and Anthropic-compatible endpoints at `/v1` and `/anthropic`
+  for IDEs, coding agents and SDKs. It covers Chat Completions, Responses, Completions, Messages (with
+  count_tokens), embeddings, rerank and `/v1/ide/completions` for autocomplete, under stable model aliases
+  (`virelo-coder`, `virelo-coder-fast`, `virelo-reasoner`, `virelo-general`, `virelo-embedding`,
+  `virelo-reranker`). Admission is by priority (autocomplete first), with per-user slot caps and 503 +
+  `Retry-After` instead of unbounded queues. Disconnecting cancels the generation. Every request is logged
+  with tokens, timing and tool calls, never prompts or outputs, and gateway tokens count toward the daily
+  allowance. The admin console gains a Model gateway page (aliases, 24-hour usage).
+- Models-only (inference) API keys, refused by the rest of the API, and per-key expiry, allowed models and
+  endpoints, requests per minute and tokens per day (`docs/API_KEY_SECURITY.md`).
+
 ## [0.2.0] - release candidate
 
 ### Added
