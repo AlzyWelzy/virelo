@@ -149,6 +149,18 @@ First public version: milestones M1 to M7.
   an administrator without a second factor.
 - Incoming-webhook tokens are no longer written to the access log; automation
   templates redact secrets and have size limits.
+- Only workspace owners and admins decide approvals for high-risk tool calls
+  and automation steps, also enforced by row-level security
+  (`harden_content_02`).
+- Outgoing URLs (webhooks, automation HTTP steps, the ops alert webhook,
+  social servers) must use https unless the host is on the local network;
+  stored public `http://` webhooks are switched off with a reason.
+- `POST /jobs` and automation job steps share one allowlist of directly
+  startable kinds; members can no longer start workspace exports or imports
+  that way.
+- Deleted files are removed from knowledge search at once.
+- Webhook tokens are redacted from traces as well as logs; FFmpeg only reads
+  local files of known formats (also in the speech service).
 
 ### Fixed
 
@@ -159,6 +171,21 @@ First public version: milestones M1 to M7.
   values, long media jobs without heartbeats, double job admission, social post
   edits by members of approval workspaces (500), hub apply/discard returning
   404 to viewers, and many admin-script option and locking edge cases.
+- Pre-launch hardening, round 2: duplicate social publishing under
+  concurrency, the posting gap ignored for posts due together, posts stuck in
+  "publishing", platform text counted in the wrong units, media inputs read
+  into memory, duplicate images on retried jobs, font files left behind,
+  terminal limits counting dead sessions, duplicate automation runs on
+  retried webhook deliveries (`Idempotency-Key`), abandoned chunked uploads,
+  upload completion re-reading the whole file, account-deletion races (500s),
+  `restore.sh latest` picking another host's backup, and `backup.sh` asking
+  before `--offsite-remove`.
+
+### Added (hardening)
+
+- History retention: automation runs, decided approvals and agent invocations
+  older than 90 days are deleted nightly; administrators can change the period
+  (0 keeps everything). The audit log is never touched.
 - `--cpu-only` is remembered, so `update.sh` no longer switches a CPU
   install on GPU hardware to GPU mode.
 - `update.sh` downloads models a new version needs, and prints exact
