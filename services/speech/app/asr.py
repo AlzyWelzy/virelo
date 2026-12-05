@@ -11,6 +11,10 @@ from typing import BinaryIO
 import numpy as np
 
 SAMPLE_RATE = 16_000
+# Uploads are opened as plain files of a known audio (or audio-in-video) container only. Without this, a
+# crafted upload (an HLS or DASH playlist, a concat script) makes FFmpeg fetch URLs or read other local files.
+DEMUXERS = "wav,w64,mp3,ogg,flac,aac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,aiff,caf,amr"
+OPEN_OPTIONS = {"protocol_whitelist": "file", "format_whitelist": DEMUXERS}
 
 
 class AudioInputError(ValueError):
@@ -60,7 +64,7 @@ def decode_audio(f: BinaryIO, max_seconds: float, rate: int = SAMPLE_RATE) -> np
     chunks: list[np.ndarray] = []
     total = 0
     try:
-        with av.open(f, mode="r") as c:
+        with av.open(f, mode="r", options=OPEN_OPTIONS) as c:
             if not c.streams.audio:
                 raise AudioInputError("no audio stream found")
             stream = c.streams.audio[0]
@@ -91,7 +95,7 @@ def probe_duration(f: BinaryIO) -> float | None:
     import av
 
     try:
-        with av.open(f, mode="r") as c:
+        with av.open(f, mode="r", options=OPEN_OPTIONS) as c:
             return c.duration / 1_000_000 if c.duration else None
     except Exception as e:
         raise AudioInputError(f"cannot read audio: {e}") from e

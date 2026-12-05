@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import select
 from temporalio.exceptions import ApplicationError
 
 from virelo.db import db_session
@@ -50,7 +51,10 @@ async def _input_asset(
             raise JobFailed(f"The input file is larger than {limit // 1024**2} MB.")
         key = a.storage_key
         s.expunge(a)
-    return a, await storage.get_bytes(key)
+    data = await storage.get_bytes(key, max_bytes=limit + 1)  # never more than the limit in memory
+    if len(data) > limit:
+        raise JobFailed(f"The input file is larger than {limit // 1024**2} MB.")
+    return a, data
 
 
 def _image_size(data: bytes) -> tuple[int, int]:
@@ -81,6 +85,30 @@ def _stem(text: str, fallback: str) -> str:
     return ("-".join(words[:6]) or fallback)[:60]
 
 
+async def _stored(ctx: JobContext, slot: int) -> dict[str, Any] | None:
+    """What an earlier attempt of this job already stored for this output slot (None: nothing).
+
+    A job attempt can fail after some outputs were saved (the third of four images, a lost worker after the
+    save): the retry reuses them instead of generating and storing them again."""
+    async with db_session(is_admin=True) as s:
+        rows = (
+            await s.scalars(
+                select(Asset)
+                .where(Asset.job_id == ctx.job_id, Asset.provenance["job_slot"].astext == str(slot))
+                .order_by(Asset.name)
+            )
+        ).all()
+    if not rows:
+        return None
+    p = rows[0].provenance or {}
+    return {
+        "asset_ids": [str(a.id) for a in rows],
+        "seed": p.get("seed"),
+        "models": p.get("models") or [],
+        "timings": p.get("timings") or {},
+    }
+
+
 async def _store_comfy(
     ctx: JobContext,
     result: ComfyResult,
@@ -91,7 +119,9 @@ async def _store_comfy(
     usage_kind: str,
     quantity: float,
     unit: str,
+    slot: int = 0,
 ) -> dict[str, Any]:
+    """Store every output and the usage in one transaction, tagged with the job's output slot (see `_stored`)."""
     provenance = {
         "generator": "comfyui",
         "job_kind": kind,
@@ -101,6 +131,7 @@ async def _store_comfy(
         "seed": result.seed,
         "timings": result.timings,
         "source_asset": str(parent.id) if parent else None,
+        "job_slot": slot,
     }
     ids = []
     async with db_session(is_admin=True) as s:
@@ -192,6 +223,11 @@ async def image_generate(ctx: JobContext, inp: ImageGenerateIn) -> dict:
 
         branding = await image_branding(ctx.workspace_id, inp.brand_kit_id, inp.brand_logo)
     for i in range(inp.count):
+        done = await _stored(ctx, i)
+        if done:  # stored by an earlier attempt of this job
+            outs += done["asset_ids"]
+            seeds.append(done["seed"])
+            continue
         prompt = branding.prompt(inp.prompt) if branding else inp.prompt
         params: dict[str, Any] = {"prompt": prompt, "width": w, "height": h}
         if inp.model == "quality" and inp.negative:
@@ -222,6 +258,7 @@ async def image_generate(ctx: JobContext, inp: ImageGenerateIn) -> dict:
             usage_kind="images",
             quantity=1,
             unit="images",
+            slot=i,
         )
         outs += stored["asset_ids"]
         seeds.append(stored["seed"])
@@ -246,6 +283,8 @@ class ImageEditIn(BaseModel):
 async def image_edit(ctx: JobContext, inp: ImageEditIn) -> dict:
     src, data = await _input_asset(ctx, inp.image_asset_id, ("image",), MAX_INPUT_IMAGE)
     _image_size(data)
+    if done := await _stored(ctx, 0):
+        return done
     params: dict[str, Any] = {"prompt": inp.prompt, "image": data, "megapixels": inp.megapixels}
     if inp.seed is not None:
         params["seed"] = inp.seed
@@ -282,6 +321,8 @@ async def image_upscale(ctx: JobContext, inp: ImageUpscaleIn) -> dict:
         raise JobFailed(
             f"The image is too large to upscale ({w}x{h}); images up to 4 megapixels (2048x2048) can be upscaled."
         )
+    if done := await _stored(ctx, 0):
+        return done
     # The model always upscales 4x; scale_by brings it back to the requested factor.
     res = await _comfy(ctx, "upscale_realesrgan", {"image": data, "scale_by": inp.factor / 4})
     return await _store_comfy(
@@ -349,6 +390,8 @@ async def video_generate(ctx: JobContext, inp: VideoGenerateIn) -> dict:
         _image_size(data)
         params["image"] = data
         template = "wan22_ti2v_i2v"
+    if done := await _stored(ctx, 0):
+        return done
     await ctx.progress(0.02, "rendering video")
     res = await _comfy(ctx, template, params)
     return await _store_comfy(

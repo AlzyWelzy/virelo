@@ -20,6 +20,8 @@ from virelo.db.models_creative import BrandKit
 from virelo.jobs.base import JobFailed
 from virelo.services import storage
 
+MAX_LOGO_BYTES = 30 * 1024**2
+
 
 @dataclass(frozen=True)
 class InputAsset:
@@ -105,7 +107,11 @@ async def logo_bytes(workspace_id: uuid.UUID, brand: BrandView) -> tuple[bytes |
         a = assets.get(uuid.UUID(i)) if i else None
         if a is not None and a.kind != "image":
             raise JobFailed(f"The brand logo '{a.name}' is not an image.")
-        out.append(await storage.get_bytes(a.storage_key) if a is not None else None)
+        if a is not None and a.size_bytes > MAX_LOGO_BYTES:
+            raise JobFailed(f"The brand logo '{a.name}' is larger than {MAX_LOGO_BYTES // 1024**2} MB.")
+        out.append(
+            await storage.get_bytes(a.storage_key, max_bytes=MAX_LOGO_BYTES) if a is not None else None
+        )
     return out[0], out[1]
 
 

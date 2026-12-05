@@ -93,8 +93,14 @@ def policy_of(a: SocialAccount) -> dict[str, Any]:
     return {**default_policy(a.platform), **(a.policy or {})}
 
 
-async def rate_wait(s, account: SocialAccount, at: datetime | None = None) -> float:
-    """Seconds until this account may publish again under its policy (0 = now)."""
+async def rate_wait(
+    s, account: SocialAccount, at: datetime | None = None, *, inflight: list[datetime] | None = None
+) -> float:
+    """Seconds until this account may publish again under its policy (0 = now).
+
+    `inflight`: when the account's other posts that are being published right now started. They count as
+    published at that moment, so posts publishing in parallel cannot together exceed the policy.
+    """
     at = at or now()
     pol = policy_of(account)
     base = (
@@ -107,20 +113,25 @@ async def rate_wait(s, account: SocialAccount, at: datetime | None = None) -> fl
             SocialPostTarget.published_at.is_not(None),
         )
     )
+    busy = sorted(inflight or [], reverse=True)
     wait = 0.0
     gap = int(pol.get("min_gap_minutes") or 0)
     if gap:
         last = await s.scalar(base.order_by(SocialPostTarget.published_at.desc()).limit(1))
-        if last is not None:
-            wait = max(wait, (last + timedelta(minutes=gap) - at).total_seconds())
+        times = [x for x in (last, *busy) if x is not None]
+        if times:
+            wait = max(wait, (max(times) + timedelta(minutes=gap) - at).total_seconds())
     limit = int(pol.get("max_per_day") or DEFAULT_POLICY["max_per_day"])
-    day = (
-        await s.scalars(
-            base.where(SocialPostTarget.published_at > at - timedelta(days=1))
-            .order_by(SocialPostTarget.published_at.desc())
-            .limit(limit)
-        )
-    ).all()
+    day = list(
+        (
+            await s.scalars(
+                base.where(SocialPostTarget.published_at > at - timedelta(days=1))
+                .order_by(SocialPostTarget.published_at.desc())
+                .limit(limit)
+            )
+        ).all()
+    )
+    day = sorted([*day, *(b for b in busy if b > at - timedelta(days=1))], reverse=True)[:limit]
     if len(day) >= limit:
         oldest = min(day)
         wait = max(wait, (oldest + timedelta(days=1) - at).total_seconds())
