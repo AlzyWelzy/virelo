@@ -161,7 +161,15 @@ services:
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/postgres:/var/lib/postgresql
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
-    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=1GB", "-c", "wal_level=replica"]
+      # Point-in-time recovery (docs/BACKUP_AND_RESTORE.md#point-in-time-recovery): finished WAL files are
+      # archived here once backup.sh has taken a base backup; backup.sh prunes them.
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/backups/pitr:/pitr
+      - ./infrastructure/postgres/pitr.sh:/usr/local/bin/virelo-pitr:ro
+      - ./infrastructure/postgres/archive-wal.sh:/usr/local/bin/virelo-archive-wal:ro
+    # Prepares /pitr (owned by postgres), then the image's own entrypoint.
+    entrypoint: ["sh", "-c", "virelo-pitr init && exec docker-entrypoint.sh \"$$@\"", "virelo-postgres"]
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=1GB", "-c", "wal_level=replica",
+              "-c", "archive_mode=on", "-c", "archive_command=virelo-archive-wal %p %f", "-c", "archive_timeout=300"]
     shm_size: 512m
     networks: [backend]
     healthcheck:

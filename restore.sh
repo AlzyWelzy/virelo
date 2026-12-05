@@ -9,6 +9,9 @@
 #   sudo ./restore.sh 1a2b3c4d [--yes]
 #   sudo ./restore.sh --offsite --list       # the same, from the off-site copy (backup.sh --offsite-setup)
 #   sudo ./restore.sh --offsite latest       # e.g. on a new machine after losing the old one
+#   sudo ./restore.sh --pitr-list            # how far back the databases can be rolled back to the minute
+#   sudo ./restore.sh --pitr "2026-12-05 14:04 UTC" [--yes]
+#                                            # roll the DATABASES back to that moment (files are not touched)
 #
 # Works on the machine the backup came from and on a fresh one (install.sh first, then restore): the
 # database roles are re-keyed to the restored passwords, and settings that describe this machine's
@@ -16,21 +19,88 @@
 source "$(dirname "$0")/infrastructure/install/lib.sh"
 source "$(dirname "$0")/infrastructure/install/offsite.sh"
 
-usage() { echo "usage: sudo ./restore.sh [--offsite] <snapshot-id|latest [--host NAME]> [--yes]   (list snapshots: --list)"; }
+usage() {
+  echo "usage: sudo ./restore.sh [--offsite] <snapshot-id|latest [--host NAME]> [--yes]   (list snapshots: --list)"
+  echo "       sudo ./restore.sh --pitr TIME [--yes]   (point-in-time recovery of the databases; --pitr-list)"
+}
 ARGS=("$@")
-SNAP=""; YES=0; LIST=0; OFFSITE=0; FROM_HOST=""
+SNAP=""; YES=0; LIST=0; OFFSITE=0; FROM_HOST=""; PITR_TIME=""; PITR_LIST=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     -y|--yes) YES=1; shift ;;
     --list) LIST=1; shift ;;
     --offsite) OFFSITE=1; shift ;;
     --host) FROM_HOST=$(opt_value "$@"); shift 2 ;;
+    --pitr) PITR_TIME=$(opt_value "$@"); shift 2 ;;
+    --pitr-list) PITR_LIST=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; fail "unknown option: $1" ;;
     *) [[ -z $SNAP ]] || { usage >&2; fail "only one snapshot, please (got $SNAP and $1)"; }; SNAP=$1; shift ;;
   esac
 done
 require_root "${ARGS[@]}"
+
+# ---------------------------------------------------------------------------- point-in-time recovery
+# Rolls the PostgreSQL cluster (all Virelo databases) back to a moment, from a base backup taken by backup.sh
+# and the WAL archived since (infrastructure/postgres/pitr.sh). Configuration, secrets and object storage are
+# NOT rolled back. The data directory it replaces is kept next to it until you delete it.
+pitr_restore() {
+  local pitr_dir=$VIRELO_DATA_DIR/backups/pitr target base aside host_aside state _ when
+  pitr() { compose exec -T -u postgres postgres virelo-pitr "$@"; }
+  [[ -e $pitr_dir/enabled ]] || fail "point-in-time recovery is not enabled on this machine (it starts with sudo ./backup.sh)"
+  if (( PITR_LIST )); then pitr list; return 0; fi
+  [[ -z $SNAP && $OFFSITE == 0 && -z $FROM_HOST ]] || fail "--pitr takes no snapshot, --offsite or --host"
+  target=$(date -u -d "$PITR_TIME" +%s 2>/dev/null) \
+    || fail "cannot read the time '$PITR_TIME'; e.g. '2026-12-05 14:04 UTC' or '2026-12-05T14:04:00+01:00'"
+  (( target < $(date -u +%s) )) || fail "$(date -u -d "@$target") is in the future"
+  when=$(date -u -d "@$target" '+%Y-%m-%d %H:%M:%S UTC')
+  step "Archiving the latest database changes"
+  compose exec -T postgres psql -U virelo -d postgres -XqAtc "select pg_switch_wal()" >/dev/null \
+    || fail "PostgreSQL is not running (./infrastructure/install/stack.sh up postgres)"
+  for _ in $(seq 1 60); do
+    [[ $(compose exec -T postgres psql -U virelo -d postgres -XAtc \
+      "select coalesce(last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1), false) from pg_stat_archiver") == t ]] && break
+    sleep 1
+  done
+  base=$(pitr pick "$target") \
+    || fail "no base backup is old enough for $when; sudo ./restore.sh --pitr-list shows the earliest time"
+  info "restoring all databases to $when from base backup $base plus the archived changes"
+  if (( ! YES )); then
+    warn "This rolls ALL Virelo databases back to $when. Changes made after it are lost."
+    warn "Files (uploads, generated media), configuration and secrets stay as they are now."
+    read -r -p "Type RESTORE to continue: " answer
+    [[ $answer == RESTORE ]] || fail "aborted"
+  fi
+  step "Stopping Virelo"
+  compose stop web admin api worker temporal-ui temporal grafana >/dev/null
+  compose stop postgres >/dev/null
+  step "Preparing the database from base backup $base"
+  aside=$(compose run --rm --no-deps -T --entrypoint virelo-pitr postgres prepare "$base" "$target" | tail -n 1)
+  host_aside=$VIRELO_DATA_DIR/data/postgres/${aside#/var/lib/postgresql/}
+  local back="To go back: ./infrastructure/install/stack.sh stop postgres, then move $host_aside back in place of
+    ${host_aside%.before-pitr-*} (sudo mv), and ./infrastructure/install/stack.sh up"
+  step "Replaying changes up to $when"
+  compose up -d postgres >/dev/null
+  state=""
+  for _ in $(seq 1 3600); do
+    state=$(compose exec -T postgres psql -U virelo -d postgres -XAtc "select pg_is_in_recovery()" 2>/dev/null || true)
+    [[ $state == f ]] && break
+    if compose logs --no-log-prefix --since 10m postgres 2>/dev/null | grep -q "recovery ended before configured recovery target"; then
+      compose stop postgres >/dev/null
+      fail "the archived changes do not reach $when. $back"
+    fi
+    sleep 1
+  done
+  [[ $state == f ]] || fail "recovery did not finish within an hour (compose logs postgres). $back"
+  pitr finish
+  ok "databases restored to $when (the replaced data directory is kept: $host_aside)"
+  step "Starting Virelo"
+  "$VIRELO_ROOT/infrastructure/install/stack.sh" up
+  ok "Done. Check with ./doctor.sh, then:"
+  info "  sudo ./backup.sh          a new base backup (older restore points stay available)"
+  info "  sudo rm -rf $host_aside   once you are sure, to free the space"
+}
+if [[ -n $PITR_TIME || $PITR_LIST == 1 ]]; then pitr_restore; exit 0; fi
 [[ -z $FROM_HOST || $SNAP == latest || $LIST == 1 ]] || fail "--host only applies to 'latest' (a snapshot id is already unique)"
 
 REPO=$VIRELO_DATA_DIR/backups/restic
