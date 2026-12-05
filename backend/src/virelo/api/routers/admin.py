@@ -293,7 +293,7 @@ async def outbox(limit: int = Query(default=100, ge=1)) -> list[dict]:
     async with db_session(is_admin=True) as s:
         rows = (
             await s.scalars(
-                select(EmailOutbox).order_by(EmailOutbox.created_at.desc()).limit(max(1, min(limit, 500)))
+                select(EmailOutbox).order_by(EmailOutbox.created_at.desc()).limit(min(limit, 500))
             )
         ).all()
     return [
@@ -343,7 +343,7 @@ async def recent_runs(limit: int = Query(default=100, ge=1), status: RunStatus |
             select(Run, User.email)
             .join(User, User.id == Run.created_by, isouter=True)
             .order_by(Run.created_at.desc())
-            .limit(max(1, min(limit, 500)))
+            .limit(min(limit, 500))
         )
         if status:
             stmt = stmt.where(Run.status == status)
@@ -377,7 +377,7 @@ async def audit_log(
             select(AuditLog, User.email)
             .join(User, User.id == AuditLog.actor_user_id, isouter=True)
             .order_by(AuditLog.id.desc())
-            .limit(max(1, min(limit, 1000)))
+            .limit(min(limit, 1000))
         )
         if action:
             stmt = stmt.where(AuditLog.action.like(f"{action}%"))
