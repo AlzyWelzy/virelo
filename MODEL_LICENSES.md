@@ -36,6 +36,12 @@ Publishers can change a card; check it again before you rely on it.
 | Qwen3-TTS 0.6B CustomVoice | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` @ `85e237c` | Preset speakers on smaller GPUs (no style instructions) | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=0.6b`. |
 | Qwen3-TTS 0.6B Base | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` @ `5d83992` | Voice cloning on smaller GPUs | Apache-2.0 | Downloaded when `VIRELO_QWEN_TTS_SIZE=0.6b`. |
 
+## Optional (in the catalog, not downloaded by default)
+
+| Model | Hugging Face repo @ commit | Role | Licence | Notes |
+| --- | --- | --- | --- | --- |
+| Gemma 4 26B-A4B, AWQ INT4 | `cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4` @ `7637300` (base `google/gemma-4-26B-A4B-it-qat-q4_0-unquantized`, from `google/gemma-4-26B-A4B-it`) | Alternative chat model in GPU mode | Apache-2.0 | Licence read from the quantisation's card and Google's base model card; the card links Google's Gemma 4 licence page, which is Apache 2.0. Not gated. About 17.2 GB. |
+
 The image, video and speech models are downloaded by `services/comfyui/scripts/pull-models.sh` and
 `services/speech/scripts/pull-models.sh`, or one by one from the admin console (Models → Install), each pinned
 to the commit above. Each Qwen3-TTS repository contains its own copy of the speech tokenizer
@@ -47,6 +53,7 @@ is only possible from a voice profile whose speaker consented; see [docs/VOICE.m
 | Model | Hugging Face repo | Licence | Status |
 | --- | --- | --- | --- |
 | Qwen3.8-27B, AWQ INT4 quantisation | `cyankiwi/Qwen3.8-27B-AWQ-INT4` (base `Qwen/Qwen3.8-27B`) | Apache-2.0 (quant and base model, per their model cards) | Rejected for a single 24 GB L4: too slow and too little room for context. Measurements in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
+| gpt-oss-120b | `openai/gpt-oss-120b` | Apache-2.0 | Too large for the reference server (65.8 GB of weights, 64 GB of RAM). See [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
 
 ## Deliberately not used
 

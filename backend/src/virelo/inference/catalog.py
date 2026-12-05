@@ -26,6 +26,23 @@ CATALOG: list[dict[str, Any]] = [
         notes="Default chat model (MXFP4). Tool calling verified.",
     ),
     dict(
+        id="gemma-4-26b-a4b-awq",
+        task="chat",
+        repo="cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4",
+        revision="76373001e106330a6815f237ef00838c7fed9356",
+        backend="vllm",
+        license="Apache-2.0",
+        size_gb=17.2,
+        vram_gb=21,
+        gpu=0,
+        exclude=[".gitattributes", "README.md"],
+        notes=(
+            "Alternative chat model: Gemma 4 26B-A4B (AWQ INT4 of Google's QAT checkpoint), about as fast as "
+            "gpt-oss-20b, 64k context but room for only one request that long. Tool calling verified. Switch "
+            "to it in llm.env (docs/models.md)."
+        ),
+    ),
+    dict(
         id="qwen3.5-4b-gguf",
         task="chat",
         repo="ggml-org/Qwen3.5-4B-GGUF",

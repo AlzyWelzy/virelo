@@ -119,6 +119,34 @@ then `downloading`, then `installed` or `failed`. It never stays stuck:
 The chat agent relies on tool calling. A model or server configuration
 without working tool calls will answer, but cannot use tools.
 
+### Alternative: Gemma 4 26B-A4B
+
+Gemma 4 26B-A4B (Apache-2.0) is in the catalog as `gemma-4-26b-a4b-awq`, an
+AWQ INT4 quantisation of Google's quantisation-aware-trained checkpoint. On
+one L4 it is about as fast as gpt-oss-20b (54 tokens/s for one stream, 257
+tokens/s in total for 8) and passed the same quality checks. The trade-off:
+at 64k context its KV cache holds about 78,600 tokens in total, so only one
+request that long fits at a time, while gpt-oss-20b has room for many.
+Measurements: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
+
+Install it from the admin console (**Models → Install**) or with
+`virelo-cli models pull cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4 --revision 76373001e106330a6815f237ef00838c7fed9356`,
+then use this `llm.env`:
+
+```sh
+VIRELO_LLM_PATH=/models/cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4
+VIRELO_LLM_MAX_LEN=65536
+VIRELO_LLM_VRAM_GB=21
+# 0.92 leaves too little KV cache for 64k on a 24 GB GPU
+VIRELO_LLM_GPU_MEMORY=0.95
+# Text only, as benchmarked; drop --limit-mm-per-prompt to accept images (needs memory, not measured).
+VIRELO_LLM_ARGS='--tool-call-parser gemma4 --enable-auto-tool-choice --reasoning-parser gemma4 --limit-mm-per-prompt {"image":0,"video":0}'
+```
+
+While the model server restarts, Virelo's automatic recovery may restart it
+again if it is stopped rather than restarted. For a longer swap, add a
+maintenance window for `llm` first (admin console, **Ops → Maintenance**).
+
 ## Evaluated and not adopted
 
 `cyankiwi/Qwen3.8-27B-AWQ-INT4` (an AWQ INT4 quantisation of
@@ -127,6 +155,10 @@ without working tool calls will answer, but cannot use tools.
 gpt-oss-20b) and only about 15,800 tokens of KV cache in total, too little
 context for agent work. It may be worth revisiting across two GPUs or on a
 GPU with 48 GB or more. Details: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
+
+`openai/gpt-oss-120b` (Apache-2.0, 65.8 GB) does not fit a server with
+2× L4 and 64 GB of RAM, even with its expert layers offloaded to the CPU.
+It needs 128 GB or more of RAM, or one 80–96 GB GPU.
 
 ## Planned
 

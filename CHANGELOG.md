@@ -131,6 +131,12 @@ First public version: milestones M1 to M7.
   addresses refused unless allowed; a one-time acknowledgement per user; a
   model menu per conversation and a workspace default; usage recorded per
   model.
+- Gemma 4 26B-A4B (Apache-2.0, AWQ INT4) in the model catalog as an optional
+  alternative chat model, benchmarked against gpt-oss-20b on one L4, with its
+  `llm.env` settings in `docs/models.md`. gpt-oss-20b stays the default.
+- `infrastructure/inference/qcheck.py`: a quick quality check for a chat
+  model (tool loop, JSON, arithmetic, logic, format, translation, long-context
+  lookup).
 
 ### Security (pre-launch hardening)
 

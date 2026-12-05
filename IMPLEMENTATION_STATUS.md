@@ -128,6 +128,8 @@ An adversarial pass over everything built in M1 to M7, in three areas (identity;
 | Model | Status | Result |
 |-------|--------|--------|
 | openai/gpt-oss-20b (Apache-2.0) on one L4, vLLM 0.34, max_len 65536 | VERIFIED, **default** | 1 stream: TTFT 0.051 s, 59.9 tok/s. 8 concurrent: TTFT 0.112 s, 31.2 tok/s per stream, 246 tok/s aggregate. Tool calling works. |
+| cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4 (Apache-2.0) on one L4, vLLM 0.34, max_len 65536, `--gpu-memory-utilization 0.95`, text only | VERIFIED, **optional** | 1 stream: TTFT 0.066 s, 53.8 tok/s. 8 concurrent: TTFT 0.169 s, 34.9 tok/s per stream, 257 tok/s aggregate. KV cache 78.6k tokens (one 64k request at a time). Tool loop works (`gemma4` parser); 24/24 on `qcheck.py` (gpt-oss-20b: 23/24). NOT VERIFIED: install from the admin console, image input, running as the live chat model for agents. |
+| openai/gpt-oss-120b | **not feasible** | 65.8 GB of weights; does not fit 2× L4 with 64 GB RAM, even with expert layers on the CPU. Not run. |
 | cyankiwi/Qwen3.8-27B-AWQ-INT4 on one L4 | VERIFIED, **rejected** | 14.5 tok/s single stream, 52 tok/s with 4 streams, KV cache ~15.8k tokens in total. Details in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
 
 ## Known gaps and risks (to fix next)
