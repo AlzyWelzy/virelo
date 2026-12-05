@@ -104,6 +104,8 @@ Policy, enforced by the recovery service for every caller (`services/recovery/re
 * **Circuit breaker**: after 10 automatic restarts across all services in an hour
   (`VIRELO_RECOVERY_MAX_TOTAL_PER_HOUR`), every further automatic restart is refused: a problem that wide is
   not fixed by restarting.
+* Requests are decided, carried out and recorded one at a time, so simultaneous requests cannot slip past
+  these limits together.
 * The restart history is kept in the `virelo_recovery_state` volume, so limits survive a restart of the
   recovery service. Every request, allowed or refused, is logged as one JSON line (visible in Loki).
 

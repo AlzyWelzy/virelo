@@ -243,7 +243,8 @@ Refusals:
   Only then is the profile `ready`. If a check fails, the profile becomes `failed` with a reason, and cloning
   with it is refused.
 - **Spoken consent is optional, and Whisper checks it.** The speaker records themselves saying "I, {speaker},
-  agree that my voice may be used to create a synthetic voice." Whisper transcribes it, and the transcript must
+  agree that my voice may be used to create a synthetic voice." Whisper transcribes it as English (the
+  phrase is in English, whatever the profile's language), and the transcript must
   match the phrase with a word-level similarity of at least 0.8. This shows that the person in the recording
   agreed, not only the user who uploaded it.
 

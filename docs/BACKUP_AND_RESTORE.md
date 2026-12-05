@@ -100,7 +100,12 @@ Each run:
 5. on success, touches `/srv/virelo/backups/last-success`;
 6. with an off-site repository configured, copies the snapshots there (see
    below). If that fails, the run exits with status 3, so the timer unit
-   shows as failed, and the copy is retried on the next run.
+   shows as failed, and the copy is retried on the next run. `update.sh`
+   treats status 3 as a warning and carries on; any other failure stops it.
+
+Only one backup runs at a time: a second `backup.sh` started while one is
+running (for example by the timer) stops at once with a message
+(`/srv/virelo/backups/.lock`).
 
 `doctor.sh` warns when the last successful backup is more than 36 hours old,
 or when there has been none. It also warns when the last off-site copy is
