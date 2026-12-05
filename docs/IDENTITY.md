@@ -205,6 +205,25 @@ only match verified addresses).
   in through one narrow `SECURITY DEFINER` function that returns only the
   owning user's id (it uses a fixed `search_path = public, pg_temp` and a
   schema-qualified table).
+- **Authenticator-app codes work once.** A code accepted for sign-in, turning
+  the app on or off, or deleting the account can't be used again (kept in
+  Valkey per user and time step for two minutes).
+- **API keys can't change account security**: changing the password, turning
+  off the authenticator app, managing passkeys and deleting the account need
+  a browser session (403 otherwise). Changing the password and turning off the
+  app are limited to 10 attempts per user per 10 minutes.
+- **Suspending or rejecting** an account ends its sessions and revokes its API
+  keys at once; reactivating it doesn't bring them back.
+- **Workspace invitations** can only be seen and accepted by an account that
+  confirmed its address. An account an administrator approved before it was
+  confirmed confirms it by using "Forgot password" (the reset link proves the
+  address).
+- **Workspace owners**: only an owner can change another owner's role or
+  remove them; membership changes of one workspace are serialized, so a
+  workspace always keeps an owner. Deleting a workspace also deletes its files
+  and export archives from object storage.
+- Signing up again with an address whose confirmation link has expired starts
+  over with a new password and link; while the link is valid nothing changes.
 - Two sign-ins racing to create the same account or link end in
   `email_conflict` (or `already_linked`) instead of a server error; adding
   a passkey that is registered to another account is a 409.

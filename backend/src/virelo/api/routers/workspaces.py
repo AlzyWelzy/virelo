@@ -3,23 +3,35 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, select
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import func, select, text
 
 from virelo.api.deps import Principal, current_principal
+from virelo.api.routers.auth import Name
 from virelo.collab import notifications
 from virelo.db import db_session
 from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
 from virelo.services.audit import audit
 from virelo.services.quotas import effective_quotas
 
+log = logging.getLogger("virelo.workspaces")
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
 MANAGERS = (WorkspaceRole.owner, WorkspaceRole.admin)
 WRITERS = (WorkspaceRole.owner, WorkspaceRole.admin, WorkspaceRole.member)
+
+
+async def lock_workspace_members(s, ws_id: uuid.UUID) -> None:
+    """Serialize membership changes of one workspace until the transaction ends, so two owners demoting or
+    removing each other at the same moment can't both pass the "at least one owner" check. An advisory lock
+    needs no table privilege, so members leaving a workspace can take it too."""
+    await s.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"workspace-members:{ws_id}"}
+    )
 
 
 async def my_role(s, ws_id: uuid.UUID, user_id: uuid.UUID) -> WorkspaceRole:
@@ -44,7 +56,7 @@ def ws_out(ws: Workspace, role: WorkspaceRole | None = None, members: int | None
 
 
 class WorkspaceIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: Name
 
 
 @router.get("")
@@ -72,7 +84,7 @@ async def create_workspace(body: WorkspaceIn, p: Principal = Depends(current_pri
         limit = int((await effective_quotas(s, p.user)).get("max_workspaces", 20))
         if count >= limit:
             raise HTTPException(403, f"You can own at most {limit} workspaces on this installation.")
-        ws = Workspace(name=body.name.strip(), created_by=p.user.id)
+        ws = Workspace(name=body.name, created_by=p.user.id)
         s.add(ws)
         await s.flush()
         s.add(WorkspaceMember(workspace_id=ws.id, user_id=p.user.id, role=WorkspaceRole.owner))
@@ -107,7 +119,7 @@ async def rename_workspace(
         if role not in MANAGERS:
             raise HTTPException(403, "Only workspace owners and admins can rename it.")
         ws = await s.get(Workspace, ws_id)
-        ws.name = body.name.strip()
+        ws.name = body.name
         await audit(
             s,
             "workspace.rename",
@@ -121,11 +133,58 @@ async def rename_workspace(
 
 @router.delete("/{ws_id}", status_code=204)
 async def delete_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
+    from virelo.db.models import Asset, Upload
+    from virelo.db.models_collab import DataExport
+
+    async with db_session(p.user.id) as s:
+        if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
+            raise HTTPException(403, "Only the owner can delete a workspace.")
+    # The rows go with the workspace (foreign keys cascade); the objects they point to in object storage
+    # don't, so collect them first (every member's exports of it too, hence the administrator context).
+    async with db_session(is_admin=True) as s:
+        keys = list((await s.scalars(select(Asset.storage_key).where(Asset.workspace_id == ws_id))).all())
+        keys += [
+            k
+            for k in (
+                await s.scalars(select(DataExport.storage_key).where(DataExport.workspace_id == ws_id))
+            ).all()
+            if k
+        ]
+        aborts = (
+            await s.execute(
+                select(Upload.storage_key, Upload.s3_upload_id).where(Upload.workspace_id == ws_id)
+            )
+        ).all()
     async with db_session(p.user.id) as s:
         if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
             raise HTTPException(403, "Only the owner can delete a workspace.")
         await s.delete(await s.get(Workspace, ws_id))
-        await audit(s, "workspace.delete", actor=p.user.id, target_type="workspace", target_id=ws_id)
+        await audit(
+            s,
+            "workspace.delete",
+            actor=p.user.id,
+            target_type="workspace",
+            target_id=ws_id,
+            files=len(keys),
+        )
+    await _delete_objects(keys, [(k, u) for k, u in aborts])
+
+
+async def _delete_objects(keys: list[str], aborts: list[tuple[str, str]]) -> None:
+    """Best effort, after the database commit (as account purges do): a failure leaves an object behind
+    but never a row pointing at a missing object."""
+    from virelo.services import storage
+
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            log.warning("could not delete object %s of a deleted workspace", key, exc_info=True)
+    for key, upload_id in aborts:
+        try:
+            await storage.multipart_abort(key, upload_id)
+        except Exception:
+            log.info("multipart upload %s already gone", upload_id)
 
 
 # ---------------------------------------------------------------------------- members
@@ -194,12 +253,15 @@ async def change_role(
     ws_id: uuid.UUID, user_id: uuid.UUID, body: RoleIn, p: Principal = Depends(current_principal)
 ) -> dict:
     async with db_session(p.user.id) as s:
+        await lock_workspace_members(s, ws_id)
         role = await my_role(s, ws_id, p.user.id)
         if role not in MANAGERS or (WorkspaceRole.owner in (body.role,) and role != WorkspaceRole.owner):
             raise HTTPException(403, "Not allowed.")
         m = await s.get(WorkspaceMember, (ws_id, user_id))
         if not m:
             raise HTTPException(404, "Not a member.")
+        if m.role == WorkspaceRole.owner and role != WorkspaceRole.owner:
+            raise HTTPException(403, "Only an owner can change another owner's role.")
         if m.role == WorkspaceRole.owner and body.role != WorkspaceRole.owner:
             owners = await s.scalar(
                 select(func.count())
@@ -226,12 +288,15 @@ async def remove_member(
     ws_id: uuid.UUID, user_id: uuid.UUID, p: Principal = Depends(current_principal)
 ) -> None:
     async with db_session(p.user.id) as s:
+        await lock_workspace_members(s, ws_id)
         role = await my_role(s, ws_id, p.user.id)
         if user_id != p.user.id and role not in MANAGERS:
             raise HTTPException(403, "Not allowed.")
         m = await s.get(WorkspaceMember, (ws_id, user_id))
         if not m:
             raise HTTPException(404, "Not a member.")
+        if m.role == WorkspaceRole.owner and user_id != p.user.id and role != WorkspaceRole.owner:
+            raise HTTPException(403, "Only an owner can remove another owner.")
         if m.role == WorkspaceRole.owner:
             owners = await s.scalar(
                 select(func.count())
