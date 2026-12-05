@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from virelo.config import get_settings
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import Job, RunStatus
 from virelo.jobs.base import KINDS, kind_available
 
@@ -54,6 +54,9 @@ async def admit(s, user, kind_name: str, inp: Any) -> None:
     from virelo.services.quotas import effective_quotas
 
     kind = KINDS[kind_name]
+    # Serialise admission per user until the caller's transaction (which inserts the job) commits, so
+    # several submissions at once cannot all pass the concurrent-jobs and daily checks.
+    await xact_lock(s, f"job-admit:{user.id}")
     q = await effective_quotas(s, user)
     active = await s.scalar(
         select(func.count()).select_from(Job).where(Job.created_by == user.id, Job.status.in_(ACTIVE))
