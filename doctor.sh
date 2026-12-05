@@ -7,7 +7,8 @@
 source "$(dirname "$0")/infrastructure/install/lib.sh"
 set +e
 
-JSON=0; [[ ${1:-} == --json ]] && JSON=1
+JSON=0
+for a in "$@"; do case $a in --json) JSON=1 ;; -h|--help) sed -n '3,6p' "$0"; exit 0 ;; *) fail "unknown option: $a" ;; esac; done
 FAILS=0; WARNS=0; RESULTS=()
 pass_() { RESULTS+=("ok|$1|$2");   (( JSON )) || ok "$1: $2"; }
 warn_() { RESULTS+=("warn|$1|$2"); WARNS=$((WARNS+1)); (( JSON )) || warn "$1: $2"; }
@@ -133,9 +134,16 @@ fi
 
 if (( JSON )); then
   printf '{"failures":%d,"warnings":%d,"checks":[' "$FAILS" "$WARNS"
+  # JSON strings without jq (doctor must work, and print valid JSON, when jq is missing). Details can span
+  # lines (an HTTP error body): split the record on its first two '|' only and keep the rest whole.
+  json_str() {
+    local v=$1
+    v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//$'\n'/\\n}; v=${v//$'\t'/\\t}; v=${v//$'\r'/\\r}
+    printf '"%s"' "$(printf '%s' "$v" | tr -d '\000-\010\013\014\016-\037')"
+  }
   sep=""; for r in "${RESULTS[@]}"; do
-    IFS='|' read -r st name msg <<<"$r"
-    printf '%s{"status":"%s","check":"%s","detail":%s}' "$sep" "$st" "$name" "$(jq -Rn --arg m "$msg" '$m')"; sep=,
+    st=${r%%|*}; rest=${r#*|}; name=${rest%%|*}; msg=${rest#*|}
+    printf '%s{"status":%s,"check":%s,"detail":%s}' "$sep" "$(json_str "$st")" "$(json_str "$name")" "$(json_str "$msg")"; sep=,
   done; printf ']}\n'
 else
   step "Summary"

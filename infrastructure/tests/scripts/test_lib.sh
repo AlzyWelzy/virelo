@@ -15,6 +15,10 @@ t_eq 2 "$(grep -c . "$f")" "no duplicate keys"
 kv_set "$f" URL 'http://x/?a=b=c'
 t_eq 'http://x/?a=b=c' "$(kv_get "$f" URL)" "values containing ="
 t_eq "" "$(kv_get "$T_TMP/missing.env" A)" "missing file reads empty"
+# Replacing a value keeps backslashes, & and | literally (awk -v used to read "\n" as a newline).
+kv_set "$f" P 'first'; kv_set "$f" P 'C:\new\temp & a|b \\ "q"'
+t_eq 'C:\new\temp & a|b \\ "q"' "$(kv_get "$f" P)" "kv_set keeps backslashes when replacing"
+t_eq 4 "$(grep -c . "$f")" "kv_set adds no lines when replacing"
 
 # auto_set: recomputed while untouched, kept once changed by hand
 auto_set "$VIRELO_ENV_FILE" VIRELO_MEDIA_GPU 1 >/dev/null

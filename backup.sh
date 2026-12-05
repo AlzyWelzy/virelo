@@ -50,6 +50,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+Environment="VIRELO_DATA_DIR=$VIRELO_DATA_DIR"
 ExecStart=$VIRELO_ROOT/backup.sh
 Nice=10
 IOSchedulingClass=idle
@@ -76,6 +77,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+Environment="VIRELO_DATA_DIR=$VIRELO_DATA_DIR"
 ExecStart=$VIRELO_ROOT/backup.sh --verify-scheduled
 Nice=10
 IOSchedulingClass=idle
@@ -156,6 +158,10 @@ case ${1:-} in
 esac
 
 ensure_restic
+# One backup at a time: the timer's run and an update's would delete each other's dumps in $STAGING.
+mkdir -p "$VIRELO_DATA_DIR/backups"
+exec 9>"$VIRELO_DATA_DIR/backups/.lock"
+flock -n 9 || fail "another backup is running; try again when it has finished"
 step "Dumping databases"
 rm -rf "$STAGING"; mkdir -p "$STAGING"; chmod 700 "$STAGING"
 trap 'rm -rf "$STAGING"' EXIT
@@ -164,10 +170,9 @@ for db in "${DATABASES[@]}"; do
     || fail "pg_dump of $db failed (is the stack running? ./doctor.sh)"
   ok "$db ($(du -h "$STAGING/$db.dump" | cut -f1))"
 done
-cat >"$STAGING/manifest.json" <<JSON
-{"virelo_version": "$(git -C "$VIRELO_ROOT" describe --always --dirty 2>/dev/null || echo unknown)",
- "created_at": "$(date -u +%FT%TZ)", "databases": ["${DATABASES[*]// /\", \"}"]}
-JSON
+jq -n --arg v "$(git -C "$VIRELO_ROOT" describe --always --dirty 2>/dev/null || echo unknown)" \
+  --arg t "$(date -u +%FT%TZ)" '{virelo_version: $v, created_at: $t, databases: $ARGS.positional}' \
+  --args "${DATABASES[@]}" >"$STAGING/manifest.json"
 
 step "Writing snapshot"
 paths=("$STAGING" "$VIRELO_DATA_DIR/config" "$VIRELO_SECRETS_DIR" "$VIRELO_DATA_DIR/objects")
