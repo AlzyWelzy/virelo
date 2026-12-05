@@ -36,7 +36,7 @@ Nothing on this page is assumed.
 | Grounded chat | **VERIFIED** | The agent calls `search_knowledge` and answers with the port and year from the uploaded file. |
 | API keys | **VERIFIED** | Shown once; act as the user (own workspace 200, other 404); cannot mint keys (403); revoked → 401. |
 | Model registry, capacity, usage events | **VERIFIED** | `/api/admin/models` lists catalog entries with on-disk status; `/api/admin/capacity` reports queues and disk; `embedding_chars` and `llm_tokens` usage rows recorded. |
-| Files and Knowledge web pages | PARTLY VERIFIED | Typecheck/build pass; flows exercised against a mock API in headless Chromium. Not yet against the live backend. |
+| Files and Knowledge web pages | **VERIFIED** (browser) | The browser check of every page (below) loaded both against the live stack without console errors or failed API calls; the Files page listed a file uploaded through the API (uploading through the page itself was not exercised). |
 
 ## M3 (media, agents, developer platform, identity, collaboration)
 
@@ -48,7 +48,7 @@ All e2e tests below ran on the reference server through Traefik (`infrastructure
 | Area | Status | Evidence |
 |------|--------|----------|
 | Image generation (FLUX.1-schnell; Qwen-Image), upscale (Real-ESRGAN) | **VERIFIED** | e2e `test_media.py`: a 768×512 PNG with the requested seed and model files recorded in provenance; a 2× upscale to 1536×1024 whose `parent_id` is the source. Benchmarks on GPU1 (L4): FLUX 7.8 s warm, Qwen-Image 27.9 s, upscale 8.8 s (`services/comfyui/README.md`). |
-| Image editing (FLUX.2 klein), video (Wan 2.2 TI2V-5B) | PARTLY VERIFIED | Both templates ran in the media service's own benchmark on the server (edit 7.8 s; a 2 s 1280×704 clip in about 163 s). The `image.edit` and `video.generate` job kinds have unit tests but no e2e run yet. |
+| Image editing (FLUX.2 klein), video (Wan 2.2 TI2V-5B) | **VERIFIED** | Benchmarks on the server (edit 7.8 s; a 2 s 1280×704 clip in about 163 s); the `image.edit` and `video.generate` job kinds pass e2e `test_media_heavy.py` (see the media row in the second integration round). |
 | Speech: text to speech (Kokoro), transcription and subtitles (Whisper large-v3-turbo) | **VERIFIED** | Same test: a WAV voice-over, then transcribed back to text containing the sentence, with `.txt`, `.srt` and `.vtt` assets linked to the audio. |
 | Voices: Qwen3-TTS preset speakers, voice design, consented voice profiles and cloning | **VERIFIED** (1.7B, GPU) | Migration `voice_01` applied on the live stack; `rls_voice.sql` PASS; e2e `test_voice.py` passed on GPU 1 in 40 s (voice design, profiles with typed and spoken consent checked by `voice.prepare`, a clone, refusals without consent or with a stale consent version, cross-workspace isolation, deletion, and Whisper round trips of the generated audio). The first run failed: PyTorch sent a matmul to a Triton kernel that needs a C compiler the image does not have; fixed with `TORCH_DISABLE_NATIVE_JIT=1`. GPU memory measured on an L4: about 5.2 to 5.3 GiB per process for a 22 s paragraph and 6.4 GiB at the 4,096-token limit, so the service now reserves 6.5 GB (the earlier estimate, 5.3 GB, was too low); real-time factor 0.71 to 0.74. Browser: 10/10 Playwright checks passed on the branch build (Studio voice-over with the three Qwen3-TTS sources, the new-profile dialog with consent and uploads, preview, viewers read-only, deletion, 390 px). NOT VERIFIED: the 0.6B models (not downloaded; their 4.5 GB need is an estimate). |
 | Media isolation and limits | **VERIFIED** | Another user's job that names Alice's image fails with "does not exist in this workspace"; out-of-range input is refused with 422; GPU kinds are refused (409) in CPU mode (unit test). |
@@ -91,12 +91,13 @@ report PASS on the live database.
 | Traefik routing (`/`, `/api`, `/admin`, `/ops/*`, `/docs/api`) | VERIFIED | Status codes checked through `127.0.0.1:8080`. Admin/ops redirect to `<public>/login?next=…`. |
 | Forward-auth (superadmin + TOTP) for `/admin`, `/ops/grafana`, `/ops/temporal`, `/ops/traefik` | VERIFIED | e2e plus curl. |
 | Auth: argon2id passwords, email verification, TOTP, sessions, rate limits | VERIFIED | e2e (wrong TOTP code refused, MFA required before admin APIs). |
-| Password reset, API keys, workspace member management | NOT VERIFIED | Built; no automated test yet. |
+| API keys, workspace member management | VERIFIED | e2e `test_m2_flow.py` (API keys: shown once, act as the user, cannot mint keys, revoked → 401); `test_m1_flow.py` and `test_workspaceui.py` (members, roles, invitations). |
+| Password reset | NOT VERIFIED | Built; no automated test yet. |
 | Email (Office 365 SMTP) via outbox + Temporal | VERIFIED | `virelo-cli email test` delivered; the admin setup email reached `sent` on the first attempt. Resend, Brevo and SES SMTP code paths are untested. |
 | Encryption at rest (AES-GCM, HKDF per purpose, key rotation) | VERIFIED | Unit tests: round-trip, purpose binding, tamper detection, rotation. |
 | Agent tools (datetime, calculator, fetch_url) | VERIFIED | 63 unit tests (`infrastructure/tests/e2e.sh tests/unit`). fetch_url pins each connection to the IP it checked, so DNS rebinding and redirects to internal addresses are refused (tested), and real public HTTPS fetches work. |
-| Web app (Next.js) | PARTLY VERIFIED | Builds, serves `/login` 200 behind Traefik, healthy. Browser flows were tested against a mock API. **Interactive use against the live backend is NOT VERIFIED.** |
-| Admin console (Next.js) | PARTLY VERIFIED | Same as above. |
+| Web app (Next.js) | VERIFIED (browser) | Every page loaded against the live stack in Playwright without console errors or failed API calls, at 1280 and 390 px, with the main actions exercised (see "Browser check of every page"). Some flows were only opened, not used by hand: noted in their rows. |
+| Admin console (Next.js) | VERIFIED (browser) | Same check: every admin page loaded for a superadmin with MFA. |
 | Monitoring: Prometheus, node-exporter, DCGM, Loki, Alloy, Grafana | PARTLY VERIFIED | All running; Loki receives logs from all 18 services (through the read-only socket proxy). Dashboards not checked by eye. |
 | No telemetry | VERIFIED (configuration) | Traefik `sendAnonymousUsage=false`, Grafana analytics/update checks/Gravatar/news/external snapshots off, Alloy `--disable-reporting`, Next.js telemetry off. CI rejects billing/analytics SDK references. |
 | Least-privilege configuration | VERIFIED | api/worker environments contain no Postgres owner, Grafana or object-store secrets (`docker exec … env` checked); only the `migrate` job gets the owner URL. |
