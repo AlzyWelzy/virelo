@@ -80,9 +80,10 @@ async def test_superadmin_dependency_refuses_without_mfa():
 
 
 def test_admin_and_eval_job_kinds_cannot_be_submitted_directly():
-    for name in ("models.install", "models.benchmark", "eval.run"):
+    # knowledge.ingest: started by adding or reindexing a document, which checks the document's workspace.
+    for name in ("models.install", "models.benchmark", "eval.run", "knowledge.ingest"):
         assert KINDS[name].direct is False, name
-    assert KINDS["knowledge.ingest"].direct is True
+    assert KINDS["image.generate"].direct is True
 
 
 async def test_generic_jobs_endpoint_refuses_indirect_kinds(monkeypatch):

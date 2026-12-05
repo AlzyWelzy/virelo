@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from virelo.automation import cron, expr, templating
 from virelo.automation.limits import limits
 
-NODE_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+NODE_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}\Z")
+SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 DENIED_JOB_PREFIXES = ("models.",)  # installation-wide administration, not workspace work
 
 
@@ -662,7 +662,16 @@ def _defaults(cfg: type[_Cfg]) -> dict[str, Any]:
 
 
 def schedule_nodes(g: Graph) -> list[tuple[NodeIn, ScheduleTrigger]]:
-    return [(n, ScheduleTrigger.model_validate(n.config)) for n in g.nodes if n.type == "trigger.schedule"]
+    """Schedule triggers with a valid configuration. An invalid one is reported by validate() as a problem;
+    raising here made every automation listing of the workspace fail with a 500."""
+    out = []
+    for n in g.nodes:
+        if n.type == "trigger.schedule":
+            try:
+                out.append((n, ScheduleTrigger.model_validate(n.config)))
+            except ValidationError:
+                continue
+    return out
 
 
 def has_webhook(g: Graph) -> bool:

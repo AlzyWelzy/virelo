@@ -80,16 +80,24 @@ async def _on_unsuccessful(inp: IngestIn, status: str, error: str) -> None:
     input_model=IngestIn,
     timeout_s=3600,
     about="Index a document into a knowledge collection",
+    quota="documents_per_day",
     on_unsuccessful=_on_unsuccessful,
+    # Started by adding or reindexing a document (POST /knowledge/{id}/documents, /documents/{id}/reindex),
+    # which check the document's workspace and that it is not already being indexed.
+    direct=False,
 )
 async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
     async with db_session(is_admin=True) as s:
         doc = await s.get(KnowledgeDocument, inp.document_id)
-        if doc is None:
+        if doc is None or doc.workspace_id != ctx.workspace_id:  # admin session: check the workspace here
             raise JobFailed("Document no longer exists.")
         doc.status = "processing"
         asset = await s.get(Asset, doc.asset_id) if doc.asset_id else None
         source_url, title = doc.source_url, doc.title
+        if asset is not None and asset.size_bytes > MAX_DOC_BYTES:
+            msg = f"Files larger than {MAX_DOC_BYTES // 1024**2} MB cannot be indexed."
+            doc.status, doc.error = "failed", msg
+            raise JobFailed(msg)
         key = asset.storage_key if asset else None
         mime, name = (asset.mime, asset.name) if asset else ("", title)
     await ctx.progress(0.05, "reading")
@@ -97,7 +105,10 @@ async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
         if key:
             data = await storage.get_bytes(key, max_bytes=MAX_DOC_BYTES)
         elif source_url:
-            data, ctype, final = await _fetch(source_url)
+            try:
+                data, ctype, final = await _fetch(source_url)
+            except (httpx.HTTPError, ValueError, OSError) as e:  # 404, private address, unknown host, ...
+                raise JobFailed(f"Could not fetch the page: {_fetch_error(e)}") from e
             mime = (
                 ctype
                 if ctype.startswith(("text/", "application/pdf", "application/json"))
@@ -158,6 +169,14 @@ async def ingest(ctx: JobContext, inp: IngestIn) -> dict:
             job_id=ctx.job_id,
         )
     return {"document_id": str(inp.document_id), "chunks": len(chunks)}
+
+
+def _fetch_error(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"the server answered HTTP {e.response.status_code}."
+    if isinstance(e, ValueError):
+        return str(e)[:300]
+    return f"{type(e).__name__}."
 
 
 async def _fail(doc_id: uuid.UUID, msg: str) -> None:

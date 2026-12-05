@@ -32,7 +32,7 @@ from jinja2 import nodes as jnodes
 from jinja2.exceptions import SecurityError, TemplateError, TemplateSyntaxError, UndefinedError
 from jinja2.runtime import ChainableUndefined, Context
 from jinja2.sandbox import ImmutableSandboxedEnvironment
-from jinja2.utils import Namespace
+from jinja2.utils import Namespace, pass_environment, pass_eval_context
 
 from virelo.automation.limits import limits
 
@@ -88,6 +88,58 @@ def _safe_range(*args: int) -> range:
 def _sized(n: int) -> None:
     if n > MAX_REPEAT:
         raise SecurityError("result would be too large")
+
+
+# Largest value (characters, or items plus the characters in them) that `*`, `+`, `join`, `sum` and
+# namespace assignments may build. Without it `(["x"*100000]*100000)|join` built a 10 GB string on the worker.
+MAX_VALUE = 2_000_000
+
+
+def _weight(v: Any, limit: int = MAX_VALUE) -> int:
+    """About how much memory `v` holds: string lengths plus item counts, nested. Stops counting past `limit`."""
+    total, stack = 0, [v]
+    while stack and total <= limit:
+        x = stack.pop()
+        if isinstance(x, str | bytes):
+            total += len(x)
+        elif isinstance(x, dict):
+            total += len(x)
+            stack.extend(x.keys())
+            stack.extend(x.values())
+        elif isinstance(x, list | tuple | set | frozenset):
+            total += len(x)
+            stack.extend(x)
+        else:
+            total += 1
+    return total
+
+
+def _bounded(total: int) -> None:
+    if total > MAX_VALUE:
+        raise SecurityError("result would be too large")
+
+
+@pass_eval_context
+def _join(eval_ctx: Any, value: Any, d: str = "", attribute: Any = None) -> str:
+    items = list(value)
+    _bounded(_weight(items) + len(str(d)) * max(len(items) - 1, 0))
+    return _BASE_FILTERS["join"](eval_ctx, items, d, attribute)
+
+
+@pass_environment
+def _sum(environment: Any, iterable: Any, attribute: Any = None, start: Any = 0) -> Any:
+    items = list(iterable)
+    if isinstance(start, str | list | tuple) or any(isinstance(x, str | list | tuple) for x in items):
+        _bounded(_weight(items) + _weight(start))
+    return _BASE_FILTERS["sum"](environment, items, attribute, start)
+
+
+class _BoundedNamespace(Namespace):
+    """`namespace()` whose values cannot grow without bound (doubling a string in a loop)."""
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        _bounded(_weight(value))
+        super().__setitem__(name, value)
 
 
 def _replace(s: Any, old: Any, new: Any, count: int | None = None) -> str:
@@ -146,12 +198,13 @@ class SecretBag:
     string form is a placeholder.
     """
 
-    __slots__ = ("_allowed", "_values", "used")
+    __slots__ = ("_allowed", "_values", "reads", "used")
 
     def __init__(self, values: dict[str, str] | None = None, *, allowed: bool = True) -> None:
         self._values = dict(values or {})
         self._allowed = allowed
         self.used: set[str] = set()
+        self.reads = 0  # every read, so a caller can tell whether one template read any secret
 
     def read(self, name: Any) -> str:
         if not self._allowed:
@@ -160,6 +213,7 @@ class SecretBag:
         if key not in self._values:
             raise SecurityError(f"there is no secret named {key!r} in this workspace")
         self.used.add(key)
+        self.reads += 1
         return self._values[key]
 
     def __str__(self) -> str:
@@ -193,7 +247,7 @@ class _RenderBudget:
 
 
 class _Env(ImmutableSandboxedEnvironment):
-    intercepted_binops = frozenset({"*", "**", "%", "//"})
+    intercepted_binops = frozenset({"*", "**", "%", "//", "+"})
 
     def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
         if not super().is_safe_attribute(obj, attr, value):
@@ -234,8 +288,12 @@ class _Env(ImmutableSandboxedEnvironment):
     def call_binop(self, context: Context, operator_: str, left: Any, right: Any) -> Any:
         if operator_ == "*":
             for seq, n in ((left, right), (right, left)):
-                if isinstance(seq, (str, list, tuple)) and isinstance(n, int):
+                if isinstance(seq, (str, list, tuple)) and isinstance(n, int) and not isinstance(n, bool):
                     _sized(len(seq) * max(n, 0))
+                    _bounded(_weight(seq, MAX_VALUE // max(n, 1) + 1) * max(n, 0))
+        elif operator_ == "+":
+            if isinstance(left, (str, list, tuple)) and isinstance(right, (str, list, tuple)):
+                _bounded(_weight(left) + _weight(right))
         elif operator_ == "**":
             if isinstance(right, (int, float)) and abs(right) > 64:
                 raise SecurityError("exponent too large")
@@ -308,8 +366,10 @@ def _build_env() -> _Env:
         fromjson=_fromjson,
         batch=_batch,
         slice=_slice,
+        join=_join,
+        sum=_sum,
     )
-    env.globals = {"range": _safe_range, "dict": dict, "namespace": Namespace}
+    env.globals = {"range": _safe_range, "dict": dict, "namespace": _BoundedNamespace}
     env.tests = {k: v for k, v in env.tests.items()}
     env.binop_table = dict(env.binop_table)
     env.binop_table.setdefault("//", operator.floordiv)

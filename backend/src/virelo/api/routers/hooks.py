@@ -30,17 +30,28 @@ router = APIRouter(tags=["automations"])
 TOKEN = re.compile(r"^whk_[A-Za-z0-9_-]{20,100}$")
 SKIP_HEADERS = ("x-forwarded-", "x-real-ip", "cf-", "x-virelo")
 KEEP_HEADERS = ("content-type", "user-agent")
+# Shared secrets some senders put in headers (X-Gitlab-Token, X-Api-Key, ...): never stored, since run history,
+# including the trigger payload, is readable by every member of the workspace.
+SECRET_HEADER_WORDS = ("token", "secret", "key", "auth", "password", "passwd", "session", "cookie")
 
 
 def _headers(request: Request) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in request.headers.items():
         k = k.lower()
+        if any(w in k for w in SECRET_HEADER_WORDS):
+            continue
         if k in KEEP_HEADERS or (k.startswith("x-") and not k.startswith(SKIP_HEADERS)):
             out[k] = v[:1000]
         if len(out) >= 30:
             break
     return out
+
+
+def _no_constants(name: str) -> Any:
+    raise ValueError(
+        f"{name} is not valid JSON"
+    )  # Python accepts NaN and Infinity; JSON (and Postgres) do not
 
 
 def _parse(body: bytes, content_type: str) -> Any:
@@ -49,7 +60,7 @@ def _parse(body: bytes, content_type: str) -> Any:
     text = body.decode("utf-8", errors="replace")
     if "json" in content_type:
         try:
-            return json.loads(text)
+            return json.loads(text, parse_constant=_no_constants)
         except (ValueError, RecursionError):
             raise HTTPException(400, "The body is not valid JSON.") from None
     if "application/x-www-form-urlencoded" in content_type:

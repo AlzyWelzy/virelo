@@ -84,7 +84,7 @@ const v = new Virelo({ baseUrl: "https://virelo.example.org", apiKey: process.en
 const stream = await v.chat.stream("Write a haiku about the sea");
 for await (const ev of stream) if (ev.type === "text") process.stdout.write(ev.delta);
 
-const job = await v.jobs.submit("knowledge.ingest", { document_id: "…" });
+const job = await v.jobs.submit("image.generate", { prompt: "a lighthouse at dawn" });
 await v.jobs.wait(job.id);
 ```
 

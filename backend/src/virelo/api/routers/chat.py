@@ -15,9 +15,9 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from temporalio.client import WorkflowExecutionStatus
 
@@ -25,7 +25,7 @@ from virelo.agents.attachment_tools import MAX_ATTACHMENTS, AttachmentError, att
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.config import get_settings
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import Conversation, Message, Run, RunStatus
 from virelo.services.quotas import effective_quotas, tokens_used_24h
 from virelo.temporal_client import get_client
@@ -76,7 +76,7 @@ def run_out(r: Run) -> dict:
 
 @router.get("/workspaces/{ws_id}/conversations")
 async def list_conversations(
-    ws_id: uuid.UUID, limit: int = 100, p: Principal = Depends(current_principal)
+    ws_id: uuid.UUID, limit: int = Query(100, ge=1, le=500), p: Principal = Depends(current_principal)
 ) -> list[dict]:
     async with db_session(p.user.id) as s:
         await my_role(s, ws_id, p.user.id)
@@ -85,7 +85,7 @@ async def list_conversations(
                 select(Conversation)
                 .where(Conversation.workspace_id == ws_id)
                 .order_by(Conversation.updated_at.desc())
-                .limit(min(limit, 500))
+                .limit(limit)
             )
         ).all()
     return [conv_out(c) for c in rows]
@@ -167,10 +167,26 @@ async def delete_conversation(conv_id: uuid.UUID, p: Principal = Depends(current
 # ---------------------------------------------------------------------------- runs
 
 
+def not_blank(v: str | None) -> str | None:
+    if v is not None and not v.strip():
+        raise ValueError("Write a message first: it is empty or only spaces.")
+    return v
+
+
 class MessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
     # Files uploaded to the workspace first (assets); the agent reads them with read_attachment.
     attachments: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
+
+    _not_blank = field_validator("content")(not_blank)
+
+
+async def lock_turns(s, conv_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Serialize starting turns (until the transaction ends) per user and per conversation, so two requests at
+    once (a double click, two tabs, two members) cannot both pass the "no answer in progress" and the
+    concurrent-runs checks and start two runs. The user lock is always taken first: no deadlock."""
+    await xact_lock(s, f"turn-user:{user_id}")
+    await xact_lock(s, f"turn-conv:{conv_id}")
 
 
 async def _admit(s, p: Principal) -> None:
@@ -243,6 +259,7 @@ async def send_message(
         c = await _get_conv(s, conv_id)
         if await my_role(s, c.workspace_id, p.user.id) not in WRITERS:
             raise HTTPException(403, "Viewers can't send messages.")
+        await lock_turns(s, conv_id, p.user.id)
         if await s.scalar(
             select(func.count())
             .select_from(Run)
@@ -323,12 +340,17 @@ async def cancel_run(run_id: uuid.UUID, p: Principal = Depends(current_principal
             raise HTTPException(403, "Not allowed.")
     if r.status in ACTIVE:
         client = await get_client()
+        handle = client.get_workflow_handle(r.workflow_id)
         try:
-            await client.get_workflow_handle(r.workflow_id).cancel()
+            await handle.cancel()
+            # A workflow that already ended (it cannot record the stop itself any more) leaves the run to us.
+            closed = (await handle.describe()).status != WorkflowExecutionStatus.RUNNING
         except Exception:
+            closed = True
+        if closed:
             async with db_session(p.user.id) as s:
-                rr = await s.get(Run, run_id)
-                if rr.status in ACTIVE:
+                rr = await s.get(Run, run_id, with_for_update=True)
+                if rr is not None and rr.status in ACTIVE:
                     rr.status, rr.error, rr.finished_at = RunStatus.cancelled, "Cancelled", func.now()
     return {"ok": True}
 

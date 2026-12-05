@@ -349,13 +349,20 @@ def _text(v: Any, fn: str) -> str:
     return v
 
 
+def _member(needle: Any, hay: list | dict) -> bool:
+    try:
+        return needle in hay
+    except TypeError:  # a list or object as a key of an object: unhashable
+        raise ExprError("Only text or a number can be looked up in an object.") from None
+
+
 def _contains(a: Any, b: Any) -> bool:
     if a is None:
         return False
     if isinstance(a, str):
         return _str(b) in a
     if isinstance(a, (list, dict)):
-        return b in a
+        return _member(b, a)
     raise ExprError(f"contains() needs text, a list or an object, got {_tname(a)}.")
 
 
@@ -463,7 +470,7 @@ def evaluate(node: Node, ctx: dict[str, Any]) -> Any:
         if isinstance(hay, str):
             return _str(needle) in hay
         if isinstance(hay, (list, dict)):
-            return needle in hay
+            return _member(needle, hay)
         raise ExprError(f"'in' needs text, a list or an object on the right, got {_tname(hay)}.")
     if op in ("==", "!=", "<", "<=", ">", ">="):
         return _compare(op, evaluate(a[0], ctx), evaluate(a[1], ctx))

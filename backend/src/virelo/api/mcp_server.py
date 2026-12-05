@@ -320,7 +320,7 @@ def build_server() -> MCPServer:
         """Start a long-running background job (indexing, media generation, ...). Returns the job with its id.
 
         Args:
-            kind: Job kind, e.g. "knowledge.ingest" (see list_job_kinds).
+            kind: Job kind, e.g. "image.generate" (see list_job_kinds).
             input: The job input, matching the kind's input schema.
             workspace_id: Workspace (default: the user's first workspace).
             priority: 3 (normal) to 5 (lowest); 1-2 are reserved for administrators.

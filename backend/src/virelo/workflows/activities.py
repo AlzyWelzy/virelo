@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,6 +19,61 @@ from virelo.db import db_session
 from virelo.db.models import Conversation, EmailOutbox, Message, Run, RunStatus
 from virelo.services import email as email_service
 from virelo.services.events import emit_event
+
+log = logging.getLogger(__name__)
+
+# Context length assumed when the model server does not report one (llama.cpp's CPU default is 8192 tokens).
+DEFAULT_CONTEXT_TOKENS = 8192
+_context_tokens: int | None = None
+
+
+async def model_context_tokens() -> int:
+    """The local model's context length in tokens, as vLLM reports it (`max_model_len`); cached."""
+    global _context_tokens
+    if _context_tokens is None:
+        import httpx
+
+        found = 0
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                r = await c.get(get_settings().llm_base_url.rstrip("/") + "/models")
+            for m in r.json().get("data") or []:
+                if isinstance(m, dict) and isinstance(m.get("max_model_len"), int):
+                    found = max(found, m["max_model_len"])
+        except Exception as e:  # model server starting or unreachable: assume the small default this time
+            log.info("could not read the model's context length: %s", e)
+            return DEFAULT_CONTEXT_TOKENS
+        _context_tokens = found or DEFAULT_CONTEXT_TOKENS
+    return _context_tokens
+
+
+def storable(value: Any, depth: int = 0) -> Any:
+    """`value` without NUL characters, which Postgres text and jsonb refuse. A tool result read from a binary
+    file or web page can contain one; storing the turn then failed and left the run "running" for ever."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd") if "\x00" in value else value
+    if depth > 60:
+        return value
+    if isinstance(value, dict):
+        return {storable(k, depth + 1): storable(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [storable(v, depth + 1) for v in value]
+    return value
+
+
+def fit_history(prior: list[list[Any]], max_chars: int) -> list[Any]:
+    """The most recent earlier turns that fit in `max_chars` (their JSON size, a conservative stand-in for
+    tokens), oldest first. Whole turns only, so a tool call is never separated from its result. Without this a
+    long conversation eventually exceeds the model's context and every further message fails."""
+    kept: list[list[Any]] = []
+    used = 0
+    for msgs in reversed(prior):
+        size = len(json.dumps(msgs or [], default=str))  # ensure_ascii: CJK and emoji count 6-12 each
+        if used + size > max_chars:
+            break
+        kept.append(msgs or [])
+        used += size
+    return [m for msgs in reversed(kept) for m in msgs]
 
 
 @dataclass
@@ -94,7 +151,9 @@ async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
             .values(status=RunStatus.running, started_at=func.now())
         )
         project_id, project_name = await _attached_project(s, run.conversation_id)
-    history: list[Any] = [m for msgs in prior for m in (msgs or [])]
+    # About half of the context for earlier turns (their JSON, with non-ASCII escaped, has at least ~4
+    # characters per token for prose); the rest is for the instructions, tools, this message and the answer.
+    history = fit_history(list(prior), 2 * await model_context_tokens())
     return TurnContext(
         prompt=prompt or "",
         history=history,
@@ -127,13 +186,13 @@ async def save_chat_turn(res: TurnResult) -> None:
                 workspace_id=run.workspace_id,
                 conversation_id=run.conversation_id,
                 role="assistant",
-                content=res.output,
-                parts=res.parts,
+                content=storable(res.output),
+                parts=storable(res.parts),
                 run_id=run.id,
             )
         )
         run.status = RunStatus.succeeded
-        run.model_messages = res.new_messages
+        run.model_messages = storable(res.new_messages)
         run.usage = res.usage
         run.finished_at = func.now()
         conv = await s.get(Conversation, run.conversation_id)
@@ -142,7 +201,7 @@ async def save_chat_turn(res: TurnResult) -> None:
             if res.title_hint and conv.title == "New conversation":
                 conv.title = res.title_hint
         ws_id = run.workspace_id
-        event = {**_run_event(run, "succeeded"), "output": res.output[:16000]}
+        event = {**_run_event(run, "succeeded"), "output": storable(res.output[:16000])}
     await emit_event(ws_id, "run.succeeded", event)
     # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server. Tokens of
     # external models are recorded under their own label (`ext:<kind>:<model>`), the rest under the local model.
@@ -172,7 +231,7 @@ async def fail_run(f: RunFailure) -> None:
             await s.execute(
                 update(Run)
                 .where(Run.id == uuid.UUID(f.run_id), Run.status.in_([RunStatus.queued, RunStatus.running]))
-                .values(status=RunStatus(f.status), error=f.error[:4000], finished_at=func.now())
+                .values(status=RunStatus(f.status), error=storable(f.error[:4000]), finished_at=func.now())
                 .returning(Run.workspace_id, Run.conversation_id, Run.created_by)
             )
         ).first()

@@ -212,6 +212,8 @@ def parse_jsonl(text: str) -> tuple[list[CaseIn], list[dict[str, Any]]]:
             errors.append(
                 {"line": n, "error": f"{where}: {first.get('msg')}" if where else str(first.get("msg"))}
             )
+        except RecursionError:
+            errors.append({"line": n, "error": "nested too deeply"})
         except (ValueError, TypeError) as e:
             errors.append({"line": n, "error": str(e)[:300]})
         if len(errors) >= 50:
@@ -524,7 +526,11 @@ async def export_cases(ds_id: uuid.UUID, p: Principal = Depends(current_principa
             )
         ).all()
         name = (
-            "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in d.name)[:60].strip("-") or "dataset"
+            # ASCII only: HTTP headers are latin-1, so a name like "Тест" gave a 500.
+            "".join(ch if (ch.isascii() and ch.isalnum()) or ch in "-_" else "-" for ch in d.name)[:60].strip(
+                "-"
+            )
+            or "dataset"
         )
         body = to_jsonl(list(rows))
     return Response(
@@ -614,6 +620,16 @@ async def start_run(
             if res.spec is None:
                 missing = res.error.startswith("No ")
                 raise HTTPException(404 if missing else 409, res.error or "The agent is not available.")
+            if res.spec.model_error and body.target.model_id is None:
+                # The agent's own external model: unavailable, or not acknowledged by this user yet.
+                from virelo.byok.service import has_acknowledged
+
+                code = (
+                    "external_model_unavailable"
+                    if await has_acknowledged(s, p.user.id)
+                    else "external_ai_ack_required"
+                )
+                raise HTTPException(409, {"code": code, "message": res.spec.model_error})
         run = EvalRun(
             workspace_id=ws_id,
             dataset_id=d.id,

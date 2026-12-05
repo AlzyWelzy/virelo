@@ -123,4 +123,5 @@ async def check_base_url(url: str, private_hosts: frozenset[str]) -> str:
             raise ValueError(f"The server name '{u.host}' could not be resolved.") from e
     port = f":{u.port}" if u.port else ""
     path = u.path.rstrip("/")
-    return f"{u.scheme}://{u.host}{port}{path}"
+    host = f"[{u.host}]" if ":" in u.host else u.host  # an IPv6 literal keeps its brackets
+    return f"{u.scheme}://{host}{port}{path}"

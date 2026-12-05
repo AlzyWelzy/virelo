@@ -13,7 +13,7 @@ from virelo.agents import registry
 from virelo.agents.spec import BUILTIN_KEYS, AgentSpec
 from virelo.config import get_settings
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,59}$")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,59}\Z")
 MAX_COLLECTIONS = 50
 
 

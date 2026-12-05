@@ -15,14 +15,24 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.expression import cast
 
 from virelo.agents.attachment_tools import MAX_ATTACHMENTS, AttachmentError, attachment_parts
 from virelo.api.deps import Principal, current_principal
-from virelo.api.routers.chat import ACTIVE, _admit, _get_conv, conv_out, msg_out, run_out
+from virelo.api.routers.chat import (
+    ACTIVE,
+    _admit,
+    _get_conv,
+    _model_for_turn,
+    conv_out,
+    lock_turns,
+    msg_out,
+    not_blank,
+    run_out,
+)
 from virelo.api.routers.workspaces import MANAGERS, WRITERS, my_role, ws_out
 from virelo.config import get_settings
 from virelo.db import db_session
@@ -437,6 +447,8 @@ class RetryIn(BaseModel):
     # None: keep the message's attachments. A list (may be empty): replace them.
     attachments: list[uuid.UUID] | None = Field(default=None, max_length=MAX_ATTACHMENTS)
 
+    _not_blank = field_validator("content")(not_blank)
+
 
 @router.post("/conversations/{conv_id}/retry", status_code=201)
 async def retry_last(conv_id: uuid.UUID, body: RetryIn, p: Principal = Depends(current_principal)) -> dict:
@@ -452,6 +464,7 @@ async def retry_last(conv_id: uuid.UUID, body: RetryIn, p: Principal = Depends(c
         c = await _get_conv(s, conv_id)
         if await my_role(s, c.workspace_id, p.user.id) not in WRITERS:
             raise HTTPException(403, "Viewers can't send messages.")
+        await lock_turns(s, conv_id, p.user.id)
         if await s.scalar(
             select(func.count())
             .select_from(Run)
@@ -476,6 +489,9 @@ async def retry_last(conv_id: uuid.UUID, body: RetryIn, p: Principal = Depends(c
             except AttachmentError as e:
                 raise HTTPException(422, str(e)) from e
         await _admit(s, p)
+        # The same model as a new message would use (the conversation's, its agent's or the workspace's), with
+        # the same refusals; regenerating used to fall back to the local model silently.
+        choice = await _model_for_turn(s, c, p)
         old_run = last.run_id
         await s.execute(delete(Message).where(Message.conversation_id == conv_id, Message.seq > last.seq))
         if old_run is not None:
@@ -489,7 +505,7 @@ async def retry_last(conv_id: uuid.UUID, body: RetryIn, p: Principal = Depends(c
             conversation_id=c.id,
             kind="chat",
             created_by=p.user.id,
-            model=st.llm_model,
+            model=choice.usage_label or st.llm_model,
         )
         s.add(run)
         await s.flush()
@@ -512,6 +528,8 @@ async def retry_last(conv_id: uuid.UUID, body: RetryIn, p: Principal = Depends(c
                 workspace_id=str(c.workspace_id),
                 conversation_id=str(c.id),
                 user_id=str(p.user.id),
+                model=choice.ref,
+                model_usage=choice.usage_label if choice.external else "",
             ),
             id=run.workflow_id,
             task_queue=st.temporal_task_queue,

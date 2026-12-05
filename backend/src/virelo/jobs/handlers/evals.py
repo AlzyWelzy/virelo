@@ -27,6 +27,7 @@ from virelo.evals.targets import Target, describe, load_agent, run_target
 from virelo.jobs.base import JobContext, JobFailed, job_kind
 from virelo.services.assets import record_usage
 from virelo.services.quotas import daily_tokens_left
+from virelo.workflows.activities import storable
 
 MAX_RUN_CASES = 500
 WRITERS = (WorkspaceRole.owner, WorkspaceRole.admin, WorkspaceRole.member)
@@ -260,15 +261,15 @@ async def eval_run(ctx: JobContext, inp: EvalRunIn) -> dict:
                     input=case.input,
                     expected=case.expected,
                     tags=list(case.tags or []),
-                    output=outcome.output[:100_000],
-                    checks=check_results,
-                    judge=verdict,
+                    output=storable(outcome.output[:100_000]),
+                    checks=storable(check_results),
+                    judge=storable(verdict),
                     score=score,
                     passed=passed,
                     latency_s=outcome.latency_s,
                     usage=usage,
-                    trace=outcome.trace,
-                    error=outcome.error,
+                    trace=storable(outcome.trace),
+                    error=storable(outcome.error),
                 )
             )
             # External models' tokens under their own label (docs/EXTERNAL_PROVIDERS.md), the rest as local.

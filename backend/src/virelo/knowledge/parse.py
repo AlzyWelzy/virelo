@@ -15,6 +15,9 @@ from typing import Any
 
 MAX_PAGES = 2000
 MAX_CHARS = 20_000_000
+# Office files are zip archives: refuse ones that unpack to more than this (a "zip bomb" would exhaust memory).
+MAX_UNPACKED_BYTES = 300 * 1024**2
+MAX_XLSX_COLUMNS = 500
 
 
 @dataclass
@@ -28,6 +31,44 @@ class UnsupportedDocument(Exception):
 
 
 def parse(data: bytes, mime: str, name: str) -> list[Section]:
+    """Sections of text. Raises UnsupportedDocument with a reason a person can act on for any file that cannot
+    be read (an unsupported type, a damaged or password-protected file, a zip bomb)."""
+    try:
+        sections = _parse(data, mime, name)
+    except UnsupportedDocument:
+        raise
+    except Exception as e:
+        raise UnsupportedDocument(
+            f"Could not read this file ({type(e).__name__}); it may be damaged or password-protected."
+        ) from e
+    return [Section(clean_text(sec.text), _clean_meta(sec.meta)) for sec in sections]
+
+
+def clean_text(text: str) -> str:
+    """Text the database can store: no NUL characters and no lone surrogates (PDFs can contain both)."""
+    text = text.replace("\x00", "")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def _clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    return {k: clean_text(v) if isinstance(v, str) else v for k, v in meta.items()}
+
+
+def _check_zip(data: bytes) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED_BYTES:
+            raise UnsupportedDocument(
+                f"This file unpacks to more than {MAX_UNPACKED_BYTES // 1024**2} MB, which is not supported."
+            )
+
+
+def _parse(data: bytes, mime: str, name: str) -> list[Section]:
     if mime == "application/pdf":
         return _pdf(data)
     if mime.endswith("wordprocessingml.document"):
@@ -75,6 +116,7 @@ def _pdf(data: bytes) -> list[Section]:
 def _docx(data: bytes) -> list[Section]:
     import docx
 
+    _check_zip(data)
     d = docx.Document(io.BytesIO(data))
     out: list[Section] = []
     heading = ""
@@ -101,6 +143,7 @@ def _docx(data: bytes) -> list[Section]:
 def _pptx(data: bytes) -> list[Section]:
     from pptx import Presentation
 
+    _check_zip(data)
     prs = Presentation(io.BytesIO(data))
     out = []
     for i, slide in enumerate(prs.slides):
@@ -121,11 +164,12 @@ def _pptx(data: bytes) -> list[Section]:
 def _xlsx(data: bytes) -> list[Section]:
     from openpyxl import load_workbook
 
+    _check_zip(data)
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     out = []
     for ws in wb.worksheets:
         lines = []
-        for row in ws.iter_rows(values_only=True, max_row=20000):
+        for row in ws.iter_rows(values_only=True, max_row=20000, max_col=MAX_XLSX_COLUMNS):
             if any(v is not None for v in row):
                 lines.append(" | ".join("" if v is None else str(v) for v in row))
         if lines:

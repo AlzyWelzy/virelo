@@ -10,8 +10,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sse_starlette.sse import EventSourceResponse
+from temporalio.client import WorkflowExecutionStatus
 
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
@@ -25,7 +26,7 @@ router = APIRouter(tags=["jobs"])
 
 
 class JobIn(BaseModel):
-    kind: str
+    kind: str = Field(max_length=100)
     input: dict[str, Any] = Field(default_factory=dict)
     priority: int = Field(default=3, ge=1, le=5)
 
@@ -102,10 +103,22 @@ async def cancel(job_id: uuid.UUID, p: Principal = Depends(current_principal)) -
         if j.status not in ACTIVE:
             return job_out(j)
         wf = j.workflow_id
+    handle = (await get_client()).get_workflow_handle(wf)
     try:
-        await (await get_client()).get_workflow_handle(wf).cancel()
+        await handle.cancel()
     except Exception as e:
-        raise HTTPException(503, f"Could not cancel: {type(e).__name__}") from e
+        # A workflow that already ended can no longer record the cancellation; the job would stay active
+        # (and count against the concurrent-jobs allowance) for ever. Close it here instead.
+        try:
+            ended = (await handle.describe()).status != WorkflowExecutionStatus.RUNNING
+        except Exception:
+            ended = False
+        if not ended:
+            raise HTTPException(503, f"Could not cancel: {type(e).__name__}") from e
+        async with db_session(p.user.id) as s:
+            j = await s.get(Job, job_id, with_for_update=True)
+            if j is not None and j.status in ACTIVE:
+                j.status, j.error, j.finished_at = RunStatus.cancelled, "Cancelled", func.now()
     return {"ok": True}
 
 

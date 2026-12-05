@@ -106,13 +106,16 @@ class JsonSchemaCheck(_Check):
     @field_validator("schema_")
     @classmethod
     def _valid_schema(cls, v: dict[str, Any]) -> dict[str, Any]:
-        if len(json.dumps(v)) > MAX_SCHEMA_BYTES:
-            raise ValueError(f"the JSON schema is larger than {MAX_SCHEMA_BYTES} bytes")
         try:
+            if len(json.dumps(v)) > MAX_SCHEMA_BYTES:
+                raise ValueError(f"the JSON schema is larger than {MAX_SCHEMA_BYTES} bytes")
             Draft202012Validator.check_schema(v)
+            err = _schema_problems(v)
         except SchemaError as e:
             raise ValueError(f"invalid JSON schema: {e.message}") from e
-        if err := _schema_problems(v):
+        except RecursionError:
+            raise ValueError("the JSON schema is nested too deeply") from None
+        if err:
             raise ValueError(err)
         return v
 

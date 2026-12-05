@@ -54,6 +54,35 @@ REQUESTS = Counter("virelo_http_requests_total", "HTTP requests", ["method", "ro
 LATENCY = Histogram("virelo_http_request_seconds", "HTTP request latency", ["method", "route"])
 
 
+UNSTORABLE = (
+    "The request contains a value that can't be stored: a NUL character, an invalid Unicode character, "
+    "NaN or Infinity, or a number or date out of range. Remove it and try again."
+)
+
+
+def _unstorable_value(e: BaseException) -> bool:
+    """A database DataError (or the driver refusing a value before sending it) anywhere in the cause chain."""
+    import psycopg
+    from sqlalchemy.exc import DataError
+
+    seen = 0
+    cur: BaseException | None = e
+    while cur is not None and seen < 10:
+        if isinstance(cur, DataError | psycopg.DataError):
+            return True
+        if isinstance(cur, UnicodeEncodeError) and "surrogates not allowed" in str(cur):
+            return True
+        cur, seen = cur.__cause__ or cur.__context__, seen + 1
+    return False
+
+
+def _loggable_path(path: str) -> str:
+    """The request path for logs, without the secret token of an incoming automation webhook."""
+    if path.startswith("/api/hooks/"):
+        return "/api/hooks/[token]"
+    return path
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Virelo API",
@@ -112,9 +141,16 @@ def create_app() -> FastAPI:
         start = time.perf_counter()
         try:
             response = await call_next(request)
-        except Exception:
-            log.exception("unhandled error on %s %s", request.method, request.url.path)
-            response = JSONResponse({"detail": "Internal error"}, status_code=500)
+        except Exception as e:
+            path = _loggable_path(request.url.path)
+            if _unstorable_value(e):
+                # Input the database cannot store (a NUL character, NaN in JSON, a number or date out of range):
+                # the client's mistake, so a clear 422 instead of a 500.
+                log.warning("refused unstorable input on %s %s: %s", request.method, path, type(e).__name__)
+                response = JSONResponse({"detail": UNSTORABLE}, status_code=422)
+            else:
+                log.exception("unhandled error on %s %s", request.method, path)
+                response = JSONResponse({"detail": "Internal error"}, status_code=500)
         route = request.scope.get("route")
         path = getattr(route, "path", "unmatched")
         REQUESTS.labels(request.method, path, response.status_code).inc()

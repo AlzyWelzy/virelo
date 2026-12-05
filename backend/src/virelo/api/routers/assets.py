@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import math
 import uuid
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
+from virelo.api.routers.workspaceui import like_pattern
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Asset, Upload
@@ -36,9 +38,9 @@ router = APIRouter(tags=["assets"])
 DIRECT_MAX = 64 * 1024**2  # larger files use chunked uploads
 
 
-async def _check_quota(s, p: Principal, adding: int) -> None:
+async def _check_quota(s, p: Principal, adding: int, *, include_uploads: bool = True) -> None:
     limit_gb = float((await effective_quotas(s, p.user)).get("max_storage_gb", 50))
-    used = await storage_used_bytes(s, p.user.id)
+    used = await storage_used_bytes(s, p.user.id, include_uploads=include_uploads)
     if used + adding > limit_gb * 1024**3:
         raise HTTPException(
             413, f"Storage allowance of {limit_gb:g} GB on this installation would be exceeded."
@@ -83,9 +85,9 @@ async def upload_asset(
 async def list_assets(
     ws_id: uuid.UUID,
     kind: str | None = None,
-    q: str | None = None,
-    limit: int = 50,
-    before: str | None = None,
+    q: str | None = Query(None, max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    before: datetime | None = None,
     p: Principal = Depends(current_principal),
 ) -> list[dict]:
     async with db_session(p.user.id) as s:
@@ -94,10 +96,10 @@ async def list_assets(
         if kind:
             stmt = stmt.where(Asset.kind == kind)
         if q:
-            stmt = stmt.where(Asset.name.ilike(f"%{q}%"))
+            stmt = stmt.where(Asset.name.ilike(like_pattern(q), escape="\\"))
         if before:
             stmt = stmt.where(Asset.created_at < before)
-        rows = (await s.scalars(stmt.order_by(Asset.created_at.desc()).limit(min(limit, 200)))).all()
+        rows = (await s.scalars(stmt.order_by(Asset.created_at.desc()).limit(limit))).all()
         return [asset_out(a) for a in rows]
 
 
@@ -285,6 +287,8 @@ async def complete_upload(upload_id: uuid.UUID, p: Principal = Depends(current_p
         missing = [n for n in range(1, count + 1) if str(n) not in u.parts]
         if missing:
             raise HTTPException(409, {"code": "parts_missing", "missing": missing[:50]})
+        # Again at the end: files added since this upload started (or an upload older than its reservation).
+        await _check_quota(s, p, u.size_bytes, include_uploads=False)
         await storage.multipart_complete(
             u.storage_key, u.s3_upload_id, {int(k): v for k, v in u.parts.items()}
         )

@@ -38,7 +38,7 @@ from virelo.db.models_agents import (
 )
 
 
-async def _spec_for(s, agent: Agent, key: str | None = None) -> AgentSpec | None:
+async def _spec_for(s, agent: Agent, user_id: uuid.UUID, key: str | None = None) -> AgentSpec | None:
     cfg = await s.scalar(
         select(AgentVersion.config).where(
             AgentVersion.agent_id == agent.id, AgentVersion.version == agent.current_version
@@ -50,19 +50,28 @@ async def _spec_for(s, agent: Agent, key: str | None = None) -> AgentSpec | None
         agent_id=agent.id, key=key or agent.slug, name=agent.name, version=agent.current_version, config=cfg
     )
     if cfg.get("model_id"):
-        await _external_model(s, agent, str(cfg["model_id"]), spec)
+        await _external_model(s, agent, str(cfg["model_id"]), spec, user_id)
     return spec
 
 
-async def _external_model(s, agent: Agent, model_id: str, spec: AgentSpec) -> None:
-    """Resolve the agent's external model (as the user, so only this workspace's models exist)."""
+async def _external_model(s, agent: Agent, model_id: str, spec: AgentSpec, user_id: uuid.UUID) -> None:
+    """Resolve the agent's external model (as the user, so only this workspace's models exist). Nothing goes to
+    an external provider before the user acknowledged that once; a delegation, a department member or an
+    evaluation used to reach one without it (only the chat endpoint checked)."""
     from virelo.byok.errors import ExternalModelUnavailable
-    from virelo.byok.service import resolve_model
+    from virelo.byok.service import has_acknowledged, resolve_model
 
     try:
         choice = await resolve_model(s, agent.workspace_id, model_id, source="agent")
     except ExternalModelUnavailable as e:
         spec.model_error = f"{agent.name} uses an external model that is not available: {e}"
+        return
+    if choice.external and not await has_acknowledged(s, user_id):
+        spec.model_error = (
+            f"{agent.name} uses {choice.label}, an external model. The person who started this has not yet "
+            "confirmed that messages may be sent to external providers (they are asked the first time they "
+            "choose or send to an external model)."
+        )
         return
     spec.model, spec.model_usage = choice.ref, choice.usage_label
 
@@ -90,11 +99,11 @@ async def _members(s, dept: Department) -> list[dict[str, str]]:
     ]
 
 
-async def _lead_spec(s, dept: Department) -> SpecResult:
+async def _lead_spec(s, dept: Department, user_id: uuid.UUID) -> SpecResult:
     lead = await s.get(Agent, dept.lead_agent_id)
     if lead is None or not lead.enabled:
         return SpecResult(error=f"The lead agent of the {dept.name} department is disabled.")
-    spec = await _spec_for(s, lead, key=f"{DEPT_PREFIX}{dept.slug}")
+    spec = await _spec_for(s, lead, user_id, key=f"{DEPT_PREFIX}{dept.slug}")
     if spec is None:
         return SpecResult(error=f"The lead agent of the {dept.name} department has no configuration.")
     spec.members = await _members(s, dept)
@@ -114,7 +123,7 @@ async def load_spec(user_id: uuid.UUID, ws: uuid.UUID, key: str, purpose: str = 
                 return SpecResult(error=f"No department {key!r} in this workspace.")
             if not dept.enabled:
                 return SpecResult(error=f"The {dept.name} department is disabled.")
-            return await _lead_spec(s, dept)
+            return await _lead_spec(s, dept, user_id)
         agent = await s.scalar(select(Agent).where(Agent.workspace_id == ws, Agent.slug == key))
         if agent is None:
             return SpecResult(error=f"No agent {key!r} in this workspace.")
@@ -122,7 +131,7 @@ async def load_spec(user_id: uuid.UUID, ws: uuid.UUID, key: str, purpose: str = 
             return SpecResult(error=f"The agent {agent.name} is disabled.")
         if purpose == "delegation" and not agent.delegable:
             return SpecResult(error=f"The supervisor may not delegate to {agent.name}.")
-        spec = await _spec_for(s, agent)
+        spec = await _spec_for(s, agent, user_id)
         return SpecResult(spec=spec) if spec else SpecResult(error=f"{agent.name} has no configuration.")
 
 
@@ -190,7 +199,7 @@ async def load_turn_agents(inp: TurnAgentsInput) -> TurnAgents:
                 f"This conversation uses the agent {agent.name}, which is disabled. Enable it or unbind it."
             )
             return res
-        res.bound = await _spec_for(s, agent)
+        res.bound = await _spec_for(s, agent, uuid.UUID(inp.user_id))
         if res.bound is None:
             res.error = f"The agent {agent.name} has no configuration."
             return res
