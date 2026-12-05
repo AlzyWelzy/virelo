@@ -12,6 +12,7 @@ through the generic jobs API.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -182,7 +183,7 @@ async def fetch_package(ctx: JobContext, inp: FetchJobIn) -> dict[str, Any]:
         raise JobFailed(str(e)) from e
     await ctx.progress(0.6, "checking")
     try:
-        pkg = read_package(data, limits())
+        pkg = await asyncio.to_thread(read_package, data, limits())
     except PackageError as e:
         raise JobFailed("The package was refused: " + "; ".join(e.problems[:5])) from e
     policy = await get_policy()
@@ -235,13 +236,15 @@ async def import_package(ctx: JobContext, inp: ImportJobIn) -> dict[str, Any]:
         raise JobFailed("Imports need a user.")
     async with db_session(ctx.user_id) as s:
         imp = await s.get(HubImport, inp.import_id)
-        if imp is None or imp.status != "applying":
+        # The import must belong to the job's workspace: a job started elsewhere (an automation's job node)
+        # must not install another workspace's package here.
+        if imp is None or imp.status != "applying" or imp.workspace_id != ctx.workspace_id:
             raise JobFailed("This import is not waiting to be applied.")
         key, source_id = imp.storage_key, imp.source_id
     await ctx.progress(0.1, "checking the package again")
     try:
         data = await storage.get_bytes(key, max_bytes=get_settings().hub_max_package_bytes)
-        pkg = read_package(data, limits())
+        pkg = await asyncio.to_thread(read_package, data, limits())
     except PackageError as e:
         raise JobFailed("The package was refused: " + "; ".join(e.problems[:5])) from e
     policy = await get_policy()

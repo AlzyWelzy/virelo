@@ -93,12 +93,17 @@ async def _on_init_unsuccessful(inp: InitIn, status: str, error: str) -> None:
     max_attempts=1,
     about="Set up a code project (empty, template or git clone)",
     on_unsuccessful=_on_init_unsuccessful,
+    direct=False,  # started by POST /workspaces/{id}/code/projects, which creates the project row
 )
 async def init_project(ctx: JobContext, inp: InitIn) -> dict:
     async with db_session(is_admin=True) as s:
         p = await s.get(CodeProject, inp.project_id)
-        if p is None:
+        if p is None or p.workspace_id != ctx.workspace_id:
             raise JobFailed("The project no longer exists.")
+        # Only a project that is still being created is set up: running this again on a ready project
+        # would commit everyone's uncommitted work as "Initial commit" (and overwrite README.md).
+        if p.status != "creating":
+            raise JobFailed("This project is already set up.")
         source = dict(p.source or {})
         target = Target(p.id, p.workspace_id, False)
         user = await s.get(User, ctx.user_id) if ctx.user_id else None
@@ -164,6 +169,7 @@ async def init_project(ctx: JobContext, inp: InitIn) -> dict:
     timeout_s=1200,
     max_attempts=1,
     about="Push a project branch to GitHub",
+    direct=False,  # started by the project's push endpoint
 )
 async def push_branch(ctx: JobContext, inp: PushIn) -> dict:
     if not github.enabled():

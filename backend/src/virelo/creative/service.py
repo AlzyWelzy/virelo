@@ -11,6 +11,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import select
+
 from virelo.creative.brand import BrandStyle, BrandView, FontRef
 from virelo.db import db_session
 from virelo.db.models import Asset
@@ -54,7 +56,16 @@ async def load_brand(workspace_id: uuid.UUID, kit_id: uuid.UUID) -> BrandView:
         k = await s.get(BrandKit, kit_id)
         if k is None or k.workspace_id != workspace_id:
             raise JobFailed("The brand kit does not exist in this workspace.")
-        return brand_view(k)
+        view = brand_view(k)
+        # Fonts are kept by asset id in the kit; a font file deleted under Files must not break every render
+        # and branded image that uses the kit: the text falls back to the default font instead.
+        ids = [uuid.UUID(f.asset_id) for f in view.fonts]
+        if ids:
+            alive = set(
+                await s.scalars(select(Asset.id).where(Asset.id.in_(ids), Asset.workspace_id == workspace_id))
+            )
+            view.fonts = [f for f in view.fonts if uuid.UUID(f.asset_id) in alive]
+        return view
 
 
 async def load_assets(workspace_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, InputAsset]:
@@ -116,10 +127,17 @@ class ImageBranding:
 
         if not (self.light or self.dark):
             return data
+        from PIL import Image
+
         try:
             return overlay_logo(data, self.light, self.dark, self.brand.style.watermark)[0]
         except ValueError as e:
             raise JobFailed(f"The brand logo could not be applied: {e}") from e
+        except (OSError, Image.DecompressionBombError):
+            # Not an image Pillow can read (HEIC, a damaged file, a decompression bomb): retrying won't help.
+            raise JobFailed(
+                "The brand logo could not be applied: the image could not be read (use PNG, JPEG or WebP)."
+            ) from None
 
 
 async def image_branding(workspace_id: uuid.UUID, kit_id: uuid.UUID, with_logo: bool) -> ImageBranding:

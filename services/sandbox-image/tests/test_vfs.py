@@ -118,3 +118,62 @@ def test_template(root):
     assert (root / "app" / "__init__.py").exists()
     assert vfs(root, "template", "--name", "node")[1]["code"] == "not_empty"
     assert vfs(root, "template", "--name", "../etc")[1]["code"] == "not_found"
+
+
+# ---------------------------------------------------------------------------- hardening pass
+
+
+@pytest.mark.parametrize("target", ["h/config", "h/hooks/pre-commit", "cfg"])
+def test_git_dir_cannot_be_reached_through_a_link(root, target):
+    (root / ".git" / "hooks").mkdir(parents=True)
+    (root / ".git" / "config").write_text("[core]\n")
+    os.symlink(".git", root / "h")
+    os.symlink(".git/config", root / "cfg")
+    code, out = vfs(root, "write", "--path", target, "--size", "1", stdin=b"x")
+    assert code == 2 and out["code"] == "forbidden", out
+    assert (root / ".git" / "config").read_text() == "[core]\n"
+    # Removing the link itself is still fine; it never touches .git.
+    code, out = vfs(root, "rm", "--path", "h")
+    assert code == 0 and (root / ".git" / "config").exists()
+
+
+def test_big_and_escape_heavy_files_fit_in_one_answer(root):
+    big = "x" * (1536 * 1024)  # 1.5 MiB of text: more than sandboxd keeps of one command's output
+    (root / "big.txt").write_text(big)
+    ctrl = "\x01" * (400 * 1024)  # 400 KiB that JSON-escapes to 2.4 MB
+    (root / "ctrl.txt").write_text(ctrl)
+    for name, want in (("big.txt", big), ("ctrl.txt", ctrl)):
+        env = {**os.environ, "VFS_ROOT": str(root)}
+        p = subprocess.run(
+            [sys.executable, "-I", str(VFS), "read", "--path", name], capture_output=True, env=env, check=False
+        )
+        assert p.returncode == 0 and len(p.stdout) < 1024 * 1024, len(p.stdout)
+        out = json.loads(p.stdout)
+        assert out["truncated"] and out["content"] and want.startswith(out["content"])
+
+
+def test_tree_survives_names_that_are_not_utf8(root):
+    try:
+        os.close(os.open(os.path.join(os.fsencode(root), b"caf\xe9.txt"), os.O_CREAT | os.O_WRONLY))
+    except OSError:
+        pytest.skip("this file system only takes UTF-8 names (macOS); the sandbox runs on Linux")
+    (root / "ok.txt").write_text("x")
+    code, out = vfs(root, "tree")
+    assert code == 0
+    assert {e["path"] for e in out["entries"]} == {"caf�.txt", "ok.txt"}
+
+
+def test_tree_stays_below_the_output_cap(root):
+    deep = root / ("d" * 200)
+    deep.mkdir()
+    for i in range(4900):
+        (deep / f"{'f' * 200}{i}").touch()
+    env = {**os.environ, "VFS_ROOT": str(root)}
+    p = subprocess.run(
+        [sys.executable, "-I", str(VFS), "tree", "--max", "5000", "--depth", "3"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert p.returncode == 0 and len(p.stdout) < 1024 * 1024
+    assert json.loads(p.stdout)["truncated"]

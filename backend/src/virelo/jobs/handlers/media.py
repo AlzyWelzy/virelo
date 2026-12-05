@@ -14,7 +14,7 @@ import uuid
 from dataclasses import replace
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from temporalio.exceptions import ApplicationError
 
 from virelo.db import db_session
@@ -28,6 +28,9 @@ from virelo.services.assets import create_asset, record_usage
 
 MAX_INPUT_IMAGE = 30 * 1024**2
 MAX_INPUT_AUDIO = 100 * 1024**2  # the speech service refuses larger uploads
+# The upscaler always runs its 4x model first: a 2048x2048 input is already 67 megapixels in GPU memory and
+# in ComfyUI's RAM. Larger inputs could exhaust the media GPU that every user shares.
+MAX_UPSCALE_PIXELS = 2048 * 2048
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -48,6 +51,23 @@ async def _input_asset(
         key = a.storage_key
         s.expunge(a)
     return a, await storage.get_bytes(key)
+
+
+def _image_size(data: bytes) -> tuple[int, int]:
+    """Width and height from the image header (nothing is decoded); a file that is not a readable image
+    fails the job with a clear reason instead of an error deep inside ComfyUI."""
+    import io
+    import warnings
+
+    from PIL import Image
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as im:
+                return im.size
+    except Exception:
+        raise JobFailed("The input file could not be read as an image (PNG, JPEG or WebP).") from None
 
 
 def _media_error(e: MediaError) -> Exception:
@@ -143,6 +163,12 @@ class ImageGenerateIn(BaseModel):
     brand_kit_id: uuid.UUID | None = None
     brand_logo: bool = True
 
+    @field_validator("width", "height")
+    @classmethod
+    def _multiple_of_16(cls, v: int) -> int:
+        # Both image models work in 16-pixel blocks (their templates refuse anything else): round down.
+        return v - v % 16
+
 
 @job_kind(
     "image.generate",
@@ -219,6 +245,7 @@ class ImageEditIn(BaseModel):
 )
 async def image_edit(ctx: JobContext, inp: ImageEditIn) -> dict:
     src, data = await _input_asset(ctx, inp.image_asset_id, ("image",), MAX_INPUT_IMAGE)
+    _image_size(data)
     params: dict[str, Any] = {"prompt": inp.prompt, "image": data, "megapixels": inp.megapixels}
     if inp.seed is not None:
         params["seed"] = inp.seed
@@ -250,6 +277,11 @@ class ImageUpscaleIn(BaseModel):
 )
 async def image_upscale(ctx: JobContext, inp: ImageUpscaleIn) -> dict:
     src, data = await _input_asset(ctx, inp.image_asset_id, ("image",), MAX_INPUT_IMAGE)
+    w, h = _image_size(data)
+    if w * h > MAX_UPSCALE_PIXELS:
+        raise JobFailed(
+            f"The image is too large to upscale ({w}x{h}); images up to 4 megapixels (2048x2048) can be upscaled."
+        )
     # The model always upscales 4x; scale_by brings it back to the requested factor.
     res = await _comfy(ctx, "upscale_realesrgan", {"image": data, "scale_by": inp.factor / 4})
     return await _store_comfy(
@@ -314,6 +346,7 @@ async def video_generate(ctx: JobContext, inp: VideoGenerateIn) -> dict:
     template = "wan22_ti2v_t2v"
     if inp.image_asset_id:
         parent, data = await _input_asset(ctx, inp.image_asset_id, ("image",), MAX_INPUT_IMAGE)
+        _image_size(data)
         params["image"] = data
         template = "wan22_ti2v_i2v"
     await ctx.progress(0.02, "rendering video")
@@ -358,6 +391,8 @@ class TTSIn(BaseModel):
             for f in ("speaker", "style", "voice_description", "voice_profile_id", "seed")
             if getattr(self, f) is not None
         ]
+        if not self.text.strip():
+            raise ValueError("text is empty")
         if self.engine == "kokoro":
             if qwen_fields:
                 raise ValueError(f"{', '.join(qwen_fields)} need engine 'qwen3'")
@@ -377,8 +412,12 @@ class TTSIn(BaseModel):
             raise ValueError("style applies to preset speakers only")
         if self.speaker is not None and self.speaker.lower() not in QWEN_SPEAKERS:
             raise ValueError(f"unknown Qwen3-TTS speaker {self.speaker!r}; use one of {list(QWEN_SPEAKERS)}")
-        if self.lang is not None and self.lang.lower().split("-")[0] not in QWEN_LANGUAGES:
-            raise ValueError(f"Qwen3-TTS languages: {list(QWEN_LANGUAGES)}")
+        if self.lang is not None:
+            # The speech service takes the base code ("de"), not a regional one ("de-DE", "es_MX").
+            base = self.lang.strip().lower().replace("_", "-").split("-")[0]
+            if base not in QWEN_LANGUAGES:
+                raise ValueError(f"Qwen3-TTS languages: {list(QWEN_LANGUAGES)}")
+            self.lang = base
         return self
 
     @property

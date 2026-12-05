@@ -93,7 +93,7 @@ async def list_jobs(
     user_id: uuid.UUID | None = None,
     q: str = Query(default="", max_length=200),
     limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),  # beyond int64 Postgres errors out
 ) -> dict:
     """Every job on the installation, newest first, with filters."""
     conds: list[Any] = []
