@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.2.0] - release candidate
+
 ### Added
 
 - Qwen3-ASR-1.7B as an optional speech-to-text engine (Apache-2.0, 30 languages), in the speech service's

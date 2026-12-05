@@ -1,6 +1,6 @@
 [project]
 name = "virelo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Virelo: free, open-source, self-hosted autonomous AI operating system"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.12,<3.13"
