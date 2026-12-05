@@ -96,7 +96,7 @@ Platform (read by the worker and the API):
 **The Qwen3-TTS GPU memory was not measured.** On the development server, GPU 1 (NVIDIA L4, 24 GB) never had
 more than about 2.7 GB free while this was built. ComfyUI holds about 14 GB, the speech service 3 GB and the
 two TEI servers 1.4 GB each. Measuring would have meant stopping production services, and that was not
-allowed. A watcher stood ready for 12 hours to measure as soon as 4.2 GB were free, and the moment never came.
+allowed. A watcher was ready to measure as soon as 4.2 GB were free, and that never happened while it ran.
 
 So the service uses **estimates**, worked out from the model files:
 
@@ -122,6 +122,8 @@ ComfyUI reloads them on its next job, which costs that job a few seconds.
 
 On CPU only (development server, `0.6B-CustomVoice`), the worker took 73 s for 6.2 s of audio,
 about 12 times slower than real time. GPU speed was not measured, for the reason given above.
+The end-to-end test (`backend/tests/e2e/test_voice.py`) ran on CPU too: one 1.7B voice design, one 0.6B
+clone, three Kokoro recordings and the Whisper checks. It passed in 2 minutes 15 seconds on a 12-CPU container.
 
 ### Upgrading an installation
 
