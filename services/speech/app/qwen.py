@@ -399,11 +399,6 @@ class QwenEngine:
         """Blocking: call from a worker thread."""
         if not self.cfg.qwen_enabled:
             raise QwenNotInstalled("Qwen3-TTS is disabled on this server (SPEECH_QWEN_ENABLED=false)")
-        variant = variant_for(mode, self.cfg.qwen_size)
-        if not self.installed(variant):
-            raise QwenNotInstalled(
-                f"Qwen3-TTS model {REPOS[variant]} is not installed (expected in {self.model_dir(variant)})"
-            )
         req: dict[str, Any] = {
             "op": "generate",
             "mode": mode,
@@ -430,6 +425,11 @@ class QwenEngine:
             req["ref_text"] = (ref_text or "").strip()
         else:
             raise QwenInputError(f"unknown mode {mode!r}")
+        variant = variant_for(mode, self.cfg.qwen_size)
+        if not self.installed(variant):
+            raise QwenNotInstalled(
+                f"Qwen3-TTS model {REPOS[variant]} is not installed (expected in {self.model_dir(variant)})"
+            )
         if not self._lock.acquire(timeout=self.cfg.qwen_queue_timeout):
             raise QwenBusy("Qwen3-TTS is busy with other requests; try again shortly")
         try:
