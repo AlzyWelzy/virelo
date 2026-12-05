@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from virelo.config import get_settings
 from virelo.db import db_session
@@ -54,6 +54,10 @@ async def admit(s, user, kind_name: str, inp: Any) -> None:
     from virelo.services.quotas import effective_quotas
 
     kind = KINDS[kind_name]
+    # Count-then-insert is only safe one request at a time per user: without this, a handful of parallel
+    # requests all see the same counts and together pass max_concurrent_jobs and the daily allowances.
+    # Held until the caller's transaction (which inserts the job) commits.
+    await s.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"virelo-admit:{user.id}"})
     q = await effective_quotas(s, user)
     active = await s.scalar(
         select(func.count()).select_from(Job).where(Job.created_by == user.id, Job.status.in_(ACTIVE))

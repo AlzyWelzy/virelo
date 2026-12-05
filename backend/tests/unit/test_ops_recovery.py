@@ -297,3 +297,29 @@ def test_http_endpoints():
         assert call("/v1/nope")[0] == 404
     finally:
         server.shutdown()
+
+
+def test_simultaneous_restart_requests_respect_the_limits():
+    """A double-click (or a burst of automatic requests) must not pass the minimum gap together."""
+    import time as _time
+
+    class SlowDocker(FakeDocker):
+        def restart(self, cid, timeout_s=30):
+            _time.sleep(0.2)  # a real restart takes seconds
+            super().restart(cid, timeout_s)
+
+    docker = SlowDocker([container("api")])
+    r = make(docker=docker)
+    results: list[int] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(r.restart({"service": "api", "requested_by": "admin"})[0])
+        )
+        for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert sorted(results) == [200, 409, 409, 409], results
+    assert len(docker.restarted) == 1

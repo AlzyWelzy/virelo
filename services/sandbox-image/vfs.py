@@ -45,6 +45,9 @@ COLLAPSED = {
 MAX_TREE = 5000
 MAX_READ = 2 * 1024 * 1024
 MAX_WRITE = 8 * 1024 * 1024
+# sandboxd keeps at most 1 MiB of a command's output (SANDBOX_MAX_OUTPUT_BYTES) and cuts the middle out of
+# anything longer, which would leave the caller with half a JSON line. Every answer stays below this.
+OUT_BUDGET = 900 * 1024
 
 
 class Fail(Exception):
@@ -53,9 +56,14 @@ class Fail(Exception):
         self.code = code
 
 
+def _encode(obj: object) -> bytes:
+    # File names that are not valid UTF-8 (a Latin-1 name from an unzip) come back from the OS with lone
+    # surrogates; those characters are shown as "?" instead of breaking the whole answer.
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+
+
 def out(obj: object) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
-    sys.stdout.write("\n")
+    sys.stdout.buffer.write(_encode(obj) + b"\n")
     sys.stdout.flush()
 
 
@@ -84,6 +92,11 @@ def _inside(real: str) -> bool:
     return real == root or real.startswith(root + os.sep)
 
 
+def _in_git_dir(real: str) -> bool:
+    git = os.path.join(os.path.realpath(ROOT), ".git")
+    return real == git or real.startswith(git + os.sep)
+
+
 def abs_path(rel: str, *, for_write: bool = False, link_itself: bool = False) -> str:
     full = os.path.join(ROOT, rel) if rel else ROOT
     if for_write:
@@ -99,6 +112,12 @@ def abs_path(rel: str, *, for_write: bool = False, link_itself: bool = False) ->
         # Removing a link only touches the link, never its target, so it is allowed wherever the link points.
         if os.path.islink(full) and not link_itself and not _inside(os.path.realpath(full)):
             raise Fail("Path is a link to outside the project.", "bad_path")
+        # Not into .git through a link either (`h -> .git`, then `h/config`): a changed git config (for
+        # example core.fsmonitor) runs commands the next time anyone, even a viewer, looks at git status.
+        if _in_git_dir(os.path.realpath(probe)) or (
+            not link_itself and _in_git_dir(os.path.realpath(full))
+        ):
+            raise Fail("The .git directory can't be changed this way; use the git tools.", "forbidden")
         return full
     if not _inside(os.path.realpath(full)):
         raise Fail("Path is outside the project.", "bad_path")
@@ -140,6 +159,7 @@ def cmd_tree(a: argparse.Namespace) -> None:
         raise Fail("Not a directory.", "not_found")
     entries: list[dict] = []
     truncated = False
+    budget = OUT_BUDGET - 1024
     # Breadth-first so a truncated listing still shows the top of the tree.
     queue: list[tuple[str, int]] = [(base_rel, 0)]
     while queue:
@@ -170,6 +190,10 @@ def cmd_tree(a: argparse.Namespace) -> None:
             item = {"path": rp, "type": kind, "size": st.st_size if kind == "file" else 0}
             if kind == "dir" and e.name in COLLAPSED:
                 item["collapsed"] = True
+            budget -= len(_encode(item)) + 2
+            if budget < 0:
+                truncated = True
+                break
             entries.append(item)
             if kind == "dir" and e.name not in COLLAPSED and depth + 1 < a.depth:
                 queue.append((rp, depth + 1))
@@ -200,12 +224,19 @@ def cmd_read(a: argparse.Namespace) -> None:
                 text = data[: e.start].decode("utf-8", errors="replace")
             else:
                 binary = True
+    truncated = size > limit
+    if text is not None:
+        # JSON escaping can make text much longer than its bytes (control characters take 6 bytes each).
+        room = OUT_BUDGET - 1024 - 2 * len(rel.encode("utf-8", "replace"))
+        while text and len(_encode(text)) > room:
+            text = text[: max(0, int(len(text) * room / len(_encode(text)) * 0.95))]
+            truncated = True
     out(
         {
             "path": rel,
             "size": size,
             "binary": binary,
-            "truncated": size > limit,
+            "truncated": truncated,
             "content": None if binary else text,
             "sha256": sha256_file(full),
         }

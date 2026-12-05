@@ -8,7 +8,7 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sse_starlette.sse import EventSourceResponse
@@ -16,7 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
-from virelo.db.models import Job
+from virelo.db.models import Job, RunStatus
 from virelo.jobs.base import KINDS, QUEUES, kind_available
 from virelo.jobs.service import ACTIVE, create_job, job_out
 from virelo.temporal_client import get_client
@@ -64,9 +64,9 @@ async def submit(ws_id: uuid.UUID, body: JobIn, p: Principal = Depends(current_p
 @router.get("/workspaces/{ws_id}/jobs")
 async def list_jobs(
     ws_id: uuid.UUID,
-    kind: str | None = None,
-    status: str | None = None,
-    limit: int = 50,
+    kind: str | None = Query(default=None, max_length=60),
+    status: RunStatus | None = None,
+    limit: int = Query(default=50, ge=1),  # at most 200 are returned
     p: Principal = Depends(current_principal),
 ) -> list[dict]:
     async with db_session(p.user.id) as s:

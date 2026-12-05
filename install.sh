@@ -54,14 +54,14 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --public-url) PUBLIC_URL=$2; shift 2 ;;
-    --admin-email) ADMIN_EMAIL=$2; shift 2 ;;
-    --hf-token-file) HF_TOKEN_FILE=$2; shift 2 ;;
+    --public-url) PUBLIC_URL=$(opt_value "$@"); shift 2 ;;
+    --admin-email) ADMIN_EMAIL=$(opt_value "$@"); shift 2 ;;
+    --hf-token-file) HF_TOKEN_FILE=$(opt_value "$@"); shift 2 ;;
     --install-nvidia-driver) INSTALL_DRIVER=1; shift ;;
-    --driver-package) DRIVER_PACKAGE=$2; shift 2 ;;
+    --driver-package) DRIVER_PACKAGE=$(opt_value "$@"); shift 2 ;;
     --cpu-only) CPU_ONLY=1; shift ;;
     --gpu) FORCE_GPU=1; shift ;;
-    --use-release) [[ -n ${2:-} ]] || fail "--use-release needs a version"; RELEASE=$2; shift 2 ;;
+    --use-release) RELEASE=$(opt_value "$@"); shift 2 ;;
     --build-from-source) FROM_SOURCE=1; shift ;;
     --media-models) MEDIA_MODELS=1; shift ;;
     --no-media-models) MEDIA_MODELS=0; shift ;;
@@ -72,6 +72,8 @@ while [[ $# -gt 0 ]]; do
     *) usage; fail "unknown option: $1" ;;
   esac
 done
+[[ -z $PUBLIC_URL || $PUBLIC_URL =~ ^https?://[^/[:space:]]+ ]] || fail "--public-url must start with https:// (or http://)"
+[[ -z $ADMIN_EMAIL || $ADMIN_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || fail "--admin-email must be an email address"
 
 require_root
 USER_NAME=$(target_user)
@@ -341,6 +343,7 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=$VIRELO_ROOT
+Environment="VIRELO_DATA_DIR=$VIRELO_DATA_DIR"
 ExecStart=$VIRELO_ROOT/infrastructure/install/stack.sh up
 ExecStop=$VIRELO_ROOT/infrastructure/install/stack.sh down
 TimeoutStartSec=1200

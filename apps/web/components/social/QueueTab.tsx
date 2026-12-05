@@ -41,7 +41,7 @@ function ReviewDialog({ post, approve, onClose, onDone }: {
     setBusy(true);
     setError(null);
     try {
-      await api(`/social/posts/${post.id}/${approve ? "approve" : "reject"}`, { body: { comment } });
+      await api(`/social/posts/${post.id}/${approve ? "approve" : "reject"}`, { body: { comment, version: post.version } });
       await onDone();
       onClose();
     } catch (e) {

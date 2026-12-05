@@ -212,7 +212,9 @@ async def voice_prepare(ctx: JobContext, inp: VoicePrepareIn) -> dict:
             elif not t.text.strip():
                 reason = "no speech was heard in the reference recording"
             if spoken is not None and not reason:
-                heard = await c.asr(spoken[1], filename=spoken[0].name, language=language or None)
+                # The consent phrase is English whatever language the voice speaks: forcing Whisper to the
+                # profile's language would translate or garble it and fail an honest recording.
+                heard = await c.asr(spoken[1], filename=spoken[0].name, language="en")
                 assert isinstance(heard, Transcript)
                 score = phrase_similarity(phrase, heard.text)
                 need = get_media_settings().voice_consent_min_similarity

@@ -54,7 +54,8 @@ This page is for operators (first part) and API users (second part).
   fonts, caption style, intro and outro (each can be switched off per project). `image.generate` accepts a
   `brand_kit_id`: the kit's visual style and palette are added to the prompt and its logo is put on each
   image (the dark logo on light backgrounds and the light logo on dark ones, chosen from the pixels under
-  it). `image.brand` puts the logo on an existing image.
+  it). `image.brand` puts the logo on an existing image. Image sizes are rounded down to a multiple of 16
+  pixels, and `image.upscale` accepts images of at most 4 megapixels (2048 × 2048).
 - **Templates**: timelines with *placeholders* for files and `{{variables}}` in text. Built in: *Product
   promo (15 s)*, *Talking head with captions*, *Image slideshow*. Any project can be saved as a workspace
   template. Creating a project from a template fills the placeholders.

@@ -113,7 +113,11 @@ async def _account(s, account_id: uuid.UUID) -> SocialAccount:
 def _aware(d: datetime | None) -> datetime | None:
     if d is None:
         return None
-    return d if d.tzinfo else d.replace(tzinfo=UTC)
+    try:
+        # In UTC: a time at the very edge of the calendar (9999-12-31T23:00-05:00) can't be stored.
+        return d.astimezone(UTC) if d.tzinfo else d.replace(tzinfo=UTC)
+    except (OverflowError, ValueError):
+        raise HTTPException(422, "That date is out of range.") from None
 
 
 async def _full_post(s, post: SocialPost) -> dict[str, Any]:
@@ -435,6 +439,10 @@ async def update_account(
     async with db_session(p.user.id) as s:
         a = await _account(s, account_id)
         await _manager(s, a.workspace_id, p, "change account settings")
+        if p.via_api_key and body.autonomous:
+            raise HTTPException(
+                403, "Autonomous publishing is switched on by a person in the web app, not with an API key."
+            )
         before = service.policy_of(a)
         a.policy = service.clean_policy(a.platform, body.model_dump(exclude_none=True), a.policy)
         if body.enabled is False:
@@ -557,6 +565,10 @@ async def update_social_settings(
         await _manager(s, ws_id, p, "change social settings")
         row = await _upsert_settings(s, ws_id)
         changed = {k: v for k, v in body.model_dump(exclude_none=True).items() if getattr(row, k) != v}
+        if p.via_api_key and changed.get("require_approval") is False:
+            raise HTTPException(
+                403, "Approvals are switched off by a person in the web app, not with an API key."
+            )
         for k, v in changed.items():
             setattr(row, k, v.strip() if isinstance(v, str) else v)
         row.updated_by, row.updated_at = p.user.id, func.now()
@@ -593,6 +605,8 @@ async def resume_publishing(
 ) -> dict:
     async with db_session(p.user.id) as s:
         await _manager(s, ws_id, p, "resume publishing")
+        if p.via_api_key:
+            raise HTTPException(403, "Publishing is resumed by a person in the web app, not with an API key.")
         row = await _upsert_settings(s, ws_id)
         if not row.paused:
             return {**service.settings_out(row), "returned_to_draft": 0}
@@ -674,6 +688,14 @@ async def _apply(s, post: SocialPost, body: PostFields, ws_id: uuid.UUID) -> Non
         if any(i not in accounts or accounts[i].workspace_id != ws_id for i in ids):
             raise HTTPException(422, "A chosen account is not connected to this workspace.")
         existing = {t.account_id: t for t in await service.targets_of(s, post.id)} if post.id else {}
+        # An account that already has this post (published, or skipped) keeps its record.
+        done = [t for aid, t in existing.items() if t.status != "pending" and (
+            aid not in accounts or next(r.text for r in body.targets if r.account_id == aid) != t.text)]  # fmt: skip
+        if done:
+            raise HTTPException(
+                409,
+                "An account already has this post; it can't be changed or removed. Duplicate the post instead.",
+            )
         for aid, t in existing.items():
             if aid not in accounts:
                 await s.delete(t)
@@ -794,23 +816,30 @@ async def update_post(
         post = await _lock(s, post)
         if post.status not in service.EDITABLE:
             raise HTTPException(409, "Published and failed posts can't be edited; duplicate them instead.")
-        content_changed = any(
-            getattr(body, f) is not None for f in ("body", "hashtags", "link_url", "media", "targets")
-        )
+        if not body.model_dump(exclude_none=True):  # nothing to change: no new version, no re-approval
+            return await _full_post(s, post)
+        if body.scheduled_at is not None and post.status != "draft":
+            body.scheduled_at = _when(body.scheduled_at)  # the same rules as scheduling
         await _apply(s, post, body, post.workspace_id)
         if post.status == "scheduled":
+            targets = await service.targets_of(s, post.id)
+            if not targets:
+                raise HTTPException(422, "Choose at least one account.")
+            # Scheduled content is checked again now, not only when it is published.
+            accounts_by = await service.accounts_by_id(s, [t.account_id for t in targets])
+            bad = [c for c in await service.full_check(s, post, targets) if c["problems"]]
+            if bad:
+                msgs = [
+                    f"{accounts_by[uuid.UUID(c['account_id'])].handle}: {' '.join(c['problems'])}"
+                    for c in bad
+                ]
+                raise HTTPException(422, " · ".join(msgs))
             st = await service.settings_of(s, post.workspace_id)
-            accounts = list(
-                (
-                    await service.accounts_by_id(
-                        s, [t.account_id for t in await service.targets_of(s, post.id)]
-                    )
-                ).values()
-            )
-            if (content_changed or body.scheduled_at is not None) and service.needs_approval(
-                st, role, post, accounts
-            ):
+            # Any edit of an approved post (text, accounts, time, or turning a dry run into a real post) by
+            # someone who needs approval sends it back for approval.
+            if service.needs_approval(st, role, post, list(accounts_by.values()), via_api=p.via_api_key):
                 post.status, post.submitted_by, post.submitted_at = "pending_approval", p.user.id, func.now()
+                post.reviewed_by, post.reviewed_at = None, None
                 notify_ids = [u for u in await service.managers(s, post.workspace_id) if u != p.user.id]
             to_wake = True
         post.version += 1
@@ -892,7 +921,7 @@ async def _submit(s, post: SocialPost, role: WorkspaceRole, p: Principal, at: da
     accounts = list((await service.accounts_by_id(s, [t.account_id for t in targets])).values())
     post.scheduled_at, post.version, post.updated_at, post.error = at, post.version + 1, func.now(), ""
     post.submitted_by, post.submitted_at = p.user.id, func.now()
-    if service.needs_approval(st, role, post, accounts):
+    if service.needs_approval(st, role, post, accounts, via_api=p.via_api_key):
         post.status = "pending_approval"
         post.reviewed_by, post.reviewed_at = None, None
         return [u for u in await service.managers(s, post.workspace_id) if u != p.user.id]
@@ -956,7 +985,7 @@ async def reschedule_post(
                     )
                 ).values()
             )
-            if service.needs_approval(st, role, post, accounts):
+            if service.needs_approval(st, role, post, accounts, via_api=p.via_api_key):
                 post.status, post.submitted_by, post.submitted_at = "pending_approval", p.user.id, func.now()
                 notify_ids = [u for u in await service.managers(s, post.workspace_id) if u != p.user.id]
         await audit(s, "social.post_reschedule", actor=p.user.id, target_type="social_post", target_id=post.id,
@@ -993,6 +1022,8 @@ async def unschedule_post(
 
 class ReviewIn(BaseModel):
     comment: str = Field(default="", max_length=2000)
+    # The version the approver looked at: if the post was edited since, approving it is refused (409).
+    version: int | None = None
 
 
 async def _review(post_id: uuid.UUID, body: ReviewIn, request: Request, p: Principal, approve: bool) -> dict:
@@ -1004,6 +1035,12 @@ async def _review(post_id: uuid.UUID, body: ReviewIn, request: Request, p: Princ
         post = await _lock(s, post)
         if post.status != "pending_approval":
             raise HTTPException(409, "This post is not waiting for approval.")
+        if body.version is not None and body.version != post.version:
+            raise HTTPException(
+                409,
+                {"code": "version_conflict", "message": "The post was changed since you opened it. Review it again.",
+                 "version": post.version},
+            )  # fmt: skip
         if approve:
             targets = await service.targets_of(s, post.id)
             checks = await service.full_check(s, post, targets)
@@ -1091,7 +1128,7 @@ async def retry_post(post_id: uuid.UUID, request: Request, p: Principal = Depend
         if any(a.status != "active" for a in accounts.values()):
             raise HTTPException(409, "Reconnect or enable the failed accounts first.")
         st = await service.settings_of(s, post.workspace_id)
-        approval = service.needs_approval(st, role, post, list(accounts.values()))
+        approval = service.needs_approval(st, role, post, list(accounts.values()), via_api=p.via_api_key)
         managers = (
             [u for u in await service.managers(s, post.workspace_id) if u != p.user.id] if approval else []
         )

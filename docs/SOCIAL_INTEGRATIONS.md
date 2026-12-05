@@ -31,8 +31,11 @@ This page is for operators (first part) and API users (second part).
   from the queue. Dry runs are not counted.
 - **Approvals**: a workspace can require approval. Posts that members (not owners or admins) schedule then
   wait in *Pending approval*. Posts created with an API key (automations, agents, scripts) always need
-  approval unless the account's policy allows autonomous publishing. Approvals are made by people in the
-  web app, never with an API key. Approvers get a `social_approval` notification, and the author gets a
+  approval unless the account's policy allows autonomous publishing. The same applies when an API key
+  schedules or edits a post a person wrote. An API key cannot turn on autonomous publishing, turn off
+  approvals or resume a paused workspace. Editing a scheduled post checks it again, and an edit that needs
+  approval sends it back to *Pending approval*. Approvals are made by people in the web app, never with an
+  API key. Approvers get a `social_approval` notification, and the author gets a
   `social_review` notification with the decision.
 - **Pause (kill switch)**: owners and admins can pause all publishing in a workspace. Nothing is sent while
   the workspace is paused. When you resume, posts whose time passed are either published now or returned to
@@ -214,7 +217,7 @@ another workspace answers `404`. Members get `403` for actions reserved to owner
 | POST | `/social/posts/{id}/schedule` | `{scheduled_at?: null = now, dry_run?}`, which may move the post to `pending_approval` |
 | POST | `/social/posts/{id}/reschedule` | `{scheduled_at}` |
 | POST | `/social/posts/{id}/unschedule` | back to draft |
-| POST | `/social/posts/{id}/approve`, `/reject` | `{comment?}`, people only (not API keys) |
+| POST | `/social/posts/{id}/approve`, `/reject` | `{comment?, version?}`, people only (not API keys); with `version` (from the post), `409` if the post changed since it was read |
 | POST | `/social/posts/{id}/duplicate` | new draft |
 | POST | `/social/posts/{id}/retry` | failed accounts only |
 | POST | `/social/posts/{id}/metrics` | refresh engagement now (`202`, a job) |
