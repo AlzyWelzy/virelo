@@ -6,6 +6,9 @@
 # llm.env install.sh writes, with fresh throwaway secrets; models are shared with the install at
 # $VIRELO_MODELS_DIR (default /srv/virelo/models; download the CPU GGUF there first, docs/CPU_SETUP.md).
 # Run as a docker-group user, no root needed.
+# With VIRELO_CPU_TEST_RELEASE=1.2.3 at setup, the stack runs that release's signed images instead of local builds:
+# `up` verifies and pulls them with the installer's own code (images.sh). Put cosign (images.sh's pinned
+# version) on PATH first; the installer would install it to /usr/local/bin, which needs root.
 #
 #   cpu-stack.sh setup              write the configuration
 #   cpu-stack.sh up                 start the CPU services and wait until healthy
@@ -22,11 +25,19 @@ cd "$ROOT"
 source infrastructure/install/lib.sh
 # shellcheck source=/dev/null
 source infrastructure/install/gpu.sh
+# shellcheck source=/dev/null
+source infrastructure/install/images.sh
+export VIRELO_ROOT=$ROOT
 SERVICES=(socket-proxy traefik postgres valkey seaweedfs temporal-schema temporal temporal-namespace
           llm-cpu embed-cpu rerank-cpu migrate api worker searxng browser)
 
 dc() {
-  docker compose --project-directory "$ROOT" -f compose.yaml -f "$VIRELO_DATA_DIR/override.yaml" \
+  local files=(-f compose.yaml)
+  if [[ -s $VIRELO_ENV_FILE ]] && release_mode; then
+    files+=(-f compose.release.yaml)
+    [[ ${1:-} =~ ^(up|create|run)$ ]] && set -- "$1" --no-build "${@:2}"
+  fi
+  docker compose --project-directory "$ROOT" "${files[@]}" -f "$VIRELO_DATA_DIR/override.yaml" \
     --profile cpu --env-file "$VIRELO_ENV_FILE" -p virelo-cpu "$@"
 }
 
@@ -59,6 +70,7 @@ setup() {
   env_set VIRELO_MEDIA_MODELS 0
   env_set VIRELO_INITIAL_ADMIN_EMAIL admin@cputest.example.com
   apply_cpu_settings
+  if [[ -n ${VIRELO_CPU_TEST_RELEASE:-} ]]; then use_release "$VIRELO_CPU_TEST_RELEASE"; else env_set VIRELO_IMAGE_TAG ""; fi
   local s3=$VIRELO_DATA_DIR/config/seaweedfs-s3.json
   jq -n --arg a "$(env_get SEAWEEDFS_ACCESS_KEY)" --arg s "$(env_get SEAWEEDFS_SECRET_KEY)" \
     '{identities:[{name:"virelo",credentials:[{accessKey:$a,secretKey:$s}],actions:["Admin","Read","Write","List","Tagging"]}]}' >"$s3"
@@ -123,7 +135,10 @@ YAML
 
 case "${1:-}" in
   setup) setup ;;
-  up)    dc up -d --wait --wait-timeout 1200 "${SERVICES[@]}" ;;
+  up)
+    # verify_release_images lists images with compose config only (project virelo, nothing is started).
+    if release_mode; then verify_release_images; fi
+    dc up -d --wait --wait-timeout 1200 "${SERVICES[@]}" ;;
   ps)    dc ps --format '{{.Service}}\t{{.Status}}' ;;
   logs)  shift; dc logs "$@" ;;
   exec)  shift; dc exec "$@" ;;
