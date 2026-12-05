@@ -465,8 +465,21 @@ async def test_deleting_a_workspace_removes_its_stored_files(monkeypatch, ws_aud
         yield next(sessions)
 
     monkeypatch.setattr(workspaces, "db_session", session)
-    await workspaces.delete_workspace(uuid.uuid4(), _p())
+    released = []
+
+    async def collect(ws_id):
+        return f"leftovers of {ws_id}"
+
+    async def release(left):
+        released.append(left)
+
+    monkeypatch.setattr(workspaces.workspace_cleanup, "collect", collect)
+    monkeypatch.setattr(workspaces.workspace_cleanup, "release", release)
+    ws_id = uuid.uuid4()
+    await workspaces.delete_workspace(ws_id, _p())
     assert final.deleted and gone == ["a/1", "exp/1"] and aborted == [("up/1", "u1")]
+    # Sandboxes, Hub packages and running jobs are released after the commit, not before.
+    assert released == [f"leftovers of {ws_id}"]
 
 
 async def test_only_the_owner_deletes_and_nothing_is_read_before(monkeypatch, ws_audit):

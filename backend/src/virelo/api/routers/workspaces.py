@@ -15,6 +15,7 @@ from virelo.api.routers.auth import Name
 from virelo.collab import notifications
 from virelo.db import db_session
 from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
+from virelo.services import workspace_cleanup
 from virelo.services.audit import audit
 from virelo.services.quotas import effective_quotas
 
@@ -155,6 +156,8 @@ async def delete_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_prin
                 select(Upload.storage_key, Upload.s3_upload_id).where(Upload.workspace_id == ws_id)
             )
         ).all()
+    # Outside the database too: code project sandboxes, Hub packages waiting for import, running jobs.
+    left = await workspace_cleanup.collect(ws_id)
     async with db_session(p.user.id) as s:
         if await my_role(s, ws_id, p.user.id) != WorkspaceRole.owner:
             raise HTTPException(403, "Only the owner can delete a workspace.")
@@ -168,6 +171,7 @@ async def delete_workspace(ws_id: uuid.UUID, p: Principal = Depends(current_prin
             files=len(keys),
         )
     await _delete_objects(keys, [(k, u) for k, u in aborts])
+    await workspace_cleanup.release(left)
 
 
 async def _delete_objects(keys: list[str], aborts: list[tuple[str, str]]) -> None:

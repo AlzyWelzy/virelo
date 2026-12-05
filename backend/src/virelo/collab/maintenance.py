@@ -64,10 +64,11 @@ async def purge_account(user_id: uuid.UUID, actor_id: uuid.UUID | None, reason: 
     - Sessions, API keys, email tokens, notifications, preferences and exports go with the user row.
     - Object-storage files of deleted workspaces and of their exports are removed afterwards.
     """
-    from virelo.services import storage
+    from virelo.services import storage, workspace_cleanup
     from virelo.services.email import enqueue
 
     keys: list[str] = []
+    leftovers: list[Any] = []
     aborts: list[tuple[str, str]] = []
     stats: dict[str, Any] = {"workspaces_deleted": 0, "ownership_transferred": 0, "files": 0}
     outbox: str | None = None
@@ -129,6 +130,8 @@ async def purge_account(user_id: uuid.UUID, actor_id: uuid.UUID | None, reason: 
             owned_exports = owned_exports | DataExport.workspace_id.in_(doomed)
         keys += [k for k in (await s.scalars(select(DataExport.storage_key).where(owned_exports))).all() if k]
         email = user.email
+        # Outside the database too: code project sandboxes, Hub packages waiting for import, running jobs.
+        leftovers = [await workspace_cleanup.collect(w) for w in doomed]
         if doomed:
             await s.execute(delete(Workspace).where(Workspace.id.in_(doomed)))
         await s.delete(user)
@@ -164,6 +167,8 @@ async def purge_account(user_id: uuid.UUID, actor_id: uuid.UUID | None, reason: 
         except Exception:
             log.info("multipart upload %s already gone", upload_id)
     stats["file_delete_failures"] = failed
+    for left in leftovers:
+        await workspace_cleanup.release(left)
     if outbox:
         from virelo.collab.notifications import _start_emails
 
