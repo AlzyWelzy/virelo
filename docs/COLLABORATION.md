@@ -120,8 +120,8 @@ The run deletes at most 2,000 conversations per workspace each day. Each run wri
    A purge and a second purge of the same account (the sweep and "Delete now" at once) run one after the
    other; the second finds nothing left to do. The purge locks the user's workspaces first, so a request the
    user still has in flight (creating a workspace, uploading, starting a run) either finishes before the
-   purge and is removed with the rest, or fails with 409 "This was deleted while your request was running"
-   instead of leaving a stray row or file behind. Two deletion requests sent at once schedule one deletion.
+   purge and is removed with the rest, or fails with a clear 409 (what it refers to was deleted) or 403 (the
+   access it relied on was removed) instead of a 500 or a stray row or file. Two deletion requests sent at once schedule one deletion.
 
 A superadmin's "Delete now" asks for the user's email address again and writes `admin.user_purge`.
 

@@ -952,6 +952,37 @@ def test_a_write_into_a_deleted_parent_is_a_409_not_a_500():
     assert not _parent_deleted(RuntimeError("x"))
 
 
+async def test_writes_racing_a_deletion_get_409_or_403_not_500():
+    import psycopg
+    from sqlalchemy.exc import IntegrityError, ProgrammingError
+
+    from virelo.api.app import create_app
+
+    app = create_app()
+
+    @app.post("/api/_test/fk")
+    async def fk():
+        raise IntegrityError("insert", {}, psycopg.errors.ForeignKeyViolation("violates foreign key"))
+
+    @app.post("/api/_test/rls")
+    async def rls():
+        # the membership was removed after the API's own check: row-level security refuses the insert
+        raise ProgrammingError(
+            "insert", {}, psycopg.errors.InsufficientPrivilege("violates row-level security")
+        )
+
+    @app.post("/api/_test/other")
+    async def other():
+        raise ProgrammingError("insert", {}, psycopg.errors.UndefinedTable("no such table"))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post("/api/_test/fk")
+        assert r.status_code == 409 and "deleted" in r.json()["detail"]
+        r = await c.post("/api/_test/rls")
+        assert r.status_code == 403 and "access" in r.json()["detail"]
+        assert (await c.post("/api/_test/other")).status_code == 500
+
+
 async def test_a_file_whose_row_cannot_be_written_is_removed_from_storage(monkeypatch):
     from virelo.services import assets, storage
 
