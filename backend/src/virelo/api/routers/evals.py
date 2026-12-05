@@ -589,6 +589,25 @@ async def start_run(
             )
             if found != len(set(body.target.collection_ids)):
                 raise HTTPException(404, "Knowledge collection not found in this workspace.")
+        if body.target.model_id is not None:
+            # An external model (docs/EXTERNAL_PROVIDERS.md): it must be usable now, and the user must have
+            # acknowledged once that the dataset's prompts then leave the server.
+            from virelo.byok.errors import ExternalModelUnavailable
+            from virelo.byok.service import has_acknowledged, resolve_model
+
+            try:
+                await resolve_model(s, ws_id, body.target.model_id, source="evaluation")
+            except ExternalModelUnavailable as e:
+                raise HTTPException(409, {"code": "external_model_unavailable", "message": str(e)}) from e
+            if not await has_acknowledged(s, p.user.id):
+                raise HTTPException(
+                    409,
+                    {
+                        "code": "external_ai_ack_required",
+                        "message": "This evaluation uses an external model: the dataset's prompts are sent to "
+                        "that provider. Confirm once that you understand this, then start the run again.",
+                    },
+                )
         if body.target.type == "agent":
             # Read as this user (row-level security): another workspace's agent does not exist for them.
             res = await load_agent(p.user.id, ws_id, body.target.agent or "")

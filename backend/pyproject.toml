@@ -13,7 +13,11 @@ dependencies = [
   "pydantic>=2.14,<2.15",
   "pydantic-settings>=2.16,<2.17",
   "email-validator>=2.4",
-  "pydantic-ai-slim[openai,temporal]>=2.78,<2.79",
+  "pydantic-ai-slim[openai,temporal,anthropic,google,mistral]>=2.78,<2.79",
+  # Bring-your-own-key external providers (docs/EXTERNAL_PROVIDERS.md): only used when an administrator enables them.
+  "anthropic==2.17.0",
+  "google-genai==2.34.0",
+  "mistralai==3.11.0",
   "temporalio>=1.37,<1.38",
   "redis>=8.2,<9",
   "argon2-cffi>=25.1",

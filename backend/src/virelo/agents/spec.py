@@ -32,6 +32,12 @@ class AgentSpec:
     # Department members the agent may assign work to (only when it runs as a department's lead).
     members: list[dict[str, str]] = field(default_factory=list)
     department: str = ""
+    # The workspace's external model the agent is configured with (docs/EXTERNAL_PROVIDERS.md): its model ref
+    # and usage label, resolved by the activity that loaded the spec. Empty: the local model. `model_error`
+    # says why a configured external model cannot be used now (the agent then refuses instead of falling back).
+    model: str = ""
+    model_usage: str = ""
+    model_error: str = ""
 
 
 @dataclass

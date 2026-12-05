@@ -2,9 +2,11 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, errorMessage } from "@/lib/api";
+import { api, ApiError, errorMessage } from "@/lib/api";
+import { useWorkspaceModels } from "@/lib/byok";
 import { formatDateTime } from "@/lib/format";
 import type { EvalDataset, EvalRun, EvalTarget, EvalTargetOption, KnowledgeCollection } from "@/lib/types";
+import { useExternalAck, WorkspaceModelSelect } from "../byok/shared";
 import { Alert, Dialog, Field, SubmitButton } from "../ui";
 import { pct } from "./shared";
 
@@ -34,6 +36,9 @@ export function StartRunDialog({ open, workspaceId, dataset, runs, onClose, onSt
   const [name, setName] = useState("");
   const [k, setK] = useState("5");
   const [scope, setScope] = useState("all");
+  const [model, setModel] = useState("");
+  const models = useWorkspaceModels(open ? workspaceId : null);
+  const ack = useExternalAck();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,12 +57,14 @@ export function StartRunDialog({ open, workspaceId, dataset, runs, onClose, onSt
     setJudge(false);
     setScope("all");
     setK("5");
+    setModel("");
     const latest = runsRef.current.find((r) => r.dataset_id === dataset?.id && r.status === "succeeded");
     setBaseline("");
     if (latest) {
       const t = latest.target;
       setTarget(key({ type: t.type, specialist: t.specialist ?? undefined, agent: t.agent ?? undefined }));
       setJudge(latest.judge);
+      setModel(t.model_id ?? "");
     }
     let alive = true;
     api<EvalTargetOption[]>(`/workspaces/${workspaceId}/evals/targets`)
@@ -87,13 +94,26 @@ export function StartRunDialog({ open, workspaceId, dataset, runs, onClose, onSt
       }
       body.k = n;
       if (scope !== "all") body.collection_ids = [scope];
-    }
+    } else if (model) body.model_id = model;
     setBusy(true);
     setError(null);
-    try {
-      const r = await api<EvalRun>(`/workspaces/${workspaceId}/evals/runs`, {
+    const start = () =>
+      api<EvalRun>(`/workspaces/${workspaceId}/evals/runs`, {
         body: { dataset_id: dataset.id, target: body, judge, baseline_run_id: baseline || null, name: name.trim() },
       });
+    try {
+      let r: EvalRun;
+      try {
+        r = await start();
+      } catch (err) {
+        // The first use of an external model waits for the user's one-time acknowledgement.
+        if (!(err instanceof ApiError && err.code === "external_ai_ack_required")) throw err;
+        if (!(await ack.request())) {
+          setError("Not started. Choose the local model, or confirm to use the external model.");
+          return;
+        }
+        r = await start();
+      }
       onStarted(r);
       onClose();
     } catch (err) {
@@ -145,6 +165,15 @@ export function StartRunDialog({ open, workspaceId, dataset, runs, onClose, onSt
             </Field>
           </div>
         ) : null}
+        {chosen && chosen.type !== "knowledge" && (models.data?.models.length || model) ? (
+          <Field
+            label="Model"
+            htmlFor="run-model"
+            hint={chosen.type === "agent" ? "The local model uses the agent's own model setting; an external model replaces it for this run." : "Which model answers the cases."}
+          >
+            <WorkspaceModelSelect id="run-model" value={model} onChange={setModel} models={models.data} localHint={chosen.type === "agent" ? "The agent's own model" : "Local model"} />
+          </Field>
+        ) : null}
         <Field
           label="Baseline"
           htmlFor="run-baseline"
@@ -182,6 +211,7 @@ export function StartRunDialog({ open, workspaceId, dataset, runs, onClose, onSt
           </SubmitButton>
         </div>
       </form>
+      {ack.dialog}
     </Dialog>
   );
 }

@@ -26,7 +26,7 @@ where that field is missing).
 | pydantic | >=2.14,<2.15 | 2.14.4 | MIT |
 | pydantic-settings | >=2.16,<2.17 | 2.16.4 | MIT |
 | email-validator | >=2.4 | 2.4.0 | Unlicense |
-| pydantic-ai-slim[openai,temporal] | >=2.78,<2.79 | 2.78.0 | MIT |
+| pydantic-ai-slim[openai,temporal,anthropic,google,mistral] | >=2.78,<2.79 | 2.78.0 | MIT |
 | temporalio | >=1.37,<1.38 | 1.37.0 | MIT |
 | redis | >=8.2,<9 | 8.2.0 | MIT |
 | argon2-cffi | >=25.1 | 25.1.0 | MIT |
@@ -50,6 +50,9 @@ where that field is missing).
 | fonttools (brand-kit font checks, WOFF2 to TTF) | ==4.69.1 | 4.69.1 | MIT |
 | brotli (WOFF2 decompression for fonttools) | ==1.2.1 | 1.2.1 | MIT |
 | pillow (text overlays, watermarks, logo stamping; social image conversion) | ==13.0.0 | 13.0.0 | MIT-CMU |
+| anthropic (bring-your-own-key provider client, off by default) | ==2.17.0 | 2.17.0 | Apache-2.0 |
+| google-genai (bring-your-own-key provider client, off by default) | ==2.34.0 | 2.34.0 | Apache-2.0 |
+| mistralai (bring-your-own-key provider client, off by default) | ==3.11.0 | 3.11.0 | Apache-2.0 |
 
 Notes:
 
@@ -83,6 +86,15 @@ Notes:
   permissive licence compatible with the AGPL. The wheels bundle libjpeg-turbo,
   libpng, zlib, libtiff, libwebp, freetype and others under their own
   permissive licences (listed in Pillow's wheel `LICENSE` file).
+- **anthropic, google-genai and mistralai** are the provider client libraries
+  that Pydantic AI's `anthropic`, `google` and `mistral` extras use for the
+  optional bring-your-own-key external providers
+  ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)). They are only
+  used when an administrator has switched external providers on and a
+  workspace has configured its own key; nothing calls them otherwise. They
+  bring in these transitive packages: `google-auth`, `distro` and `tenacity`
+  (Apache-2.0), `docstring-parser`, `eval-type-backport` and `jsonpath-python`
+  (MIT), at the versions locked in `backend/uv.lock`.
 
 ### Python development only (not shipped in the image)
 

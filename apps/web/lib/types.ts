@@ -271,6 +271,8 @@ export type AgentConfig = {
   knowledge_collection_ids: string[] | null;
   temperature: number;
   max_tokens: number;
+  /** One of the workspace's external models (bring your own key); absent or null: the local model. */
+  model_id?: string | null;
 };
 
 export type Agent = {
@@ -488,7 +490,16 @@ export type LinkedIdentity = {
 export type EvalTargetType = "chat" | "specialist" | "agent" | "knowledge";
 
 /** `agent` is a custom agent's slug, or `dept:<slug>` for a department. */
-export type EvalTarget = { type: EvalTargetType; specialist?: string | null; agent?: string | null; k?: number; collection_ids?: string[]; rerank?: boolean };
+/** `model_id`: one of the workspace's external models (bring your own key) instead of the local model or the agent's own. */
+export type EvalTarget = {
+  type: EvalTargetType;
+  specialist?: string | null;
+  agent?: string | null;
+  k?: number;
+  collection_ids?: string[];
+  rerank?: boolean;
+  model_id?: string | null;
+};
 
 export type EvalTargetOption = { type: EvalTargetType; specialist?: string; agent?: string; label: string; about: string };
 

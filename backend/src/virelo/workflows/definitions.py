@@ -28,6 +28,7 @@ with workflow.unsafe.imports_passed_through():
     from virelo.agents.media_links import ensure_media_links, tool_media_links
     from virelo.agents.spec import InvocationRecord, TurnAgentsInput
     from virelo.agents.specialists import SPECIALIST_AGENTS
+    from virelo.byok.errors import describe_failure
     from virelo.config import get_settings
     from virelo.workflows.activities import (
         ChatTurnInput,
@@ -124,6 +125,10 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
                 agent, run_kwargs = custom_chat_agent, {"model_settings": model_settings_for(turn.bound)}
                 rec.agent_key, rec.agent_name = turn.bound.key, turn.bound.name
                 rec.agent_id, rec.agent_version = turn.bound.id, turn.bound.version
+        if inp.model:
+            # An external model chosen for this turn (input, so replays choose the same one). The key is loaded
+            # inside the model activity only (virelo.byok.resolver).
+            run_kwargs["model"] = inp.model
         started = workflow.now()
         try:
             async with self.events:
@@ -143,10 +148,11 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             )
             raise
         except Exception as e:
-            await self._record(rec, started, "failed", f"{type(e).__name__}: {e}", deps)
+            reason = describe_failure(e)  # an external provider's error as a clear sentence; else as before
+            await self._record(rec, started, "failed", reason, deps)
             await workflow.execute_activity(
                 fail_run,
-                RunFailure(inp.run_id, inp.user_id, "failed", f"{type(e).__name__}: {e}"),
+                RunFailure(inp.run_id, inp.user_id, "failed", reason),
                 **DB_ACTIVITY,
             )
             raise
@@ -160,6 +166,9 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             # The title comes from the user's own words, not the note listing attached files.
             words = ctx.prompt.split(ATTACHMENT_MARKER, 1)[0]
             title = " ".join(words.split())[:80] or "New conversation"
+        by_model = dict(deps.model_tokens)
+        if inp.model_usage:
+            by_model[inp.model_usage] = by_model.get(inp.model_usage, 0) + u.input_tokens + u.output_tokens
         await workflow.execute_activity(
             save_chat_turn,
             TurnResult(
@@ -174,6 +183,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
                     "requests": u.requests + deps.sub_requests,
                     "tool_calls": u.tool_calls,
                     "delegations": deps.delegations,
+                    **({"by_model": by_model} if by_model else {}),
                 },
                 title_hint=title,
             ),

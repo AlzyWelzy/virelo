@@ -88,7 +88,7 @@ This is binding: [FOSS_POLICY.md](../FOSS_POLICY.md).
 | D-26 | Video: Wan 2.2 TI2V-5B with FFmpeg | Open licence, fits one GPU. | Built and verified: Wan 2.2 TI2V-5B text- and image-to-video; FFmpeg video editor. See [CREATIVE.md](CREATIVE.md). |
 | D-27 | Speech: Kokoro and Qwen3-TTS for text to speech, Whisper large-v3-turbo for speech to text; voice cloning only with consent | Open licences, run locally. | Built and verified: Whisper large-v3-turbo and Kokoro. Qwen3-TTS, voice design and consented cloning in progress. |
 | D-28 | Knowledge: BGE-M3 embeddings and bge-reranker-v2-m3 reranking | Multilingual, open licences, small enough to share a GPU. | Built (`embed` and `rerank` services, knowledge base API); not yet listed as verified. |
-| D-29 | No paid AI services. Users may bring their own provider key, off by default. | Models run on your hardware. | No paid AI: built. Bring-your-own keys in progress (off by default). |
+| D-29 | No paid AI services. Users may bring their own provider key, off by default. | Models run on your hardware. | No paid AI: built. Bring-your-own keys: built, off by default. See [EXTERNAL_PROVIDERS.md](EXTERNAL_PROVIDERS.md). |
 | D-30 | A Hugging Face read-only token is optional and stored in `/srv/virelo/secrets` | Only gated models need one. | Built (`install.sh --hf-token-file`). |
 | (none) | Models are never bundled or redistributed; each installation downloads them; restrictive licences are labelled | Model licences stay between the user and the model's authors. | Built. See [MODEL_LICENSES.md](../MODEL_LICENSES.md). |
 

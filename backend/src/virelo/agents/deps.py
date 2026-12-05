@@ -41,3 +41,6 @@ class ChatDeps:
     # Code project attached to the conversation (coding tools work on it); empty when none.
     project_id: str = ""
     project_name: str = ""
+    # Tokens used by sub-runs on external models, by usage label (`ext:<kind>:<model>`), so usage records name
+    # the model that actually answered (docs/EXTERNAL_PROVIDERS.md). Sub-runs on the local model are not listed.
+    model_tokens: dict[str, int] = field(default_factory=dict)

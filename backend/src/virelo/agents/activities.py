@@ -46,9 +46,25 @@ async def _spec_for(s, agent: Agent, key: str | None = None) -> AgentSpec | None
     )
     if cfg is None:
         return None
-    return to_spec(
+    spec = to_spec(
         agent_id=agent.id, key=key or agent.slug, name=agent.name, version=agent.current_version, config=cfg
     )
+    if cfg.get("model_id"):
+        await _external_model(s, agent, str(cfg["model_id"]), spec)
+    return spec
+
+
+async def _external_model(s, agent: Agent, model_id: str, spec: AgentSpec) -> None:
+    """Resolve the agent's external model (as the user, so only this workspace's models exist)."""
+    from virelo.byok.errors import ExternalModelUnavailable
+    from virelo.byok.service import resolve_model
+
+    try:
+        choice = await resolve_model(s, agent.workspace_id, model_id, source="agent")
+    except ExternalModelUnavailable as e:
+        spec.model_error = f"{agent.name} uses an external model that is not available: {e}"
+        return
+    spec.model, spec.model_usage = choice.ref, choice.usage_label
 
 
 async def _members(s, dept: Department) -> list[dict[str, str]]:

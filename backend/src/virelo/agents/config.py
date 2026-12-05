@@ -28,6 +28,8 @@ class AgentConfig(BaseModel):
     knowledge_collection_ids: list[uuid.UUID] | None = None
     temperature: float = Field(default=0.4, ge=0.0, le=1.5)
     max_tokens: int = Field(default=2048, ge=64, le=16_384)
+    # One of the workspace's external models (ext_ai_models.id), or None for the installation's local model.
+    model_id: uuid.UUID | None = None
 
     @field_validator("tools", "approval_tools")
     @classmethod

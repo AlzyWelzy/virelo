@@ -3,9 +3,11 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/api";
+import { useWorkspaceModels } from "@/lib/byok";
 import { useJobStream } from "@/lib/jobs";
 import type { Agent, AgentConfig, AgentDraft, AgentTool, Job, KnowledgeCollection } from "@/lib/types";
 import { IconSparkle } from "../icons";
+import { WorkspaceModelSelect } from "../byok/shared";
 import { Alert, Field, ProgressBar, SubmitButton } from "../ui";
 import { AGENT_COLORS, AgentAvatar, RISK, RiskBadge, Toggle } from "./shared";
 
@@ -26,6 +28,8 @@ type FormState = {
   collections: string[];
   temperature: number;
   maxTokens: number;
+  /** An external model id, or "" for the local model. */
+  modelId: string;
   note: string;
 };
 
@@ -47,6 +51,7 @@ function fromAgent(a: Agent | null): FormState {
     collections: ids ?? [],
     temperature: c.temperature ?? 0.4,
     maxTokens: c.max_tokens ?? 2048,
+    modelId: c.model_id ?? "",
     note: "",
   };
 }
@@ -60,6 +65,7 @@ function configOf(f: FormState): AgentConfig {
     knowledge_collection_ids: f.knowledgeMode === "all" ? null : f.knowledgeMode === "none" ? [] : f.collections,
     temperature: f.temperature,
     max_tokens: f.maxTokens,
+    model_id: f.modelId || null,
   };
 }
 
@@ -143,6 +149,7 @@ export function AgentBuilder({ workspaceId, agent, tools, collections, writable,
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [f, setF] = useState<FormState>(() => fromAgent(agent));
+  const models = useWorkspaceModels(workspaceId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -336,6 +343,11 @@ export function AgentBuilder({ workspaceId, agent, tools, collections, writable,
 
       <fieldset className="grid gap-4 sm:grid-cols-2" disabled={ro}>
         <legend className="mb-2 text-sm font-semibold">Model settings</legend>
+        {models.data?.models.length || f.modelId ? (
+          <Field label="Model" htmlFor={id("model")} hint="The local model keeps everything on this server. External models are configured under AI providers." className="sm:col-span-2">
+            <WorkspaceModelSelect id={id("model")} value={f.modelId} onChange={(v) => set("modelId", v)} models={models.data} />
+          </Field>
+        ) : null}
         <Field label={`Temperature: ${f.temperature.toFixed(2)}`} htmlFor={id("temp")} hint="Lower is more focused and repeatable; higher is more varied.">
           <input id={id("temp")} type="range" min={0} max={1.5} step={0.05} className="w-full accent-[var(--accent)]" value={f.temperature} onChange={(e) => set("temperature", Number(e.target.value))} />
         </Field>

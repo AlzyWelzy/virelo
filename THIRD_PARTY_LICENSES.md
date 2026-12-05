@@ -16,6 +16,13 @@ Python and npm libraries are listed in
 [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md). Model weights are listed in
 [MODEL_LICENSES.md](MODEL_LICENSES.md).
 
+The optional bring-your-own-key external providers add three Python client
+libraries, all Apache-2.0: `anthropic` 2.17.0, `google-genai` 2.34.0 and
+`mistralai` 3.11.0 (details in DEPENDENCY_LICENSES.md). They are libraries, not
+services: Virelo runs no proxy and ships no provider key, and they are only used
+after an administrator enables external providers and a workspace adds its own
+key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
+
 ## Images used by the stack (compose.yaml)
 
 | Service | Image (tag pinned in compose.yaml) | Upstream project | Licence |

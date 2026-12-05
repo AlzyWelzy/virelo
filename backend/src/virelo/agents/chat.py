@@ -17,6 +17,7 @@ from virelo.agents.knowledge_tools import search_knowledge
 from virelo.agents.media_tools import MEDIA_TOOLS
 from virelo.agents.specialists import delegate
 from virelo.agents.tools import ALL_TOOLS
+from virelo.byok.resolver import byok_capability
 from virelo.config import get_settings
 from virelo.creative.tools import CREATIVE_TOOLS
 from virelo.research.tools import RESEARCH_TOOLS
@@ -83,6 +84,7 @@ chat_agent: Agent[ChatDeps, str] = Agent(
         *CREATIVE_TOOLS,
         *(MEDIA_TOOLS if _HAS_MEDIA else []),
     ],
-    capabilities=[durability],
+    # byok_capability: a turn may run on a workspace's external model (docs/EXTERNAL_PROVIDERS.md).
+    capabilities=[durability, byok_capability()],
     model_settings={"max_tokens": _s.agent_max_output_tokens, "temperature": 0.6},
 )

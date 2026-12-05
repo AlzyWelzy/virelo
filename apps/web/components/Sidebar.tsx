@@ -10,6 +10,7 @@ import { canManage, canWrite, ROLE_LABELS, type Conversation, type Workspace } f
 import { OPEN_SEARCH_EVENT, OPEN_SHORTCUTS_EVENT, useModKey } from "@/lib/workspaceui";
 import {
   IconBook,
+  IconBrain,
   IconCode,
   IconCheck,
   IconChevronDown,
@@ -391,6 +392,7 @@ function WorkspaceNav({ workspaceId, pathname, onNavigate }: { workspaceId: stri
     { href: `/w/${workspaceId}/evals`, label: "Evaluations", Icon: IconFlask },
     { href: `/w/${workspaceId}/code`, label: "Code", Icon: IconCode },
     { href: `/w/${workspaceId}/hub`, label: "Hub", Icon: IconPackage },
+    { href: `/w/${workspaceId}/ai-providers`, label: "AI providers", Icon: IconBrain },
   ];
   return (
     <nav className="mt-3" aria-label="Workspace">
