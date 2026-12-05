@@ -401,11 +401,20 @@ async def list_exports(ws_id: uuid.UUID, p: Principal = Depends(current_principa
 # ---------------------------------------------------------------------------- import
 
 
-async def _import(s, import_id: uuid.UUID, *, lock: bool = False) -> HubImport:
-    # lock: a double-click on "apply" (or "discard") must not start two jobs for one import.
-    r = await s.get(HubImport, import_id, with_for_update=lock)
+async def _import(s, import_id: uuid.UUID) -> HubImport:
+    r = await s.get(HubImport, import_id)
     if r is None:
         raise HTTPException(404, "Import not found")
+    return r
+
+
+async def _writable_import(s, import_id: uuid.UUID, p: Principal) -> HubImport:
+    """The import, locked so a double-click on "apply" (or "discard") can't start two jobs for it. The role
+    is checked before locking: under row security a locking read also needs the update policy, so a viewer
+    would otherwise get "not found" instead of "not allowed"."""
+    r = await _import(s, import_id)
+    await _writer(s, r.workspace_id, p)
+    await s.refresh(r, with_for_update=True)
     return r
 
 
@@ -564,8 +573,7 @@ async def apply_import(
     import_id: uuid.UUID, body: content.ApplyIn, p: Principal = Depends(current_principal)
 ) -> dict:
     async with db_session(p.user.id) as s:
-        r = await _import(s, import_id, lock=True)
-        await _writer(s, r.workspace_id, p)
+        r = await _writable_import(s, import_id, p)
         if r.status != "ready":
             raise HTTPException(409, f"This import is {r.status}.")
         analysis = r.analysis or {}
@@ -612,8 +620,7 @@ async def apply_import(
 @router.delete("/hub/imports/{import_id}", status_code=204)
 async def discard_import(import_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
     async with db_session(p.user.id) as s:
-        r = await _import(s, import_id, lock=True)
-        await _writer(s, r.workspace_id, p)
+        r = await _writable_import(s, import_id, p)
         if r.status in ("applying", "fetching"):
             raise HTTPException(409, f"This import is {r.status}; wait for it to finish.")
         key = r.storage_key

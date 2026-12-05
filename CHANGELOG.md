@@ -132,8 +132,33 @@ First public version: milestones M1 to M7.
   model menu per conversation and a workspace default; usage recorded per
   model.
 
+### Security (pre-launch hardening)
+
+- Failed sign-ins are limited per email address and network (10 per 10
+  minutes) with a per-address ceiling (50), so failures from elsewhere can't
+  lock the owner out.
+- A password reset also revokes the account's API keys.
+- The admin email outbox no longer shows message bodies, reset links or setup
+  links once an email provider is configured; invitation setup links are then
+  emailed instead of shown.
+- Accounts without a password (passkey-only or SSO-only) can delete
+  themselves after re-authenticating with a passkey or a fresh SSO sign-in.
+- Only owners (and installation admins) can change or remove owner
+  memberships, now also enforced by row-level security (`harden_identity_01`).
+- Turning off TOTP and removing the last passkey at once can no longer leave
+  an administrator without a second factor.
+- Incoming-webhook tokens are no longer written to the access log; automation
+  templates redact secrets and have size limits.
+
 ### Fixed
 
+- Pre-launch hardening: workspace membership races, last-owner removal, files
+  left behind by deleted workspaces, TOTP codes reusable within their window,
+  email header injection, chat runs left active after a cancelled workflow,
+  conversations longer than the model's context, 500s on invalid stored
+  values, long media jobs without heartbeats, double job admission, social post
+  edits by members of approval workspaces (500), hub apply/discard returning
+  404 to viewers, and many admin-script option and locking edge cases.
 - `--cpu-only` is remembered, so `update.sh` no longer switches a CPU
   install on GPU hardware to GPU mode.
 - `update.sh` downloads models a new version needs, and prints exact

@@ -140,7 +140,8 @@ def test_ops_flow(owner_db):  # noqa: F811  (fixture imported above)
             c.execute(text("delete from ops_incidents where id = :i"), {"i": inc_id})
 
     # --- D-11: paused admission refuses new jobs in every workspace with a clear message
-    job = {"kind": "knowledge.ingest", "input": {"document_id": str(uuid.uuid4())}}
+    # A directly submittable kind that needs no other records (knowledge.ingest is no longer one).
+    job = {"kind": "agents.draft", "input": {"description": "E2E admission check"}}
     r = admin.put("/api/admin/ops/admission", json={"paused": True, "reason": "e2e maintenance"})
     assert r.status_code == 200 and r.json()["paused"] is True
     try:
@@ -153,7 +154,8 @@ def test_ops_flow(owner_db):  # noqa: F811  (fixture imported above)
         r = admin.put("/api/admin/ops/admission", json={"paused": False})
         assert r.status_code == 200 and r.json()["paused"] is False
     r = alice.post(f"/api/workspaces/{ws}/jobs", json=job)
-    assert r.status_code == 201, r.text  # fails on its own later (no such document); admission is open
+    assert r.status_code == 201, r.text  # admission is open again
+    assert alice.post(f"/api/jobs/{r.json()['id']}/cancel").status_code == 200  # no model work needed
 
     # --- maintenance windows
     now = time.time()
