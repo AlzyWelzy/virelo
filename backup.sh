@@ -10,7 +10,8 @@
 #   sudo ./backup.sh --offsite-setup <repo>  # also copy every snapshot to an off-site restic repository
 #   sudo ./backup.sh --offsite-list   # list off-site snapshots
 #   sudo ./backup.sh --verify --offsite      # check the latest OFF-SITE snapshot restores cleanly
-#   sudo ./backup.sh --offsite-remove # stop copying off-site (the remote repository is left untouched)
+#   sudo ./backup.sh --offsite-remove [--yes]  # stop copying off-site (the remote repository is left untouched)
+#   ./backup.sh --help
 #
 # What is backed up: all databases (consistent pg_dump), configuration, secrets (incl. the master
 # encryption key) and object storage. Not backed up: model weights (re-downloadable), metrics and logs.
@@ -21,6 +22,9 @@
 # infrastructure/install/offsite.sh and docs/BACKUP_AND_RESTORE.md.
 source "$(dirname "$0")/infrastructure/install/lib.sh"
 source "$(dirname "$0")/infrastructure/install/offsite.sh"
+
+usage() { awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"; }
+case ${1:-} in -h|--help) usage; exit 0 ;; esac
 require_root "$@"
 
 REPO=$VIRELO_DATA_DIR/backups/restic
@@ -141,6 +145,20 @@ verify_latest() { # verify_latest [offsite]
   ok "snapshot restores cleanly: $counts (live now: $live)"
 }
 
+# Stopping the off-site copy removes its settings (credentials included): with nothing else, the next machine
+# loss is unrecoverable, so ask first.
+offsite_remove() { # offsite_remove [--yes]
+  [[ -z ${1:-} || $1 == --yes || $1 == -y ]] || fail "unknown option: $1 (usage: sudo ./backup.sh --offsite-remove [--yes])"
+  if [[ -z ${1:-} ]]; then
+    [[ -t 0 ]] || fail "--offsite-remove asks for confirmation; add --yes to run it without a terminal"
+    warn "Backups will no longer be copied off this machine; its off-site settings ($OFFSITE_ENV) are deleted."
+    read -r -p "Type REMOVE to continue: " answer
+    [[ $answer == REMOVE ]] || fail "aborted"
+  fi
+  rm -f "$OFFSITE_ENV" "$OFFSITE_STAMP"
+  ok "Off-site copying stopped. The remote repository and $OFFSITE_PASSFILE were left as they are."
+}
+
 case ${1:-} in
   --verify) if [[ ${2:-} == --offsite ]]; then verify_latest offsite; else verify_latest; fi; exit 0 ;;
   --verify-scheduled) verify_scheduled; exit 0 ;;
@@ -148,8 +166,7 @@ case ${1:-} in
   --offsite-setup) ensure_restic; offsite_setup "${2:-}" "$REPO" "$PASSFILE"
                    info "The next backup copies all snapshots; to do it now: sudo ./backup.sh"; exit 0 ;;
   --offsite-list) offsite_configured || fail "no off-site repository configured"; offsite_restic snapshots --tag virelo; exit 0 ;;
-  --offsite-remove) rm -f "$OFFSITE_ENV" "$OFFSITE_STAMP"
-                    ok "Off-site copying stopped. The remote repository and $OFFSITE_PASSFILE were left as they are."; exit 0 ;;
+  --offsite-remove) offsite_remove "${2:-}"; exit 0 ;;
   --install-timer) install_timer; exit 0 ;;
   --remove-timer) systemctl disable --now virelo-backup.timer virelo-backup-verify.timer 2>/dev/null || true
                   rm -f /etc/systemd/system/virelo-backup{,-verify}.{service,timer}; systemctl daemon-reload; ok "Timers removed"; exit 0 ;;
@@ -170,7 +187,7 @@ for db in "${DATABASES[@]}"; do
     || fail "pg_dump of $db failed (is the stack running? ./doctor.sh)"
   ok "$db ($(du -h "$STAGING/$db.dump" | cut -f1))"
 done
-jq -n --arg v "$(git -C "$VIRELO_ROOT" describe --always --dirty 2>/dev/null || echo unknown)" \
+jq -n --arg v "$(virelo_version)" \
   --arg t "$(date -u +%FT%TZ)" '{virelo_version: $v, created_at: $t, databases: $ARGS.positional}' \
   --args "${DATABASES[@]}" >"$STAGING/manifest.json"
 

@@ -87,12 +87,12 @@ else warn_ boot "no systemd unit: Virelo will not start at boot (run sudo ./inst
 
 section "Endpoints"
 port=$(env_get VIRELO_HTTP_PORT); port=${port:-8080}
-ready=$(curl -s --max-time 10 "http://127.0.0.1:$port/api/health/ready")
+ready=$(curl -s --noproxy '*' --max-time 10 "http://127.0.0.1:$port/api/health/ready")
 if [[ $ready == *'"ready"'* ]]; then pass_ api "ready"
 else fail_ api "not ready: ${ready:-no answer on 127.0.0.1:$port}"; fi
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$port/login")
+code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$port/login")
 [[ $code == 200 ]] && pass_ web "login page 200" || fail_ web "login page returned $code"
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Accept: application/json' "http://127.0.0.1:$port/admin")
+code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 -H 'Accept: application/json' "http://127.0.0.1:$port/admin")
 [[ $code == 401 ]] && pass_ admin-gate "/admin refuses anonymous requests" || fail_ admin-gate "/admin returned $code to an anonymous request (expected 401)"
 llm=$(compose exec -T api python -c "import httpx,os;print(httpx.get(os.environ['VIRELO_LLM_BASE_URL'].rstrip('/')+'/models',timeout=10).json()['data'][0]['id'])" 2>/dev/null)
 [[ -n $llm ]] && pass_ llm "serving $llm" || fail_ llm "language model not answering: ./infrastructure/install/stack.sh logs --tail 80 llm"

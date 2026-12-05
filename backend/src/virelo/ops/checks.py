@@ -654,7 +654,8 @@ async def collect(
     core = get_settings()
     obs: list[Observation] = []
     now = time.time()
-    async with httpx.AsyncClient(transport=transport, follow_redirects=False) as c:
+    # Every check talks to internal services (recovery, health endpoints, Prometheus): never through a proxy.
+    async with httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False) as c:
         # Containers, data disk and backups, through the recovery service.
         rec: dict[str, Any] | None = None
         try:

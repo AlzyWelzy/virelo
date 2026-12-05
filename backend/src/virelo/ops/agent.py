@@ -237,7 +237,7 @@ async def _prom_text(promql: str, transport: httpx.AsyncBaseTransport | None = N
         return "Query too long (max 500 characters)."
     s = ops_settings()
     try:
-        async with httpx.AsyncClient(transport=transport) as c:
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as c:  # internal
             r = await c.get(f"{s.prometheus_url}/api/v1/query", params={"query": promql}, timeout=10)
         data = r.json()
     except Exception as e:
@@ -268,7 +268,7 @@ async def _logs_text(
     end = time.time_ns()
     start = end - minutes * 60 * 1_000_000_000
     try:
-        async with httpx.AsyncClient(transport=transport) as c:
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as c:  # internal
             r = await c.get(
                 f"{s.loki_url}/loki/api/v1/query_range",
                 params={

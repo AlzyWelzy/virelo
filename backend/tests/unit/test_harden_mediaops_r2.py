@@ -629,3 +629,56 @@ async def test_terminals_are_not_limited_when_valkey_is_down():
     reg = coding.TerminalRegistry(Down(), uuid.uuid4())
     assert await reg.open("x", uuid.uuid4(), FakeSandboxes({}))
     await reg.close("x")
+
+
+# ---------------------------------------------------------------------------- 8. the recovery call and proxies
+
+
+async def test_recovery_call_never_goes_through_a_proxy(monkeypatch):
+    import httpx
+
+    from virelo.ops import remediation
+    from virelo.ops.settings import OpsSettings
+
+    # A proxy configured for the worker's outbound traffic (nothing listens there).
+    for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    clients = []
+
+    class Spy(httpx.AsyncClient):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            clients.append(self)
+
+        async def post(self, url, **kw):
+            return httpx.Response(200, json={"result": "restarted", "message": "ok"})
+
+    monkeypatch.setattr(remediation.httpx, "AsyncClient", Spy)
+    s = OpsSettings(recovery_token="k" * 40, recovery_url="http://recovery:8000")
+    out = await remediation.call_recovery("api", reason="r", requested_by="auto", s=s)
+    # The client built for the real call (no test transport) has no proxy routes.
+    assert out["result"] == "restarted" and clients and not clients[0]._mounts
+
+
+# ---------------------------------------------------------------------------- 9. https for public hosts
+
+
+@pytest.mark.parametrize("url", ["http://93.184.215.14/hooks/abc", "HTTP://93.184.215.14/x"])
+async def test_alert_webhook_to_a_public_host_must_use_https(url):
+    from virelo.ops import webhook
+
+    with pytest.raises(ValueError, match="must start with https://"):
+        await webhook.check_url(url)
+    assert await webhook.check_url("https://93.184.215.14/hooks/abc") == "https://93.184.215.14/hooks/abc"
+
+
+async def test_social_servers_use_http_only_on_the_local_network():
+    from virelo.social.http import check_instance_url
+
+    with pytest.raises(ValueError, match="must start with https://"):
+        await check_instance_url("http://93.184.215.14", frozenset())
+    assert await check_instance_url("http://masto.lan:8080", frozenset({"masto.lan:8080"})) == (
+        "http://masto.lan:8080"
+    )

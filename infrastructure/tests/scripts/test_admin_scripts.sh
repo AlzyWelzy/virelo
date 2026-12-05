@@ -8,7 +8,9 @@ if [[ $EUID -ne 0 ]]; then t_skip "test_admin_scripts.sh needs root (run it in a
 t_sandbox
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 LOG=$T_TMP/calls; : >"$LOG"
-t_stub restic 'echo "restic $*" >>'"$LOG"'; [[ $1 == snapshots && $* == *missing* ]] && exit 1; exit 0'
+SNAPS=$T_TMP/snapshots.json; echo '[]' >"$SNAPS"
+t_stub restic 'echo "restic $*" >>'"$LOG"'; [[ $1 == snapshots && $* == *missing* ]] && exit 1
+[[ $1 == snapshots && $* == *--json* ]] && cat '"$SNAPS"'; exit 0'
 t_stub docker 'echo "docker $*" >>'"$LOG"'; exit 0'
 t_stub systemctl 'exit 0'
 mkdir -p "$VIRELO_DATA_DIR/secrets" "$VIRELO_DATA_DIR/backups/restic" "$VIRELO_DATA_DIR/models/x" "$VIRELO_DATA_DIR/data/postgres"
@@ -30,6 +32,37 @@ out=$(run restore.sh --help); t_contains "usage:" "$out" "help"
 mv "$VIRELO_ENV_FILE" "$T_TMP/env.bak"
 out=$(run restore.sh --yes latest); t_contains "run sudo ./install.sh first" "$out" "fresh machine without an install"
 mv "$T_TMP/env.bak" "$VIRELO_ENV_FILE"
+
+# restore.sh latest: the newest snapshot of THIS host; --host picks another; none here -> the hosts found
+me=$(hostname)
+cat >"$SNAPS" <<JSON
+[{"short_id":"old1","hostname":"$me","time":"2026-01-01T00:00:00Z"},
+ {"short_id":"new1","hostname":"$me","time":"2026-03-01T00:00:00Z"},
+ {"short_id":"other9","hostname":"old-server","time":"2026-06-01T00:00:00Z"}]
+JSON
+out=$(run restore.sh latest --yes); t_contains "latest snapshot from $me: new1" "$out" "latest = newest of this host"
+t_contains "restic restore -q new1" "$(cat "$LOG")" "restores this host's snapshot, not the newest overall"
+out=$(run restore.sh --host old-server latest --yes); t_contains "latest snapshot from old-server: other9" "$out" "--host picks another host"
+out=$(run restore.sh latest --host); t_contains "--host needs a value" "$out" "--host without a name"
+out=$(run restore.sh new1 --host old-server); t_contains "--host only applies to 'latest'" "$out" "--host with an id refused"
+echo '[{"short_id":"x1","hostname":"old-server","time":"2026-06-01T00:00:00Z"},{"short_id":"x2","hostname":"nas","time":"2026-06-02T00:00:00Z"}]' >"$SNAPS"
+: >"$LOG"; out=$(run restore.sh latest --yes)
+t_contains "no snapshot from host '$me'. Snapshots exist from: nas, old-server" "$out" "no snapshot of this host: hosts listed"
+t_not "nothing restored without a snapshot of this host" grep -q "restic restore" "$LOG"
+echo '[]' >"$SNAPS"; out=$(run restore.sh latest --yes); t_contains "no snapshots in this repository" "$out" "empty repository"
+
+# --help works without root; backup.sh --offsite-remove asks first (or needs --yes without a terminal)
+nobody() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
+out=$(nobody bash "$ROOT/backup.sh" --help 2>&1); rc=$?
+t_eq 0 "$rc" "backup.sh --help without root"; t_contains "--offsite-remove" "$out" "backup.sh --help shows the options"
+out=$(nobody bash "$ROOT/restore.sh" --help 2>&1); t_contains "usage:" "$out" "restore.sh --help without root"
+out=$(nobody bash "$ROOT/backup.sh" --list 2>&1); t_contains "run this with sudo" "$out" "backup.sh still needs root to work"
+echo "VIRELO_OFFSITE_REPO=sftp:x:/y" >"$VIRELO_DATA_DIR/secrets/backup-offsite.env"
+out=$(run backup.sh --offsite-remove </dev/null); t_contains "add --yes" "$out" "--offsite-remove without a terminal needs --yes"
+t_ok "off-site settings kept" test -s "$VIRELO_DATA_DIR/secrets/backup-offsite.env"
+out=$(run backup.sh --offsite-remove --force); t_contains "unknown option: --force" "$out" "--offsite-remove refuses other options"
+out=$(run backup.sh --offsite-remove --yes); t_contains "Off-site copying stopped" "$out" "--offsite-remove --yes"
+t_not "off-site settings removed" test -e "$VIRELO_DATA_DIR/secrets/backup-offsite.env"
 
 # uninstall.sh refuses to purge something that is not a Virelo data directory
 mkdir -p "$T_TMP/notvirelo/keep"
