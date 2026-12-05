@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from virelo.jobs import handlers  # noqa: F401  (registers kinds)
 from virelo.jobs.base import JobContext
 from virelo.jobs.handlers import media
+from virelo.media.speech import Segment, to_srt
 
 
 def _ctx() -> JobContext:
@@ -136,3 +137,101 @@ async def test_first_attempt_still_generates(monkeypatch):
     except media.MediaError:
         pass
     assert calls, "the first attempt must call the speech service"
+
+
+async def test_transcribe_calls_the_speech_service_once_and_attributes_the_engine(monkeypatch):
+    src = SimpleNamespace(id=uuid.uuid4(), name="talk.mp3")
+    calls, stored, usage = [], [], []
+
+    async def files(ctx):
+        return []
+
+    async def input_asset(ctx, asset_id, kinds, limit):
+        return src, b"ID3"
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def asr(self, data, **kw):
+            calls.append(kw)
+            return media.Transcript(
+                text="नमस्ते दुनिया",
+                language="hi",
+                duration=3.0,
+                segments=[Segment(0.0, 1.2, "नमस्ते"), Segment(1.5, 3.0, "दुनिया")],
+                processing_s=0.5,
+                engine="whisper",
+                fallback="VramShort: not enough free GPU memory",
+            )
+
+    @contextlib.asynccontextmanager
+    async def db(*a, **kw):
+        yield None
+
+    async def create_asset(s, **kw):
+        stored.append(kw)
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def record_usage(s, **kw):
+        usage.append(kw)
+
+    monkeypatch.setattr(media, "_job_files", files)
+    monkeypatch.setattr(media, "_input_asset", input_asset)
+    monkeypatch.setattr(media, "SpeechClient", Client)
+    monkeypatch.setattr(media, "db_session", db)
+    monkeypatch.setattr(media, "create_asset", create_asset)
+    monkeypatch.setattr(media, "record_usage", record_usage)
+    inp = media.TranscribeIn(audio_asset_id=uuid.uuid4(), engine="qwen3")
+    out = await media.speech_transcribe(_ctx(), inp)
+    assert len(calls) == 1 and calls[0]["engine"] == "qwen3"
+    assert [a["name"] for a in stored] == ["talk.txt", "talk.srt", "talk.vtt"]
+    body = {a["name"]: a["data"].decode() for a in stored}
+    assert body["talk.srt"] == to_srt([Segment(0.0, 1.2, "नमस्ते"), Segment(1.5, 3.0, "दुनिया")])
+    assert body["talk.vtt"].startswith("WEBVTT\n\n00:00:00.000 --> 00:00:01.200\nनमस्ते\n")
+    # Qwen3-ASR was asked for but Whisper ran: the provenance and usage say so.
+    prov = stored[0]["provenance"]
+    assert prov["model"] == "whisper-large-v3-turbo" and prov["fallback"].startswith("VramShort")
+    assert usage[0]["model"] == "whisper-large-v3-turbo" and usage[0]["quantity"] == 3.0
+    assert out["language"] == "hi" and len(out["asset_ids"]) == 3
+
+
+async def test_transcribe_without_subtitles_stores_text_only(monkeypatch):
+    stored = []
+
+    async def files(ctx):
+        return []
+
+    async def input_asset(ctx, asset_id, kinds, limit):
+        return SimpleNamespace(id=uuid.uuid4(), name="a.wav"), b"RIFF"
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def asr(self, data, **kw):
+            return media.Transcript(text="hi", language="en", duration=1.0, engine="qwen3")
+
+    @contextlib.asynccontextmanager
+    async def db(*a, **kw):
+        yield None
+
+    async def create_asset(s, **kw):
+        stored.append(kw)
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def record_usage(s, **kw):
+        assert kw["model"] == "qwen3-asr-1.7b"
+
+    for name, fn in [("_job_files", files), ("_input_asset", input_asset), ("SpeechClient", Client),
+                     ("db_session", db), ("create_asset", create_asset), ("record_usage", record_usage)]:  # fmt: skip
+        monkeypatch.setattr(media, name, fn)
+    await media.speech_transcribe(_ctx(), media.TranscribeIn(audio_asset_id=uuid.uuid4(), subtitles=False))
+    assert [a["name"] for a in stored] == ["a.txt"]
+    assert stored[0]["provenance"]["model"] == "qwen3-asr-1.7b" and "fallback" not in stored[0]["provenance"]

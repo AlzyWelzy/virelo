@@ -16,6 +16,15 @@
 #          --python-platform x86_64-manylinux_2_28 --index-strategy unsafe-best-match \
 #          --extra-index-url https://download.pytorch.org/whl/cu126 --no-header --no-annotate -o /tmp/q.txt
 #   2. keep only the pins that are not already in requirements.txt (comm -13 of the two sorted lists).
+#   3. append qwen-asr (below) by hand.
+#
+# Qwen3-ASR (Apache-2.0), the optional speech-to-text engine, uses the official `qwen-asr` package, added to the
+# lock by hand and installed with --no-deps like everything here. It pins transformers==4.57.6; qwen-tts pins
+# 4.57.3, and qwen-asr is tested with 4.57.3 (Qwen3-ASR-1.7B on an L4, docs/models.md). Its other requirements
+# are not installed: nagisa and soynlp serve only Qwen3-ForcedAligner, which Virelo does not use (the worker
+# stubs nagisa), gradio, flask and qwen-omni-utils only its demos, and vllm only its vLLM backend. Its runtime
+# imports (transformers, torch, numpy, librosa, soundfile) are already in this environment.
+# qwen-asr==0.0.6
 qwen-tts==0.1.1
 transformers==4.57.3
 accelerate==1.12.0

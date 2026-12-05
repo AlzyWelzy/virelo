@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Qwen3-TTS engine: preset speakers, voice design and voice cloning (Apache-2.0 models, local files only).
+"""Qwen3 engine: Qwen3-TTS (preset speakers, voice design, voice cloning) and Qwen3-ASR (speech to text), all
+Apache-2.0 models from local files only.
 
 The models run in a separate process (app/qwen_worker.py, /opt/qwen environment with the transformers
 version the official `qwen-tts` package pins). This class starts that process on the first request, keeps at
@@ -7,7 +8,8 @@ most one model loaded, and stops the process after an idle timeout so the GPU me
 services on the card (ComfyUI, TEI). Before loading a model it checks that the GPU has enough free memory for
 it; if not, the request fails with `VramShort` (HTTP 503 + Retry-After), which callers retry later, instead of
 pushing another service out of memory. The worker's allocator is capped as well, so a generation that needs
-more than planned fails inside the worker (also a retryable 503) and the worker is restarted.
+more than planned fails inside the worker (also a retryable 503) and the worker is restarted. Speech synthesis
+and transcription share the worker and its one-model-at-a-time rule.
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ REPOS = {
     "1.7b-design": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
     "0.6b-clone": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
     "1.7b-clone": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+    "asr-1.7b": "Qwen/Qwen3-ASR-1.7B",
 }
+ASR_VARIANT = "asr-1.7b"
 # GPU memory a variant needs (MiB), CUDA context included, for the longest generation allowed (max_new_tokens 4096,
 # about 330 s of audio). 1.7B MEASURED on an NVIDIA L4 (docs/VOICE.md#gpu-memory): about 5.2-5.3 GiB per process
 # for a 22 s paragraph, and an allocator peak of 6.2 GiB (about 6.4 GiB with the CUDA context) for 2000 characters
@@ -44,6 +48,8 @@ NEED_MB = {
     "1.7b-design": 6500,
     "0.6b-clone": 4500,
     "1.7b-clone": 6500,
+    # MEASURED on an L4: 4.9 GB allocator peak for a batch of eight 15 s segments, about 5.5 GB for the process.
+    "asr-1.7b": 6000,
 }
 # The nine CustomVoice speakers and their descriptions from the model card.
 SPEAKERS = {
@@ -230,9 +236,15 @@ class QwenEngine:
         return self.cfg.qwen_dir / REPOS[variant].split("/", 1)[1]
 
     def installed(self, variant: str) -> bool:
-        return (self.model_dir(variant) / "model.safetensors").is_file() and (
-            self.model_dir(variant) / "speech_tokenizer" / "model.safetensors"
+        d = self.model_dir(variant)
+        if variant == ASR_VARIANT:  # sharded weights
+            return (d / "config.json").is_file() and any(d.glob("*.safetensors"))
+        return (d / "model.safetensors").is_file() and (
+            d / "speech_tokenizer" / "model.safetensors"
         ).is_file()
+
+    def asr_available(self) -> bool:
+        return self.cfg.qwen_asr_enabled and self.installed(ASR_VARIANT)
 
     def revision(self, variant: str) -> str | None:
         try:
@@ -255,8 +267,19 @@ class QwenEngine:
 
     def status(self) -> dict[str, Any]:
         modes = self.modes()
+        asr = ASR_VARIANT if self.asr_available() else None
         return {
             "enabled": self.cfg.qwen_enabled,
+            "asr": (
+                {
+                    "variant": asr,
+                    "repo": REPOS[asr],
+                    "revision": self.revision(asr),
+                    "need_mb": self._need[asr] + self.cfg.qwen_vram_margin_mb,
+                }
+                if asr
+                else None
+            ),
             "size": self.cfg.qwen_size,
             "modes": {
                 m: (
@@ -282,6 +305,7 @@ class QwenEngine:
         return {
             "available": any(modes.values()),
             "modes": {m: v is not None for m, v in modes.items()},
+            "asr": self.asr_available(),
             "size": self.cfg.qwen_size,
             "speakers": [
                 {"id": k, "name": name, "description": d, "native_lang": lang}
@@ -331,7 +355,7 @@ class QwenEngine:
                 if self._worker is not None:
                     self._kill()
                 raise VramShort(
-                    f"not enough free GPU memory for Qwen3-TTS {variant}: needs {need} MB, {free} MB free",
+                    f"not enough free GPU memory for Qwen3 {variant}: needs {need} MB, {free} MB free",
                     need_mb=need,
                     free_mb=free,
                 )
@@ -342,15 +366,16 @@ class QwenEngine:
                 w.stop()
                 raise QwenBusy(f"the Qwen3-TTS worker failed to start: {hello}")
             self._worker = w
-        r = self._worker.call(300, op="load", path=str(self.model_dir(variant)), max_mb=need)
+        extra: dict[str, Any] = {}
+        if variant == ASR_VARIANT:
+            extra = {"batch": self.cfg.qwen_asr_batch, "max_new_tokens": self.cfg.qwen_asr_max_new_tokens}
+        r = self._worker.call(300, op="load", path=str(self.model_dir(variant)), max_mb=need, **extra)
         if not r.get("ok"):
             msg = r.get("message", "")
             self._kill()
             if r.get("error") == "oom":
-                raise VramShort(
-                    f"Qwen3-TTS {variant} ran out of GPU memory while loading: {msg}", need_mb=need
-                )
-            raise QwenBusy(f"Qwen3-TTS {variant} failed to load: {msg}")
+                raise VramShort(f"Qwen3 {variant} ran out of GPU memory while loading: {msg}", need_mb=need)
+            raise QwenBusy(f"Qwen3 {variant} failed to load: {msg}")
         log.info("loaded %s in %ss, memory %s", variant, r.get("load_s"), r.get("memory"))
         self._loaded = variant
         return self._worker
@@ -433,13 +458,78 @@ class QwenEngine:
             raise QwenNotInstalled(
                 f"Qwen3-TTS model {REPOS[variant]} is not installed (expected in {self.model_dir(variant)})"
             )
-        if not self._lock.acquire(timeout=self.cfg.qwen_queue_timeout):
-            raise QwenBusy("Qwen3-TTS is busy with other requests; try again shortly")
+        r = self._run(
+            variant, req, label="Qwen3-TTS", wait=self.cfg.qwen_queue_timeout, timeout=self.cfg.qwen_timeout
+        )
+        import base64
+
+        return QwenResult(
+            wav=base64.b64decode(r["wav_b64"]),
+            seconds=float(r["seconds"]),
+            processing_s=float(r["processing_s"]),
+            variant=variant,
+            repo=REPOS[variant],
+            revision=self.revision(variant),
+            memory=r.get("memory") or {},
+        )
+
+    # ------------------------------------------------------------------ transcription
+
+    def transcribe(
+        self, pcm16: bytes, spans: list[tuple[int, int]], language: str | None, *, audio_seconds: float
+    ) -> list[dict[str, str]]:
+        """Qwen3-ASR on each span [(start, end) in samples] of 16 kHz mono int16 PCM. Blocking.
+
+        `language` is a Qwen3-ASR language name, or None to detect it. Returns [{"text", "language"}] per span.
+        The audio goes to the worker through a temporary file, not the pipe (30 minutes are about 58 MB).
+        """
+        if not self.cfg.qwen_asr_enabled:
+            raise QwenNotInstalled("Qwen3-ASR is disabled on this server (SPEECH_QWEN_ASR_ENABLED=false)")
+        if not self.installed(ASR_VARIANT):
+            raise QwenNotInstalled(
+                f"Qwen3-ASR model {REPOS[ASR_VARIANT]} is not installed (expected in {self.model_dir(ASR_VARIANT)})"
+            )
+        import os
+        import tempfile
+
+        fd, path = tempfile.mkstemp(prefix="virelo-asr-", suffix=".pcm")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(pcm16)
+            req = {
+                "op": "transcribe",
+                "pcm16_path": path,
+                "spans": [[int(a), int(b)] for a, b in spans],
+                "language": language,
+            }
+            # At least one second of processing time per second of audio, never less than the TTS timeout.
+            timeout = max(self.cfg.qwen_timeout, audio_seconds)
+            r = self._run(
+                ASR_VARIANT, req, label="Qwen3-ASR", wait=self.cfg.qwen_asr_queue_timeout, timeout=timeout
+            )
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        segs = r.get("segments") or []
+        if len(segs) != len(spans):
+            raise QwenBusy(f"Qwen3-ASR returned {len(segs)} segments for {len(spans)}")
+        return [{"text": str(x.get("text") or ""), "language": str(x.get("language") or "")} for x in segs]
+
+    # ------------------------------------------------------------------ requests
+
+    def _run(
+        self, variant: str, req: dict[str, Any], *, label: str, wait: float, timeout: float
+    ) -> dict[str, Any]:
+        """Send one request to the worker with `variant` loaded; map failures to the engine's exceptions."""
+        if not self._lock.acquire(timeout=wait):
+            raise QwenBusy(f"{label} is busy with other requests; try again shortly")
         try:
             self._last_used = time.monotonic()
             try:
                 w = self._ensure(variant)
-                r = w.call(self.cfg.qwen_timeout, **req)
+                r = w.call(timeout, **req)
             except QwenBusy:
                 self._kill()  # a worker that timed out or died is restarted on the next request
                 raise
@@ -449,21 +539,11 @@ class QwenEngine:
                     raise QwenInputError(msg)
                 if err == "oom":
                     self._kill()
-                    raise VramShort(f"Qwen3-TTS ran out of GPU memory: {msg}")
+                    raise VramShort(f"{label} ran out of GPU memory: {msg}")
                 self._kill()
-                raise QwenBusy(f"Qwen3-TTS failed: {msg}")
-            import base64
-
+                raise QwenBusy(f"{label} failed: {msg}")
             self.last_error = None
-            return QwenResult(
-                wav=base64.b64decode(r["wav_b64"]),
-                seconds=float(r["seconds"]),
-                processing_s=float(r["processing_s"]),
-                variant=variant,
-                repo=REPOS[variant],
-                revision=self.revision(variant),
-                memory=r.get("memory") or {},
-            )
+            return r
         except (VramShort, QwenBusy) as e:
             self.last_error = str(e)
             raise

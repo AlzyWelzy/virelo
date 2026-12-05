@@ -23,7 +23,7 @@ from virelo.db.models import Asset
 from virelo.jobs.base import JobContext, JobFailed, job_kind
 from virelo.media.comfy import ComfyClient, ComfyResult
 from virelo.media.errors import MediaError
-from virelo.media.speech import SpeechClient, Transcript
+from virelo.media.speech import SpeechClient, Transcript, to_srt, to_vtt
 from virelo.services import storage
 from virelo.services.assets import create_asset, record_usage
 
@@ -556,6 +556,8 @@ class TranscribeIn(BaseModel):
     audio_asset_id: uuid.UUID
     language: str | None = Field(default=None, max_length=10)
     subtitles: bool = True  # also store .srt and .vtt files
+    # None: the server's default (VIRELO_ASR_ENGINE). qwen3 falls back to Whisper when it cannot run.
+    engine: Literal["whisper", "qwen3"] | None = None
 
 
 @job_kind(
@@ -563,7 +565,7 @@ class TranscribeIn(BaseModel):
     queue="gpu1-speech",
     input_model=TranscribeIn,
     timeout_s=1800,
-    about="Transcribe audio or video to text and subtitles (Whisper large-v3-turbo)",
+    about="Transcribe audio or video to text and subtitles (Whisper large-v3-turbo or Qwen3-ASR)",
     quota="speech_seconds_per_day",
     cost=lambda _i: 60.0,
 )
@@ -579,23 +581,22 @@ async def speech_transcribe(ctx: JobContext, inp: TranscribeIn) -> dict:
                 "duration_s": meta.get("duration_s"), "text": text[:2000]}  # fmt: skip
     try:
         async with SpeechClient() as c:
-            t = await c.asr(data, filename=src.name, language=inp.language)
+            t = await c.asr(data, filename=src.name, language=inp.language, engine=inp.engine)
             assert isinstance(t, Transcript)
-            subs = {}
-            if inp.subtitles:
-                for fmt in ("srt", "vtt"):
-                    subs[fmt] = await c.asr(data, filename=src.name, language=t.language, format=fmt)
-                    ctx.heartbeat(fmt)
     except MediaError as e:
         raise _media_error(e) from e
+    # Subtitles from the same transcript's segments: one transcription, not three.
+    subs = {"srt": to_srt(t.segments), "vtt": to_vtt(t.segments)} if inp.subtitles else {}
     base = src.name.rsplit(".", 1)[0]
     prov = {
         "generator": "speech",
         "job_kind": "speech.transcribe",
-        "model": "whisper-large-v3-turbo",
+        "model": t.catalog_id,
         "language": t.language,
         "source_asset": str(src.id),
     }
+    if t.fallback:
+        prov["fallback"] = t.fallback
     ids = []
     async with db_session(is_admin=True) as s:
         files = {"txt": t.text.encode()} | {k: str(v).encode() for k, v in subs.items()}
@@ -623,7 +624,7 @@ async def speech_transcribe(ctx: JobContext, inp: TranscribeIn) -> dict:
             quantity=float(t.duration),
             unit="seconds",
             gpu_seconds=float(t.processing_s or 0),
-            model="whisper-large-v3-turbo",
+            model=t.catalog_id,
             job_id=ctx.job_id,
         )
     return {"asset_ids": ids, "language": t.language, "duration_s": t.duration, "text": t.text[:2000]}

@@ -95,6 +95,22 @@ CATALOG: list[dict[str, Any]] = [
         notes="Transcription and subtitles, 99 languages (CTranslate2 conversion of openai/whisper-large-v3-turbo).",
     ),
     dict(
+        id="qwen3-asr-1.7b",
+        task="asr",
+        repo="Qwen/Qwen3-ASR-1.7B",
+        revision="7278e1e70fe206f11671096ffdd38061171dd6e5",
+        backend="speech",
+        license="Apache-2.0",
+        size_gb=4.7,
+        vram_gb=6,
+        gpu=1,
+        exclude=[".gitattributes", "README.md"],
+        notes=(
+            "Optional transcription engine, 30 languages: more accurate than Whisper, above all in Hindi. "
+            "Loaded on demand; switch with VIRELO_ASR_ENGINE=qwen3 (docs/models.md)."
+        ),
+    ),
+    dict(
         id="kokoro-82m",
         task="tts",
         repo="hexgrad/Kokoro-82M",

@@ -48,5 +48,19 @@ class Config:
     clone_ref_min_seconds: float = float(_env("CLONE_REF_MIN_SECONDS", "3"))
     clone_ref_max_seconds: float = float(_env("CLONE_REF_MAX_SECONDS", "60"))
 
+    # Speech to text: "whisper" (default, resident) or "qwen3" (Qwen3-ASR-1.7B in the Qwen worker process, on
+    # demand; more accurate, above all in Hindi). A request may also ask for an engine. When Qwen3-ASR cannot
+    # take a request (not installed, not enough free GPU memory, busy, a language it does not know), Whisper
+    # transcribes it instead unless asr_fallback is off.
+    asr_engine: str = _env("ASR_ENGINE", "whisper").lower()
+    asr_fallback: bool = _env("ASR_FALLBACK", "true").lower() in ("1", "true", "yes", "on")
+    qwen_asr_enabled: bool = _env("QWEN_ASR_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    # Longest segment (subtitle cue) handed to Qwen3-ASR; voice activity detection cuts at pauses first.
+    qwen_asr_segment_seconds: float = float(_env("QWEN_ASR_SEGMENT_SECONDS", "20"))
+    qwen_asr_batch: int = int(_env("QWEN_ASR_BATCH", "8"))
+    qwen_asr_max_new_tokens: int = int(_env("QWEN_ASR_MAX_NEW_TOKENS", "1024"))
+    # How long a transcription waits for the Qwen worker (busy with speech synthesis) before using Whisper.
+    qwen_asr_queue_timeout: float = float(_env("QWEN_ASR_QUEUE_TIMEOUT", "30"))
+
 
 config = Config()

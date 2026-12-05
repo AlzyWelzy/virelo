@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Virelo speech service: Kokoro text to speech and Whisper speech to text, both resident on one GPU, and
-Qwen3-TTS (preset speakers, voice design, voice cloning), loaded on demand in a separate worker process.
+Qwen3-TTS (preset speakers, voice design, voice cloning) and Qwen3-ASR (optional speech-to-text engine), loaded
+on demand in a separate worker process.
 
 Endpoints
   GET  /health         model readiness (200 when Kokoro and Whisper are loaded, 503 otherwise)
   GET  /v1/voices      available Kokoro voices
-  GET  /v1/engines     the TTS engines and what Qwen3-TTS offers (speakers, languages, modes)
+  GET  /v1/engines     the TTS and ASR engines and what Qwen3-TTS offers (speakers, languages, modes)
   POST /v1/tts         {text, engine: kokoro|qwen3, ...} -> audio/wav
   POST /v1/tts/clone   multipart `file` (reference recording), text, ref_text, lang -> audio/wav (Qwen3)
-  POST /v1/asr         multipart `file` (+ optional `language`), ?format=json|srt|vtt
+  POST /v1/asr         multipart `file` (+ optional `language`, `engine` whisper|qwen3), ?format=json|srt|vtt
 """
 
 from __future__ import annotations
@@ -19,14 +20,37 @@ import time
 from contextlib import asynccontextmanager
 from typing import Literal
 
+import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from .asr import AudioInputError, AudioTooLong, WhisperASR, decode_audio, to_srt, to_vtt
+from .asr import (
+    SAMPLE_RATE,
+    AudioInputError,
+    AudioTooLong,
+    Segment,
+    Transcript,
+    WhisperASR,
+    decode_audio,
+    load_audio,
+    speech_regions,
+    to_srt,
+    to_vtt,
+)
 from .config import config
-from .qwen import QwenBusy, QwenEngine, QwenInputError, QwenNotInstalled, QwenResult, VramShort
+from .qwen import (
+    ASR_VARIANT,
+    REPOS,
+    QwenBusy,
+    QwenEngine,
+    QwenInputError,
+    QwenNotInstalled,
+    QwenResult,
+    VramShort,
+)
+from .segments import QWEN_ASR_LANGUAGES, join_texts, language_code, plan_segments, qwen_language
 from .tts import KokoroTTS, TTSInputError, wav_bytes
 
 log = logging.getLogger("virelo.speech")
@@ -35,6 +59,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 tts = KokoroTTS(config.kokoro_dir, config.device)
 asr = WhisperASR(config.whisper_dir, config.device, config.asr_compute_type, config.asr_beam_size)
 qwen = QwenEngine(config)
+ASR_ENGINES = ("whisper", "qwen3")
+if config.asr_engine not in ASR_ENGINES:
+    log.warning("SPEECH_ASR_ENGINE=%r is not one of %s; using whisper", config.asr_engine, ASR_ENGINES)
+DEFAULT_ASR = config.asr_engine if config.asr_engine in ASR_ENGINES else "whisper"
 state: dict[str, dict] = {
     "tts": {"ready": False, "error": None, "load_seconds": None},
     "asr": {"ready": False, "error": None, "load_seconds": None},
@@ -135,6 +163,9 @@ def health() -> JSONResponse:
                 **state["asr"],
                 "model": "openai/whisper-large-v3-turbo (CTranslate2)",
                 "compute_type": config.asr_compute_type,
+                "default_engine": DEFAULT_ASR,
+                "qwen3_available": qwen.asr_available(),
+                "fallback": config.asr_fallback,
             },
         },
         "qwen3": qwen.status(),
@@ -169,6 +200,13 @@ def engines() -> dict:
             "voices": len(tts.voices),
         },
         "qwen3": qwen.public_info(),
+        "asr": {
+            "default": DEFAULT_ASR,
+            "whisper": state["asr"]["ready"],
+            "qwen3": qwen.asr_available(),
+            "qwen3_languages": sorted(QWEN_ASR_LANGUAGES),
+            "fallback": config.asr_fallback,
+        },
     }
 
 
@@ -307,26 +345,101 @@ async def clone(
     )
 
 
+class UnsupportedLanguage(ValueError):
+    pass
+
+
+def qwen_transcribe(f, language: str | None, vad: bool) -> Transcript:
+    """Qwen3-ASR over voice-activity segments (one subtitle cue each). Blocking: call from a worker thread."""
+    try:
+        name = qwen_language(language)
+    except KeyError:
+        raise UnsupportedLanguage(f"Qwen3-ASR does not support the language {language!r}") from None
+    if not qwen.asr_available():
+        raise QwenNotInstalled(f"Qwen3-ASR ({REPOS[ASR_VARIANT]}) is not installed or is disabled")
+    audio = load_audio(f, config.max_audio_seconds)
+    duration = len(audio) / SAMPLE_RATE
+    max_s = config.qwen_asr_segment_seconds
+    spans = plan_segments(speech_regions(audio, vad, max_s), len(audio), SAMPLE_RATE, max_s)
+    code = language_code(name) if name else ""
+    out: list[dict[str, str]] = []
+    if spans:
+        pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+        out = qwen.transcribe(pcm, spans, name, audio_seconds=duration)
+    if not code:  # detected: the language of most of the text
+        weight: dict[str, int] = {}
+        for o in out:
+            c = language_code(o["language"])
+            if c and o["text"].strip():
+                weight[c] = weight.get(c, 0) + len(o["text"])
+        code = max(weight, key=lambda k: weight[k]) if weight else ""
+    segs = [
+        Segment(round(a / SAMPLE_RATE, 3), round(b / SAMPLE_RATE, 3), o["text"].strip())
+        for (a, b), o in zip(spans, out, strict=True)
+        if o["text"].strip()
+    ]
+    return Transcript(
+        text=join_texts([x.text for x in segs], code),
+        language=code,
+        language_probability=None,
+        duration=duration,
+        segments=segs,
+        engine="qwen3",
+        model=REPOS[ASR_VARIANT],
+    )
+
+
 @app.post("/v1/asr")
 async def transcribe(
     file: UploadFile = File(...),
     language: str | None = Form(None, max_length=8),
     vad: bool = Form(True),
+    engine: Literal["whisper", "qwen3"] | None = Form(None),
     format: Literal["json", "srt", "vtt"] = Query("json"),
 ):
-    _require("asr")
+    use = engine or DEFAULT_ASR
     start = time.monotonic()
-    try:
-        result = await run_in_threadpool(asr.transcribe, file.file, language, config.max_audio_seconds, vad)
-    except AudioTooLong as e:
-        raise HTTPException(413, str(e)) from e
-    except AudioInputError as e:
-        raise HTTPException(422, str(e)) from e
-    except ValueError as e:  # e.g. an unknown language code
-        raise HTTPException(422, str(e)) from e
-    headers = {"X-Processing-Time": f"{time.monotonic() - start:.3f}"}
+    fallback = ""
+    result: Transcript | None = None
+    if use == "qwen3":
+        try:
+            result = await run_in_threadpool(qwen_transcribe, file.file, language, vad)
+        except AudioTooLong as e:
+            raise HTTPException(413, str(e)) from e
+        except AudioInputError as e:
+            raise HTTPException(422, str(e)) from e
+        except (UnsupportedLanguage, QwenNotInstalled, VramShort, QwenBusy, QwenInputError) as e:
+            if not config.asr_fallback:
+                if isinstance(e, VramShort | QwenBusy):
+                    raise HTTPException(503, str(e), headers={"Retry-After": "30"}) from e
+                raise HTTPException(409 if isinstance(e, QwenNotInstalled) else 422, str(e)) from e
+            fallback = f"{type(e).__name__}: {e}"[:300]
+            log.warning("asr: Qwen3-ASR unavailable, using Whisper (%s)", fallback)
+            file.file.seek(0)
+    if result is None:
+        _require("asr")
+        try:
+            result = await run_in_threadpool(
+                asr.transcribe, file.file, language, config.max_audio_seconds, vad
+            )
+        except AudioTooLong as e:
+            raise HTTPException(413, str(e)) from e
+        except AudioInputError as e:
+            raise HTTPException(422, str(e)) from e
+        except ValueError as e:  # e.g. an unknown language code
+            raise HTTPException(422, str(e)) from e
+    headers = {
+        "X-Processing-Time": f"{time.monotonic() - start:.3f}",
+        "X-Engine": result.engine,
+        "X-Model": result.model,
+    }
+    if fallback:
+        headers["X-ASR-Fallback"] = " ".join(fallback.split()).encode("ascii", "replace").decode()
     if format == "srt":
         return PlainTextResponse(to_srt(result.segments), media_type="application/x-subrip", headers=headers)
     if format == "vtt":
         return PlainTextResponse(to_vtt(result.segments), media_type="text/vtt", headers=headers)
-    return JSONResponse(result.public(), headers=headers)
+    body = result.public()
+    if fallback:
+        body["fallback"] = fallback
+    return JSONResponse(body, headers=headers)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Virelo speech service: Kokoro-82M text to speech + Whisper large-v3-turbo (faster-whisper) speech to text,
-# plus Qwen3-TTS (preset speakers, voice design, consented voice cloning) in an on-demand worker process.
+# plus Qwen3-TTS (preset speakers, voice design, consented voice cloning) and Qwen3-ASR (optional speech-to-text
+# engine) in an on-demand worker process.
 # CUDA comes from the pinned PyTorch cu126 wheels (cuBLAS, cuDNN 9), which CTranslate2 also uses.
 FROM python:3.12.16-slim-trixie
 
@@ -25,7 +26,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 
-# Qwen3-TTS needs transformers 4.57 (pinned by the official qwen-tts package) while Kokoro uses transformers 5.
+# Qwen3-TTS and Qwen3-ASR need transformers 4.57 (pinned by qwen-tts and qwen-asr) while Kokoro uses transformers 5.
 # /opt/qwen is an overlay environment: its own site-packages hold only the packages that differ, and a .pth file
 # appends /opt/venv's site-packages after them, so PyTorch, NumPy and the CUDA libraries are shared, not copied.
 COPY requirements-qwen.txt /tmp/requirements-qwen.txt

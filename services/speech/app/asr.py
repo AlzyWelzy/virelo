@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Speech to text with Whisper large-v3-turbo (MIT) on faster-whisper / CTranslate2."""
+"""Speech to text with Whisper large-v3-turbo (MIT) on faster-whisper / CTranslate2, and the audio handling
+shared with the optional Qwen3-ASR engine (app/qwen.py)."""
 
 from __future__ import annotations
 
@@ -32,20 +33,28 @@ class Segment:
     text: str
 
 
+WHISPER_MODEL = "openai/whisper-large-v3-turbo (CTranslate2)"
+
+
 @dataclass
 class Transcript:
     text: str
     language: str
-    language_probability: float
+    language_probability: float | None  # Whisper only
     duration: float
     segments: list[Segment] = field(default_factory=list)
+    engine: str = "whisper"
+    model: str = WHISPER_MODEL
 
     def public(self) -> dict:
+        p = self.language_probability
         return {
             "text": self.text,
             "language": self.language,
-            "language_probability": round(self.language_probability, 4),
+            "language_probability": None if p is None else round(p, 4),
             "duration": round(self.duration, 3),
+            "engine": self.engine,
+            "model": self.model,
             "segments": [
                 {"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text} for s in self.segments
             ],
@@ -103,6 +112,33 @@ def probe_duration(f: BinaryIO) -> float | None:
         f.seek(0)
 
 
+def load_audio(f: BinaryIO, max_seconds: float) -> np.ndarray:
+    """16 kHz mono float32, refused with AudioTooLong past max_seconds and AudioInputError when empty."""
+    known = probe_duration(f)
+    if known is not None and known > max_seconds:
+        raise AudioTooLong(f"audio is {known:.0f}s; the limit is {max_seconds:.0f}s")
+    audio = decode_audio(f, max_seconds)
+    duration = len(audio) / SAMPLE_RATE
+    if duration > max_seconds:
+        raise AudioTooLong(f"audio is {duration:.0f}s; the limit is {max_seconds:.0f}s")
+    if duration == 0:
+        raise AudioInputError("audio is empty")
+    return audio
+
+
+def speech_regions(audio: np.ndarray, vad: bool, max_s: float) -> list[tuple[int, int]]:
+    """Where the speech is, in samples: Silero VAD (faster-whisper's) or, with vad=False, the whole audio.
+
+    Long speech is split at its quietest point near max_s; pauses of half a second end a region.
+    """
+    if not vad:
+        return [(0, len(audio))]
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    opts = VadOptions(min_silence_duration_ms=500, speech_pad_ms=200, max_speech_duration_s=max_s)
+    return [(int(t["start"]), int(t["end"])) for t in get_speech_timestamps(audio, opts, SAMPLE_RATE)]
+
+
 class WhisperASR:
     def __init__(self, model_dir: Path, device: str, compute_type: str, beam_size: int) -> None:
         self.model_dir = model_dir
@@ -127,15 +163,8 @@ class WhisperASR:
         self, f: BinaryIO, language: str | None, max_seconds: float, vad: bool = True
     ) -> Transcript:
         """Blocking: call from a worker thread."""
-        known = probe_duration(f)
-        if known is not None and known > max_seconds:
-            raise AudioTooLong(f"audio is {known:.0f}s; the limit is {max_seconds:.0f}s")
-        audio = decode_audio(f, max_seconds)
+        audio = load_audio(f, max_seconds)
         duration = len(audio) / SAMPLE_RATE
-        if duration > max_seconds:
-            raise AudioTooLong(f"audio is {duration:.0f}s; the limit is {max_seconds:.0f}s")
-        if duration == 0:
-            raise AudioInputError("audio is empty")
         with self._lock:
             segments, info = self._model.transcribe(
                 audio,

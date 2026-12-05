@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Async client for the speech service (services/speech): Kokoro and Qwen3-TTS text to speech, Whisper
-speech to text.
+"""Async client for the speech service (services/speech): Kokoro and Qwen3-TTS text to speech, Whisper and
+Qwen3-ASR speech to text.
 
     async with SpeechClient() as speech:
         clip = await speech.tts("Hello there.", voice="af_heart")
@@ -59,6 +59,39 @@ class Transcript:
     segments: list[Segment] = field(default_factory=list)
     language_probability: float | None = None
     processing_s: float | None = None
+    engine: str = "whisper"  # the engine that transcribed it (Whisper when Qwen3-ASR fell back)
+    model: str = ""
+    fallback: str | None = None  # why the requested Qwen3-ASR was not used
+
+    @property
+    def catalog_id(self) -> str:
+        """The model catalog id, for provenance and usage attribution."""
+        return ASR_CATALOG_IDS.get(self.engine, ASR_CATALOG_IDS["whisper"])
+
+
+ASR_CATALOG_IDS = {"whisper": "whisper-large-v3-turbo", "qwen3": "qwen3-asr-1.7b"}
+
+
+def _ts(seconds: float, sep: str) -> str:
+    ms = round(seconds * 1000)
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
+def to_srt(segments: list[Segment]) -> str:
+    """SubRip subtitles, the same as the speech service's ?format=srt."""
+    cues = [s for s in segments if s.text]
+    return "\n".join(
+        f"{i}\n{_ts(s.start, ',')} --> {_ts(s.end, ',')}\n{s.text}\n" for i, s in enumerate(cues, 1)
+    )
+
+
+def to_vtt(segments: list[Segment]) -> str:
+    """WebVTT subtitles, the same as the speech service's ?format=vtt."""
+    blocks = [f"{_ts(s.start, '.')} --> {_ts(s.end, '.')}\n{s.text}\n" for s in segments if s.text]
+    return "WEBVTT\n\n" + "\n".join(blocks)
 
 
 def _float_header(r: httpx.Response, name: str) -> float | None:
@@ -207,11 +240,17 @@ class SpeechClient:
         language: str | None = None,
         vad: bool = True,
         format: Literal["json", "srt", "vtt"] = "json",
+        engine: Literal["whisper", "qwen3"] | None = None,
     ) -> Transcript | str:
-        """Transcribe audio (any format FFmpeg reads). Returns a Transcript, or subtitle text for srt/vtt."""
+        """Transcribe audio (any format FFmpeg reads). Returns a Transcript, or subtitle text for srt/vtt.
+
+        engine: None uses the service's default (VIRELO_ASR_ENGINE); qwen3 falls back to Whisper when Qwen3-ASR
+        cannot take the request, and the Transcript says which engine ran."""
         data: dict[str, str] = {"vad": "true" if vad else "false"}
         if language:
             data["language"] = language
+        if engine:
+            data["engine"] = engine
         r = await self._request(
             "POST",
             "/v1/asr",
@@ -229,6 +268,9 @@ class SpeechClient:
             segments=[Segment(s["start"], s["end"], s["text"]) for s in body.get("segments", [])],
             language_probability=body.get("language_probability"),
             processing_s=_float_header(r, "x-processing-time"),
+            engine=body.get("engine") or "whisper",
+            model=body.get("model") or "",
+            fallback=body.get("fallback"),
         )
 
 

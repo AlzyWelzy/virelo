@@ -386,6 +386,9 @@ services:
       SPEECH_QWEN_ENABLED: ${VIRELO_QWEN_TTS:-1}
       SPEECH_QWEN_SIZE: ${VIRELO_QWEN_TTS_SIZE:-1.7b}
       SPEECH_QWEN_IDLE_SECONDS: ${VIRELO_QWEN_TTS_IDLE_SECONDS:-300}
+      # Speech to text: whisper (default) or qwen3 (Qwen3-ASR-1.7B in the same worker; install it from the
+      # model catalog first). If Qwen3-ASR cannot take a request, Whisper transcribes it (docs/models.md).
+      SPEECH_ASR_ENGINE: ${VIRELO_ASR_ENGINE:-whisper}
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
     devices: ["nvidia.com/gpu=${VIRELO_MEDIA_GPU:-1}"]

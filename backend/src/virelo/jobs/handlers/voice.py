@@ -197,7 +197,10 @@ async def voice_prepare(ctx: JobContext, inp: VoicePrepareIn) -> dict:
     reason = ""
     try:
         async with SpeechClient() as c:
-            t = await c.asr(ref, filename=ref_asset.name, language=language or None)
+            # Whisper, whatever the server's default engine: it is resident, so this does not swap the Qwen
+            # worker between Qwen3-ASR and the clone model it is about to load, and the consent similarity
+            # threshold was calibrated on Whisper transcripts.
+            t = await c.asr(ref, filename=ref_asset.name, language=language or None, engine="whisper")
             assert isinstance(t, Transcript)
             ctx.heartbeat("reference transcribed")
             check["reference_duration_s"] = round(t.duration, 2)
@@ -214,7 +217,7 @@ async def voice_prepare(ctx: JobContext, inp: VoicePrepareIn) -> dict:
             if spoken is not None and not reason:
                 # The consent phrase is English whatever language the voice speaks: forcing Whisper to the
                 # profile's language would translate or garble it and fail an honest recording.
-                heard = await c.asr(spoken[1], filename=spoken[0].name, language="en")
+                heard = await c.asr(spoken[1], filename=spoken[0].name, language="en", engine="whisper")
                 assert isinstance(heard, Transcript)
                 score = phrase_similarity(phrase, heard.text)
                 need = get_media_settings().voice_consent_min_similarity

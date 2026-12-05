@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Overlay lock for /opt/qwen, generated from requirements-qwen.in (see the commands there). Only the packages
-# that are not already pinned identically in requirements.txt; installed with --no-deps.
+# that are not already pinned identically in requirements.txt; installed with --no-deps. qwen-asr was added by
+# hand (step 3 in requirements-qwen.in).
 --index-url https://pypi.org/simple
 accelerate==1.12.0
 cffi==2.1.1
@@ -17,6 +18,7 @@ platformdirs==4.14.9
 pooch==1.9.0
 psutil==7.2.2
 pycparser==3.12
+qwen-asr==0.0.6
 qwen-tts==0.1.1
 scikit-learn==1.9.1
 scipy==1.18.1

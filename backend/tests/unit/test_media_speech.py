@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from virelo.media.errors import MediaUnavailable
-from virelo.media.speech import SpeechClient, SpeechError, Transcript
+from virelo.media.speech import Segment, SpeechClient, SpeechError, Transcript, to_srt, to_vtt
 
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 24
 
@@ -67,6 +67,45 @@ async def test_asr_json():
     body = seen["body"]
     assert b'name="file"; filename="clip.wav"' in body and WAV in body
     assert b'name="language"' in body and b'name="vad"' in body
+    assert b'name="engine"' not in body  # the service's default engine
+    assert t.engine == "whisper" and t.catalog_id == "whisper-large-v3-turbo" and t.fallback is None
+
+
+async def test_asr_engine_choice_and_fallback_are_reported():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(
+            200,
+            json={
+                "text": "नमस्ते",
+                "language": "hi",
+                "language_probability": None,
+                "duration": 1.0,
+                "segments": [{"start": 0.0, "end": 1.0, "text": "नमस्ते"}],
+                "engine": "qwen3",
+                "model": "Qwen/Qwen3-ASR-1.7B",
+            },
+        )
+
+    async with make_client(handler) as c:
+        t = await c.asr(WAV, engine="qwen3")
+    assert b'name="engine"\r\n\r\nqwen3' in seen["body"]
+    assert t.engine == "qwen3" and t.model == "Qwen/Qwen3-ASR-1.7B" and t.catalog_id == "qwen3-asr-1.7b"
+    assert t.language_probability is None
+
+
+def test_subtitles_match_the_speech_service():
+    segs = [Segment(0.0, 2.4, "Hi"), Segment(2.5, 3.0, ""), Segment(3661.5, 3662.0, "Later")]
+    assert to_srt(segs) == "1\n00:00:00,000 --> 00:00:02,400\nHi\n\n2\n01:01:01,500 --> 01:01:02,000\nLater\n"
+    assert (
+        to_vtt(segs)
+        == "WEBVTT\n\n00:00:00.000 --> 00:00:02.400\nHi\n\n01:01:01.500 --> 01:01:02.000\nLater\n"
+    )
+    assert to_srt([]) == "" and to_vtt([]) == "WEBVTT\n\n"
+    # The fallback engine is attributed, and an unknown one counts as Whisper.
+    assert Transcript("x", "en", 1.0, engine="mystery").catalog_id == "whisper-large-v3-turbo"
 
 
 @pytest.mark.parametrize(
