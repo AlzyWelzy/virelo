@@ -436,3 +436,13 @@ async def test_a_deleted_project_is_not_recreated_by_a_late_request(cfg, docker)
     with pytest.raises(PolicyError):
         await mgr.exec(PID, WID, ["ls"])
     assert not cfg.project_dir(PID).exists()
+
+
+@pytest.mark.asyncio
+async def test_status_reports_open_terminals(cfg, docker):
+    # The API reconciles its count of a person's open terminals with this number.
+    mgr = Manager(cfg, docker)
+    await mgr.ensure(PID, WID)
+    assert (await mgr.status(PID))["terminals"] == 0
+    mgr.ttys[f"virelo-sbx-{PID}"] += 2
+    assert (await mgr.status(PID))["terminals"] == 2

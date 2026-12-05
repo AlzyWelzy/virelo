@@ -55,7 +55,7 @@ async def image_brand(ctx: JobContext, inp: ImageBrandIn) -> dict:
         raise JobFailed("The brand kit has no logo.")
     if inp.position:
         branding.brand.style.watermark.position = inp.position
-    out = branding.stamp(await storage.get_bytes(src.storage_key))
+    out = branding.stamp(await storage.get_bytes(src.storage_key, max_bytes=30 * 1024**2 + 1))
     async with db_session(is_admin=True) as s:
         a = await create_asset(
             s,

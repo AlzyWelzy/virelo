@@ -228,6 +228,7 @@ class Manager:
             "workspace_id": labels.get("virelo.workspace", ""),
             "last_used": self.last_used.get(name),
             "active_sessions": self.active.get(name, 0),
+            "terminals": self.ttys.get(name, 0),
         }
 
     async def disk_usage(self, project_id: str, max_age: float = 15.0) -> int:

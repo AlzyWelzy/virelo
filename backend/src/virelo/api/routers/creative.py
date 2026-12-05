@@ -22,6 +22,7 @@ from virelo.creative import timeline as tl
 from virelo.creative.brand import BrandStyle, FontRef, validate_font
 from virelo.creative.presets import PRESETS, QUALITY, PresetName, Quality
 from virelo.creative.render import RenderIn
+from virelo.creative.service import delete_objects, drop_unused_fonts, font_ids
 from virelo.creative.templates import BUILTIN
 from virelo.db import db_session
 from virelo.db.models import Asset, Job
@@ -228,6 +229,8 @@ async def delete_kit(kit_id: uuid.UUID, p: Principal = Depends(current_principal
     async with db_session(p.user.id) as s:
         k = await _kit(s, kit_id)
         await _writable(s, k.workspace_id, p)
+        # The kit's font files go with it (its logos and clips are ordinary files and stay).
+        keys = await drop_unused_fonts(s, k.workspace_id, font_ids(k.fonts), ignore_kit=k.id)
         await s.delete(k)
         await audit(
             s,
@@ -237,7 +240,9 @@ async def delete_kit(kit_id: uuid.UUID, p: Principal = Depends(current_principal
             target_type="brand_kit",
             target_id=kit_id,
             name=k.name,
+            fonts_deleted=len(keys),
         )
+    await delete_objects(keys)
 
 
 @router.post("/brand-kits/{kit_id}/fonts", status_code=201)
@@ -301,6 +306,8 @@ async def remove_font(
             raise HTTPException(404, "Font not found in this brand kit")
         k.fonts = fonts
         k.updated_at = _now()
+        await s.flush()
+        keys = await drop_unused_fonts(s, k.workspace_id, {str(asset_id)})
         await audit(
             s,
             "brand_kit.font_remove",
@@ -310,7 +317,9 @@ async def remove_font(
             target_id=k.id,
             asset_id=str(asset_id),
         )
-        return kit_out(k)
+        out = kit_out(k)
+    await delete_objects(keys)
+    return out
 
 
 # ---------------------------------------------------------------------------- templates

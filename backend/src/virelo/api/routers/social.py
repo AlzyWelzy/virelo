@@ -1013,9 +1013,37 @@ async def unschedule_post(
         post = await _post(s, post_id)
         await _writer(s, post.workspace_id, p)
         post = await _lock(s, post)
-        if post.status not in ("scheduled", "pending_approval"):
+        if post.status == "publishing":
+            waiting = True
+        elif post.status not in ("scheduled", "pending_approval"):
             raise HTTPException(409, "This post is not scheduled.")
-        post.status, post.version, post.updated_at = "draft", post.version + 1, func.now()
+        else:
+            waiting = False
+            post.status, post.version, post.updated_at = "draft", post.version + 1, func.now()
+    if waiting:
+        # Held by a rate limit or the kill switch, nothing sent yet: it can still be taken back. Outcome rows
+        # are the system's, so the check runs in its context, with every target locked: a publishing attempt
+        # either claimed one first (409) or finds the post a draft and stops.
+        async with db_session(is_admin=True) as s:
+            post = await s.get(SocialPost, post_id, with_for_update=True)
+            if post is None:
+                raise HTTPException(404, "Post not found")
+            targets = (
+                await s.scalars(
+                    select(SocialPostTarget).where(SocialPostTarget.post_id == post_id).with_for_update()
+                )
+            ).all()
+            if post.status != "publishing" or any(t.status != "pending" for t in targets):
+                raise HTTPException(
+                    409,
+                    "This post is being published (or already went out to some accounts) and can't be unscheduled.",
+                )
+            post.status, post.version, post.updated_at = "draft", post.version + 1, func.now()
+            post.error = ""
+            for t in targets:
+                t.error = ""
+    async with db_session(p.user.id) as s:
+        post = await _post(s, post_id)
         await audit(s, "social.post_unschedule", actor=p.user.id, target_type="social_post", target_id=post.id,
                     workspace_id=post.workspace_id, ip=client_ip(request))  # fmt: skip
         await s.flush()

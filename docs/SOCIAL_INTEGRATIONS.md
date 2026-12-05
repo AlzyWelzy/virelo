@@ -68,6 +68,15 @@ accounts that failed.
 | YouTube | OAuth (Google) | 5,000 (description) | 1 video | developer app |
 | TikTok | OAuth (Login Kit) | 2,200 | 1 video | developer app |
 
+Text is counted the way each platform counts it: Mastodon and Bluesky count characters as people see them
+(grapheme clusters; on Mastodon every link counts 23); Bluesky also allows at most 3,000 bytes; X uses its
+weighted count (most Latin text 1, other scripts 2, an emoji or emoji sequence 2, a link 23) of the
+NFC-normalised text; TikTok counts UTF-16 code units, as its API documents, so an emoji such as 😀 counts 2
+and an accent typed as a separate combining mark counts on its own. Instagram, Facebook, LinkedIn and YouTube
+do not document their unit; Virelo counts UTF-16 code units for them too (never less than what they count), and
+YouTube descriptions are also limited to 5,000 bytes. Video titles taken from the first line are shortened
+between whole characters, never inside an emoji or between a letter and its accent.
+
 ### Setting up a platform (admin console → Social platforms)
 
 1. For **Mastodon** and **Bluesky**, open **Configure**, tick **Enabled** and save. People connect with their
@@ -121,8 +130,24 @@ allowed only for hosts on that list.
   - Other platforms have no idempotency key. If a request's outcome is unknown (for example, the connection
     dropped after sending), Virelo marks that account as failed and does not retry automatically, so the
     post is never doubled. Check the account, then use **Retry** if needed.
+- **One sender per account at a time**: before sending, an attempt claims the account's post (its status
+  becomes *publishing*, with a claim time) while holding a lock on the account. A second attempt that finds a
+  live claim (a duplicate timer, a restarted scheduler) waits for it instead of sending the same post again.
+  Publishing heartbeats during long uploads, so a slow upload is never mistaken for a dead worker.
+- **Interrupted attempts**: when the worker sending a post died, the next attempt knows the post may have
+  reached the platform. On Mastodon and Bluesky it sends again within the platform's de-duplication window
+  (under an hour); after that, and on every other platform, the account is marked failed with "Publishing was
+  interrupted …; it may or may not have been published. Check the account before retrying." Nothing is sent
+  again blindly. A post left *publishing* by a scheduler that no longer runs (terminated, lost with Temporal's
+  history) is settled within about 15 minutes of turning an hour old by the `virelo-social-recover` schedule:
+  accounts never tried are marked failed with "nothing was sent", accounts that were being sent get the
+  message above, and the post becomes *failed*, so **Retry** works. Posts whose scheduler still runs (for
+  example, waiting for a rate limit) are left alone.
 - **Limits** are checked when a post is scheduled and again just before sending. A post over an account's
-  daily limit or minimum gap waits in the queue with a note.
+  daily limit or minimum gap waits in the queue with a note. Posts being sent to the same account at that
+  moment count as sent, so several posts due at once cannot together exceed the limit or the gap.
+  A post waiting like this (or held by the kill switch) can still be unscheduled, back to a draft, as long as
+  nothing has been sent to any of its accounts yet.
 - **Tokens** are refreshed in advance by a schedule that runs every 30 minutes
   (`virelo-social-token-refresh`), and again just before publishing if they expire within 5 minutes.
   Refresh is serialised per account, so rotating refresh tokens are never used twice.
@@ -131,7 +156,7 @@ allowed only for hosts on that list.
 
 | Kind | Queue | What it does |
 | --- | --- | --- |
-| `social.media.prepare` | `cpu-media` | converts an image (Pillow: orientation, metadata and GPS stripped, crop, resize, re-encode) or a video (FFmpeg, H.264/AAC MP4) for a platform, as a new file |
+| `social.media.prepare` | `cpu-media` | converts an image (Pillow: orientation, metadata and GPS stripped, crop, resize, re-encode) or a video (FFmpeg, H.264/AAC MP4) for a platform, as a new file. Videos (up to 2 GB) are streamed to a scratch file and converted on disk, never held in memory; FFmpeg may only read that local file as one of a fixed list of audio/video/image formats (no network protocols, playlists or concat scripts) and runs with CPU-time, file-size and memory limits |
 | `social.assist` | `cpu-default` | drafts or rewrites post text with the workspace's chat model |
 | `social.metrics` | `cpu-default` | refreshes engagement counts for one post on request |
 

@@ -32,7 +32,9 @@ async def call_recovery(
     if len(s.recovery_token) < 32:
         return {"result": "unavailable", "message": "the recovery service token is not configured"}
     try:
-        async with httpx.AsyncClient(transport=transport) as c:
+        # trust_env=False: the recovery service is on the internal network; an HTTP(S)_PROXY set for the
+        # worker's outbound traffic must never receive this call (or its bearer token).
+        async with httpx.AsyncClient(transport=transport, trust_env=False) as c:
             r = await c.post(
                 f"{s.recovery_url}/v1/restart",
                 headers={"Authorization": f"Bearer {s.recovery_token}"},

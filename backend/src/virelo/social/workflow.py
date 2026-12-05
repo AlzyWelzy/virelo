@@ -9,7 +9,12 @@ failures are retried with growing delays; rate limits (the account's policy or t
 without using up attempts; a paused workspace holds publishing until it is resumed.
 
 `SocialTokenRefresh` (every 30 minutes) refreshes tokens before they expire; `SocialMetrics` (daily) and
-`SocialMetricsNow` (on request) read engagement.
+`SocialMetricsNow` (on request) read engagement; `SocialRecover` (every 15 minutes) settles posts left in
+"publishing" by a scheduler that no longer runs.
+
+Publishing one target is claimed on its row (status "publishing" plus a claim token and time, under a lock on
+the account row): a second attempt never sends a target another attempt may be sending, and the account's rate
+policy counts posts that are being published right now.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ with workflow.unsafe.imports_passed_through():
         social_finish,
         social_plan,
         social_publish_target,
+        social_recover_stuck,
         social_refresh_tokens,
     )
 
@@ -111,7 +117,8 @@ class SocialPostWorkflow:
                 out = TargetOut("retry", error="the publishing activity failed")
             if out.status in ("published", "failed", "stopped", "skipped"):
                 return out.status
-            if out.status in ("rate_limited", "paused"):
+            # busy: another attempt holds the target (it may be sending it right now); wait for it.
+            if out.status in ("rate_limited", "paused", "busy"):
                 waits += 1
                 if waits > MAX_WAITS:
                     break
@@ -133,6 +140,15 @@ class SocialTokenRefreshWorkflow:
         return await workflow.execute_activity(social_refresh_tokens, **MAINTENANCE)
 
 
+@workflow.defn(name="SocialRecover")
+class SocialRecoverWorkflow:
+    """Settles posts left in "publishing" by a scheduler that no longer runs."""
+
+    @workflow.run
+    async def run(self) -> dict:
+        return await workflow.execute_activity(social_recover_stuck, **MAINTENANCE)
+
+
 @workflow.defn(name="SocialMetrics")
 class SocialMetricsWorkflow:
     @workflow.run
@@ -140,7 +156,12 @@ class SocialMetricsWorkflow:
         return await workflow.execute_activity(social_collect_metrics, inp or MetricsIn(), **MAINTENANCE)
 
 
-SOCIAL_WORKFLOWS = [SocialPostWorkflow, SocialTokenRefreshWorkflow, SocialMetricsWorkflow]
+SOCIAL_WORKFLOWS = [
+    SocialPostWorkflow,
+    SocialTokenRefreshWorkflow,
+    SocialMetricsWorkflow,
+    SocialRecoverWorkflow,
+]
 
 
 def schedules(task_queue: str) -> dict:
@@ -167,6 +188,11 @@ def schedules(task_queue: str) -> dict:
             SocialTokenRefreshWorkflow,
             "virelo-social-token-refresh",
             ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(minutes=30))]),
+        ),
+        "virelo-social-recover": make(
+            SocialRecoverWorkflow,
+            "virelo-social-recover",
+            ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(minutes=15))]),
         ),
         "virelo-social-metrics": make(
             SocialMetricsWorkflow,

@@ -48,7 +48,9 @@ This page is for operators (first part) and API users (second part).
   to put landscape video into a vertical frame).
 - **Brand kits** (Workspace settings → Brand kits): name; light and dark logos; colour palette with roles
   (primary, secondary, accent, text, background); fonts (TTF, OTF or WOFF2 uploads, checked with fontTools;
-  WOFF2 is converted to TTF); tone of voice, visual style and guidelines (claims, restrictions, audience);
+  WOFF2 is converted to TTF; a font file belongs to its kit and is deleted when it is removed from the kit,
+  when the kit is deleted, or when a Hub import replaces the kit's fonts; deleting the font file itself
+  removes it from the kit); tone of voice, visual style and guidelines (claims, restrictions, audience);
   caption style (font, size, colours, box, position); watermark (corner, size, opacity, which logo); default
   intro and outro clips. One kit per workspace can be the default. Renders apply the kit's watermark,
   fonts, caption style, intro and outro (each can be switched off per project). `image.generate` accepts a

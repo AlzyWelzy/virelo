@@ -19,6 +19,25 @@ t_eq "" "$(kv_get "$T_TMP/missing.env" A)" "missing file reads empty"
 kv_set "$f" P 'first'; kv_set "$f" P 'C:\new\temp & a|b \\ "q"'
 t_eq 'C:\new\temp & a|b \\ "q"' "$(kv_get "$f" P)" "kv_set keeps backslashes when replacing"
 t_eq 4 "$(grep -c . "$f")" "kv_set adds no lines when replacing"
+# Quotes around a whole value are not part of it (as for Docker Compose); kv_set round-trips any value.
+printf '%s\n' 'Q1="a b"' "Q2='c d'" 'Q3="unbalanced' 'Q4=x "y" z' 'Q5=""' >>"$f"
+t_eq 'a b' "$(kv_get "$f" Q1)" "kv_get strips double quotes"
+t_eq 'c d' "$(kv_get "$f" Q2)" "kv_get strips single quotes"
+t_eq '"unbalanced' "$(kv_get "$f" Q3)" "kv_get keeps an unmatched quote"
+t_eq 'x "y" z' "$(kv_get "$f" Q4)" "kv_get keeps inner quotes"
+t_eq '' "$(kv_get "$f" Q5)" "an empty quoted value reads empty"
+for v in '"quoted"' "'single'" '"' "it's" 'plain'; do
+  kv_set "$f" RT "$v"; t_eq "$v" "$(kv_get "$f" RT)" "kv_set/kv_get round-trip of $v"
+done
+t_eq 'c d' "$(kv_unquote "'c d'")" "kv_unquote"
+# The backup manifest's version: git refuses a checkout owned by someone else when run as root; the release
+# tag or the package version stand in when git cannot tell.
+git() { return 128; }
+kv_set "$VIRELO_ENV_FILE" VIRELO_IMAGE_TAG 1.2.3
+t_eq release-1.2.3 "$(virelo_version)" "version from the release tag without git"
+kv_set "$VIRELO_ENV_FILE" VIRELO_IMAGE_TAG ''
+t_contains "." "$(virelo_version)" "version from the package without git or a release"
+unset -f git
 
 # opt_value: an option's value, never the next option
 t_eq "x@y.z" "$(opt_value --admin-email x@y.z --cpu-only)" "opt_value returns the value"

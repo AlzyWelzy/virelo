@@ -4,7 +4,8 @@
 # configuration, secrets and object storage.
 #
 #   sudo ./restore.sh --list
-#   sudo ./restore.sh latest
+#   sudo ./restore.sh latest                 # the newest backup made on THIS machine
+#   sudo ./restore.sh latest --host old-srv  # the newest backup made on another machine (see --list)
 #   sudo ./restore.sh 1a2b3c4d [--yes]
 #   sudo ./restore.sh --offsite --list       # the same, from the off-site copy (backup.sh --offsite-setup)
 #   sudo ./restore.sh --offsite latest       # e.g. on a new machine after losing the old one
@@ -14,20 +15,23 @@
 # hardware are kept from the current installation.
 source "$(dirname "$0")/infrastructure/install/lib.sh"
 source "$(dirname "$0")/infrastructure/install/offsite.sh"
-require_root "$@"
 
-usage() { echo "usage: sudo ./restore.sh [--offsite] <snapshot-id|latest> [--yes]   (list snapshots: --list)"; }
-SNAP=""; YES=0; LIST=0; OFFSITE=0
+usage() { echo "usage: sudo ./restore.sh [--offsite] <snapshot-id|latest [--host NAME]> [--yes]   (list snapshots: --list)"; }
+ARGS=("$@")
+SNAP=""; YES=0; LIST=0; OFFSITE=0; FROM_HOST=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     -y|--yes) YES=1; shift ;;
     --list) LIST=1; shift ;;
     --offsite) OFFSITE=1; shift ;;
+    --host) FROM_HOST=$(opt_value "$@"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; fail "unknown option: $1" ;;
     *) [[ -z $SNAP ]] || { usage >&2; fail "only one snapshot, please (got $SNAP and $1)"; }; SNAP=$1; shift ;;
   esac
 done
+require_root "${ARGS[@]}"
+[[ -z $FROM_HOST || $SNAP == latest || $LIST == 1 ]] || fail "--host only applies to 'latest' (a snapshot id is already unique)"
 
 REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
@@ -42,9 +46,23 @@ else
   [[ -s $PASSFILE ]] || fail "backup password $PASSFILE missing: put your saved copy there (mode 600)"
 fi
 
-(( LIST )) && { restic snapshots --tag virelo; exit 0; }
+(( LIST )) && { restic snapshots --tag virelo ${FROM_HOST:+--host "$FROM_HOST"}; exit 0; }
 [[ -n $SNAP ]] || { usage >&2; fail "no snapshot given"; }
 [[ -r $VIRELO_ENV_FILE ]] || fail "$VIRELO_ENV_FILE missing: on a new machine, run sudo ./install.sh first, then restore"
+
+# `latest` is the newest snapshot made on this machine (a repository can hold several machines' backups, for
+# example a shared off-site one); --host picks another machine's. Never silently another machine's data.
+if [[ $SNAP == latest ]]; then
+  host=${FROM_HOST:-$(hostname)}
+  json=$(restic snapshots --tag virelo --json) || fail "could not list the snapshots"
+  SNAP=$(jq -r --arg h "$host" '[.[] | select(.hostname == $h)] | sort_by(.time) | last | .short_id // .id // empty' <<<"$json")
+  if [[ -z $SNAP ]]; then
+    hosts=$(jq -r '[.[].hostname] | unique | join(", ")' <<<"$json")
+    [[ -n $hosts ]] || fail "there are no snapshots in this repository"
+    fail "no snapshot from host '$host'. Snapshots exist from: $hosts. Choose one with: sudo ./restore.sh latest --host NAME"
+  fi
+  info "latest snapshot from $host: $SNAP"
+fi
 restic snapshots --tag virelo "$SNAP" >/dev/null 2>&1 || fail "snapshot $SNAP not found"
 
 if (( ! YES )); then

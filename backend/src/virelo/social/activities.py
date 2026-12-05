@@ -37,6 +37,20 @@ MAX_WAIT_S = 24 * 3600
 PAUSE_RECHECK_S = 3600
 REFRESH_AHEAD = timedelta(minutes=5)
 IMAGE_READ_MAX = 60 * 1024 * 1024
+# A target in "publishing" is claimed by the attempt that set it, for as long as that attempt may run (the
+# publishing activity's 45-minute limit, plus a margin). Another attempt that finds a live claim waits.
+CLAIM_LEASE = timedelta(minutes=50)
+# Platforms that de-duplicate by idempotency key remember the key only so long (Mastodon: one hour). After an
+# interrupted attempt, publishing again is safe only inside this window; later it could create a duplicate.
+IDEMPOTENCY_WINDOW = timedelta(minutes=55)
+# A post still "publishing" this long after it started, with no scheduler running for it, was abandoned (the
+# workflow was terminated or lost); `social_recover_stuck` settles it.
+STUCK_AFTER = timedelta(hours=1)
+HEARTBEAT_EVERY_S = 30.0
+INTERRUPTED = (
+    "Publishing was interrupted while this was being sent to {label}; it may or may not have been published. "
+    "Check the account before retrying."
+)
 
 
 def cred_purpose(account_id: uuid.UUID | str) -> str:
@@ -204,7 +218,7 @@ class TargetIn:
 
 @dataclass
 class TargetOut:
-    status: str  # published | failed | retry | rate_limited | paused | stopped
+    status: str  # published | failed | retry | rate_limited | paused | busy | stopped
     wait_s: float = 0.0
     error: str = ""
 
@@ -223,17 +237,90 @@ class _Job:
     meta: dict[str, Any]
     stable_time: datetime | None
     actor: uuid.UUID | None
+    token: str = ""
+
+
+def claim_of(t: SocialPostTarget) -> dict[str, Any]:
+    c = (t.result or {}).get("claim")
+    return c if isinstance(c, dict) else {}
+
+
+def claim_time(claim: dict[str, Any]) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(claim["at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def claim_decision(
+    status: str, claim: dict[str, Any], *, now: datetime, run_id: str, idempotent: bool
+) -> tuple[str, float]:
+    """What an attempt may do with a target: ("go", 0), ("wait", seconds) or ("fail", 0).
+
+    A target that is not "publishing" is free. One that is was claimed by an earlier attempt:
+    - claimed by another scheduler run less than CLAIM_LEASE ago: that attempt may still be sending it, so wait
+      until it finishes or its lease runs out (never publish the same target twice at once);
+    - otherwise the earlier attempt is over (this run's own earlier attempt only comes back once Temporal gave up
+      on it) and it may have reached the platform: publish again only where the platform de-duplicates and its
+      memory of the key is still fresh; else fail, so a person checks the account before retrying.
+    """
+    if status != "publishing":
+        return "go", 0.0
+    at = claim_time(claim)
+    age = (now - at) if at else None
+    if age is not None and age < CLAIM_LEASE and not (run_id and claim.get("run") == run_id):
+        return "wait", max(30.0, (CLAIM_LEASE - age).total_seconds())
+    if idempotent and age is not None and age < IDEMPOTENCY_WINDOW:
+        return "go", 0.0
+    return "fail", 0.0
+
+
+def _run_id() -> str:
+    try:
+        return activity.info().workflow_run_id or ""
+    except RuntimeError:  # called outside an activity (tests, the recovery sweep)
+        return ""
+
+
+async def _inflight(s, acc: SocialAccount, t: SocialPostTarget, now: datetime) -> list[datetime]:
+    """When the account's other real (not dry-run) targets that are being published right now were claimed."""
+    others = (
+        await s.scalars(
+            select(SocialPostTarget)
+            .join(SocialPost, SocialPost.id == SocialPostTarget.post_id)
+            .where(
+                SocialPostTarget.account_id == acc.id,
+                SocialPostTarget.status == "publishing",
+                SocialPostTarget.id != t.id,
+                SocialPost.dry_run.is_(False),
+            )
+        )
+    ).all()
+    out = []
+    for o in others:
+        at = claim_time(claim_of(o))
+        if at is not None and now - at < CLAIM_LEASE:
+            out.append(at)
+    return out
 
 
 async def _claim(inp: TargetIn) -> _Job | TargetOut:
     async with db_session(is_admin=True) as s:
-        t = await s.get(SocialPostTarget, uuid.UUID(inp.target_id), with_for_update=True)
+        first = await s.get(SocialPostTarget, uuid.UUID(inp.target_id))
+        if first is None:
+            return TargetOut("stopped", error="deleted")
+        # The account row is the lock that serialises claims on one account, so its rate policy holds even
+        # when several posts (or workers) publish to it at the same moment. Account first, then target.
+        acc = await s.get(SocialAccount, first.account_id, with_for_update=True)
+        t = await s.get(
+            SocialPostTarget, uuid.UUID(inp.target_id), with_for_update=True, populate_existing=True
+        )
         if t is None:
             return TargetOut("stopped", error="deleted")
         if t.status in ("published", "failed", "skipped"):
             return TargetOut(t.status, error=t.error)
         post = await s.get(SocialPost, t.post_id)
-        acc = await s.get(SocialAccount, t.account_id)
         if post is None or acc is None:
             return TargetOut("stopped", error="deleted")
         if post.status != "publishing":
@@ -254,19 +341,25 @@ async def _claim(inp: TargetIn) -> _Job | TargetOut:
                 if acc.status == "needs_reauth"
                 else "The account is disabled."
             )
+        now, run = datetime.now(UTC), _run_id()
+        decision, wait_s = claim_decision(
+            t.status, claim_of(t), now=now, run_id=run, idempotent=p.idempotent or post.dry_run
+        )
+        if decision == "wait":
+            return TargetOut("busy", wait_s, "another attempt is publishing this right now")
+        if decision == "fail":
+            t.result = {"interrupted": {**claim_of(t), "attempts": t.attempts}}
+            return fail(INTERRUPTED.format(label=p.label))
         if not post.dry_run:
             state = await config.platform_state(s, acc.platform)
             if not state.usable:
                 return fail(f"{p.label} is switched off by the administrator.")
-            wait = await service.rate_wait(s, acc)
+            wait = await service.rate_wait(s, acc, now, inflight=await _inflight(s, acc, t, now))
             if wait > 0:
                 return TargetOut("rate_limited", wait)
-            if t.status == "publishing" and not p.idempotent:
-                return fail(
-                    "An earlier attempt was interrupted after it may have reached the platform. Check the account "
-                    "before publishing this again (duplicate it as a new post)."
-                )
+        token = uuid.uuid4().hex
         t.status, t.attempts = "publishing", t.attempts + 1
+        t.result = {"claim": {"token": token, "at": now.isoformat(), "run": run}}
         return _Job(
             target_id=t.id,
             post_id=post.id,
@@ -280,6 +373,7 @@ async def _claim(inp: TargetIn) -> _Job | TargetOut:
             meta={**(acc.meta or {}), **service.policy_of(acc)},
             stable_time=post.scheduled_at,
             actor=post.submitted_by or post.created_by,
+            token=token,
         )
 
 
@@ -354,7 +448,7 @@ async def _media(job: _Job, p: platforms.Platform) -> list[MediaItem]:
         if a.kind == "image":
             if a.size_bytes > IMAGE_READ_MAX:
                 raise PlatformError(f"{a.name} is too large to publish.", permanent=True)
-            raw = await storage.get_bytes(a.storage_key)
+            raw = await storage.get_bytes(a.storage_key, max_bytes=IMAGE_READ_MAX)
             try:
                 prep = await asyncio.to_thread(prepare_image, raw, a.mime, p.caps)
             except MediaError as e:
@@ -422,12 +516,22 @@ async def _link(job: _Job, p: platforms.Platform) -> LinkCard | None:
 
 async def _finish_target(job: _Job, *, ok: bool, url: str = "", external_id: str = "", error: str = "",
                          result: dict[str, Any] | None = None, back_to_pending: bool = False) -> None:  # fmt: skip
+    """Record this attempt's outcome, if the target is still this attempt's.
+
+    A target that is already published stays published. When a later attempt took the target over (this one
+    was given up for dead), only a success is recorded: it is the one fact the later attempt cannot know.
+    """
     async with db_session(is_admin=True) as s:
         t = await s.get(SocialPostTarget, job.target_id, with_for_update=True)
         post = await s.get(SocialPost, job.post_id)
         acc = await s.get(SocialAccount, job.account_id)
-        if t is None or post is None or acc is None:
+        if t is None or post is None or acc is None or t.status == "published":
             return
+        current = t.status == "publishing" and claim_of(t).get("token") == job.token
+        if not current:
+            if not ok:
+                return
+            log.warning("target %s was published by an attempt that had been given up on", t.id)
         if back_to_pending:
             t.status, t.error = "pending", error[:2000]
             return
@@ -435,9 +539,20 @@ async def _finish_target(job: _Job, *, ok: bool, url: str = "", external_id: str
         if ok:
             t.status, t.url, t.external_id, t.error = "published", url, external_id, ""
             t.published_at = func.now()
+            if not current and post.status == "failed":  # the post was settled without this success
+                await s.refresh(post, with_for_update=True)
+                others = [o for o in await service.targets_of(s, post.id) if o.id != t.id]
+                if all(o.status == "published" for o in others):
+                    post.status, post.error, post.updated_at = "published", "", func.now()
         else:
             t.status, t.error = "failed", error[:2000]
         _record(s, post, t, acc, ok=ok)
+
+
+async def _keep_alive(every: float) -> None:
+    while True:
+        await asyncio.sleep(every)
+        activity.heartbeat("publishing")
 
 
 @activity.defn
@@ -467,7 +582,13 @@ async def social_publish_target(inp: TargetIn) -> TargetOut:
         async with social_http.client(hosts) as http:
             creds, extra = await fresh_creds(job.account_id, http)
             activity.heartbeat("publishing")
-            res = await p.publish(http, {**creds, **extra}, req)
+            # Heartbeat through long uploads: without it Temporal would take a slow upload for a dead worker
+            # and start a second attempt while the first is still sending.
+            beat = asyncio.create_task(_keep_alive(HEARTBEAT_EVERY_S))
+            try:
+                res = await p.publish(http, {**creds, **extra}, req)
+            finally:
+                beat.cancel()
         await _finish_target(
             job,
             ok=True,
@@ -565,6 +686,87 @@ async def social_finish(post_id: str) -> str:
             data={"post_id": post_id, "dry_run": dry},
         )
     return status
+
+
+# ---------------------------------------------------------------------------- abandoned posts
+
+
+async def _scheduler_running(client, post_id: uuid.UUID) -> bool | None:
+    """Whether the post's scheduler workflow is running (None: Temporal could not tell)."""
+    from temporalio.client import WorkflowExecutionStatus
+    from temporalio.service import RPCError, RPCStatusCode
+
+    try:
+        desc = await client.get_workflow_handle(service.workflow_id(post_id)).describe()
+    except RPCError as e:
+        return False if e.status == RPCStatusCode.NOT_FOUND else None
+    except Exception:
+        return None
+    return desc.status == WorkflowExecutionStatus.RUNNING
+
+
+def interrupted_outcome(t: SocialPostTarget, label: str) -> tuple[str, dict[str, Any]]:
+    """The error and result recorded for a target whose publishing was abandoned."""
+    if t.status == "publishing":
+        return INTERRUPTED.format(label=label), {"interrupted": {**claim_of(t), "attempts": t.attempts}}
+    return (
+        "Publishing stopped before this account was tried; nothing was sent. Retry the post to publish it.",
+        {"interrupted": {"attempts": t.attempts, "sent": False}},
+    )
+
+
+async def settle_abandoned(post_id: uuid.UUID) -> str:
+    """Fail the unfinished targets of a post nobody is publishing any more, then settle the post like
+    `social_finish` does (status, notification). Targets that may have reached the platform say so."""
+    async with db_session(is_admin=True) as s:
+        post = await s.get(SocialPost, post_id, with_for_update=True)
+        if post is None or post.status != "publishing":
+            return post.status if post else "deleted"
+        targets = await service.targets_of(s, post.id)
+        accounts = await service.accounts_by_id(s, [t.account_id for t in targets])
+        for t in targets:
+            if t.status not in ("pending", "publishing") or t.account_id not in accounts:
+                continue
+            acc = accounts[t.account_id]
+            t.error, t.result = interrupted_outcome(t, platforms.PLATFORMS[acc.platform].label)
+            t.status = "failed"
+            _record(s, post, t, acc, ok=False)
+    return await social_finish(str(post_id))
+
+
+@activity.defn
+async def social_recover_stuck() -> dict[str, int]:
+    """Posts left in "publishing" by a scheduler that no longer runs (terminated, lost with Temporal's
+    history) become failed posts a person can check and retry. Posts whose scheduler still runs (for example
+    waiting for a rate limit) are left alone."""
+    from virelo.temporal_client import get_client
+
+    cutoff = datetime.now(UTC) - STUCK_AFTER
+    async with db_session(is_admin=True) as s:
+        ids = (
+            await s.scalars(
+                select(SocialPost.id)
+                .where(SocialPost.status == "publishing", SocialPost.updated_at < cutoff)
+                .order_by(SocialPost.updated_at)
+                .limit(200)
+            )
+        ).all()
+    out = {"checked": len(ids), "recovered": 0, "running": 0, "unknown": 0}
+    if not ids:
+        return out
+    client = await get_client()
+    for pid in ids:
+        activity.heartbeat(str(pid))
+        running = await _scheduler_running(client, pid)
+        if running is None:
+            out["unknown"] += 1
+        elif running:
+            out["running"] += 1
+        else:
+            log.warning("social post %s was left publishing without a scheduler; settling it", pid)
+            await settle_abandoned(pid)
+            out["recovered"] += 1
+    return out
 
 
 # ---------------------------------------------------------------------------- tokens and engagement
@@ -704,6 +906,7 @@ SOCIAL_ACTIVITIES = [
     social_publish_target,
     social_fail_target,
     social_finish,
+    social_recover_stuck,
     social_refresh_tokens,
     social_collect_metrics,
 ]

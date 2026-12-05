@@ -35,6 +35,21 @@ require_root() {
   [[ $EUID -eq 0 ]] || fail "run this with sudo: sudo $0 $*"
 }
 
+# The version of the code checked out here, for backup manifests. git refuses a checkout owned by another
+# user ("dubious ownership") when run as root, as the backup timer does: mark this one safe for the call.
+virelo_version() {
+  local v tag
+  v=$(git -c safe.directory="$VIRELO_ROOT" -C "$VIRELO_ROOT" describe --always --dirty 2>/dev/null) || v=""
+  if [[ -z $v ]]; then
+    tag=$(env_get VIRELO_IMAGE_TAG 2>/dev/null) || tag=""
+    [[ -z $tag ]] || v="release-$tag"
+  fi
+  if [[ -z $v ]]; then
+    v=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$VIRELO_ROOT/backend/src/virelo/__init__.py" 2>/dev/null) || v=""
+  fi
+  printf '%s' "${v:-unknown}"
+}
+
 # The unprivileged account that owns the checkout and runs docker commands.
 target_user() {
   if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then echo "$SUDO_USER"
@@ -79,14 +94,34 @@ write_file() {
   mv -f "$tmp" "$path"
 }
 
-# Key=value files (virelo.env, llm.env). Values are taken literally up to the end of the line.
+# Key=value files (virelo.env, llm.env). Values are taken literally up to the end of the line, except that
+# one pair of matching quotes around the whole value is removed (KEY="a b" and KEY='a b' read as a b), as
+# Docker Compose does for its --env-file. kv_set writes values unquoted, and quotes a value only when it
+# would otherwise read back differently (one that itself starts and ends with the same quote).
+kv_unquote() { # kv_unquote VALUE -> VALUE without one pair of matching surrounding quotes
+  local v=$1
+  if [[ ${#v} -ge 2 && ( ( $v == \"*\" ) || ( $v == \'*\' ) ) ]]; then v=${v:1:${#v}-2}; fi
+  printf '%s' "$v"
+}
+
+kv_quote() { # kv_quote VALUE -> how kv_set writes VALUE, so that kv_get returns it unchanged
+  local v=$1
+  if [[ ${#v} -ge 2 && $v == \"*\" ]]; then printf "'%s'" "$v"
+  elif [[ ${#v} -ge 2 && $v == \'*\' ]]; then printf '"%s"' "$v"
+  else printf '%s' "$v"; fi
+}
+
 kv_get() { # kv_get FILE KEY -> value
   [[ -f "$1" ]] || return 0
-  grep -E "^$2=" "$1" | tail -1 | cut -d= -f2- || true
+  local line
+  line=$(grep -E "^$2=" "$1" | tail -1) || true
+  [[ -n $line ]] || return 0
+  kv_unquote "${line#*=}"
 }
 
 kv_set() { # kv_set FILE KEY VALUE (creates or replaces)
-  local file=$1 key=$2 value=$3
+  local file=$1 key=$2 value
+  value=$(kv_quote "$3")
   touch "$file"
   if grep -qE "^$key=" "$file"; then
     local tmp; tmp=$(mktemp)

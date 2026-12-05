@@ -4,9 +4,14 @@
 Counting follows each platform's own rules as far as they are public:
 - Mastodon: grapheme clusters; every URL counts as 23 characters; a remote mention counts only its user part.
 - Bluesky: grapheme clusters (300), and at most 3000 UTF-8 bytes.
-- X: weighted length (twitter-text v3): most Latin, punctuation and symbols count 1, everything else
-  (CJK, emoji) 2; every URL counts 23.
-- Others: Unicode code points.
+- X: weighted length (twitter-text v3) of the NFC-normalised text: most Latin, punctuation and symbols count
+  1, everything else (CJK) 2, an emoji (a whole sequence: ZWJ families, skin tones, flags, keycaps) 2; every URL
+  counts 23.
+- TikTok: UTF-16 code units ("UTF-16 runes" in its Content Posting API), so an emoji outside the Basic
+  Multilingual Plane counts 2 and a combining accent counts on its own.
+- Others (Instagram, Facebook, LinkedIn, YouTube): UTF-16 code units as well. These platforms do not document
+  their unit; their back ends measure strings in UTF-16, and it is never less than the code-point count, so a
+  text this accepts is not refused by the platform. YouTube's description is also limited to 5000 UTF-8 bytes.
 """
 
 from __future__ import annotations
@@ -28,6 +33,20 @@ _X_LIGHT = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
 
 def graphemes(text: str) -> int:
     return len(regex.findall(r"\X", text))
+
+
+def truncate_graphemes(text: str, limit: int, ellipsis: str = "…") -> str:
+    """At most `limit` code points, cut between grapheme clusters (never inside an emoji sequence or between a
+    letter and its accent), with `ellipsis` when something was cut."""
+    if len(text) <= limit:
+        return text
+    out, n = [], len(ellipsis)
+    for cluster in regex.findall(r"\X", text):
+        if n + len(cluster) > limit:
+            break
+        out.append(cluster)
+        n += len(cluster)
+    return "".join(out).rstrip() + ellipsis
 
 
 def normalise_hashtag(tag: str) -> str:
@@ -82,8 +101,13 @@ def count_codepoints(text: str) -> int:
     return len(text)
 
 
+def count_utf16(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def count_x(text: str) -> int:
     """Weighted length as X counts it (280 is the limit for most accounts)."""
+    text = unicodedata.normalize("NFC", text)
     total = 0
     pos = 0
     for m in URL_RE.finditer(text):
@@ -92,11 +116,17 @@ def count_x(text: str) -> int:
     return total + _x_weight(text[pos:])
 
 
+_EMOJI = regex.compile(r"[\p{Emoji_Presentation}\p{Regional_Indicator}\u20e3\ufe0f]")
+
+
 def _x_weight(s: str) -> int:
     n = 0
     for cluster in regex.findall(r"\X", s):
-        # An emoji sequence (ZWJ, skin tone, flags) counts as one character of weight 2.
-        if len(cluster) > 1 and any(unicodedata.category(c) == "So" or ord(c) > 0xFFFF for c in cluster):
+        # An emoji, or an emoji sequence (ZWJ, skin tone, flags, keycaps, text symbols shown as emoji with
+        # U+FE0F), counts as one character of weight 2.
+        if _EMOJI.search(cluster) or (
+            len(cluster) > 1 and any(unicodedata.category(c) == "So" or ord(c) > 0xFFFF for c in cluster)
+        ):
             n += 2
             continue
         for ch in cluster:
@@ -138,6 +168,4 @@ def split_title(text: str, limit: int = 100) -> tuple[str, str]:
     """For video platforms: the first line is the title (trimmed to `limit`), the whole text the description."""
     first = next((line.strip() for line in text.splitlines() if line.strip()), "")
     title = first.replace("<", "").replace(">", "")
-    if len(title) > limit:
-        title = title[: limit - 1].rstrip() + "…"
-    return title, text
+    return truncate_graphemes(title, limit), text

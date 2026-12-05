@@ -13,10 +13,8 @@ cpu-media queue.
 
 from __future__ import annotations
 
-import asyncio
 import io
 import shutil
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -166,29 +164,53 @@ def _video_filter(aspect: str | None, max_px: int) -> str:
     return ",".join(parts)
 
 
-async def convert_video(
-    src: bytes, *, aspect: str | None = None, max_px: int = 1920, timeout_s: int = 1800
-) -> bytes:
-    """Re-encode to H.264/AAC MP4 (faststart). Raises MediaError when FFmpeg is missing or fails."""
-    if not ffmpeg_available():
+def convert_argv(ffmpeg: str, inp: str, out: str, *, aspect: str | None, max_px: int) -> list[str]:
+    """The conversion command. The input may only be a local file of a known audio/video/image container:
+    no network protocols, no playlists (HLS, DASH), no concat or subfile tricks inside a crafted "video"."""
+    from virelo.creative.ffmpeg import input_args, safe_name
+
+    return [
+        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *input_args(inp),
+        "-vf", _video_filter(aspect, max_px), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", safe_name(out),
+    ]  # fmt: skip
+
+
+async def convert_video_file(
+    work: Path,
+    inp: str,
+    out: str,
+    *,
+    aspect: str | None = None,
+    max_px: int = 1920,
+    timeout_s: int = 1800,
+    max_output_bytes: int = 4 * 1024**3,
+) -> Path:
+    """Re-encode `work/inp` to H.264/AAC MP4 (faststart) at `work/out`, on disk (memory stays small whatever the
+    video's size). Runs with CPU-time, file-size and heap limits. Raises MediaError when FFmpeg is missing or
+    fails."""
+    from virelo.creative import ffmpeg as ff
+    from virelo.creative.settings import get_creative_settings
+
+    st = get_creative_settings()
+    ffmpeg_bin = st.ffmpeg_path()
+    if not ffmpeg_bin:
         raise MediaError(
             "Video conversion needs FFmpeg in the worker image, which this installation does not have. "
             "Upload an MP4 (H.264/AAC) video instead."
         )
-    with tempfile.TemporaryDirectory(prefix="virelo-social-") as d:
-        inp, out = Path(d) / "in", Path(d) / "out.mp4"
-        inp.write_bytes(src)
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(inp),
-            "-vf", _video_filter(aspect, max_px), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-        )  # fmt: skip
-        try:
-            _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except TimeoutError as e:
-            proc.kill()
-            raise MediaError("Video conversion took too long.") from e
-        if proc.returncode != 0 or not out.exists():
-            raise MediaError("FFmpeg could not convert the video: " + err.decode(errors="replace")[-300:])
-        return out.read_bytes()
+    try:
+        await ff.run(
+            convert_argv(ffmpeg_bin, inp, out, aspect=aspect, max_px=max_px),
+            work,
+            timeout=timeout_s,
+            cpu_s=int(timeout_s * max(1, st.threads)) + 60,
+            max_file_bytes=max_output_bytes,
+            max_memory_bytes=st.max_memory_bytes,
+        )
+    except ff.FFmpegError as e:
+        raise MediaError(f"FFmpeg could not convert the video: {e}") from e
+    path = work / out
+    if not path.is_file() or path.stat().st_size == 0:
+        raise MediaError("FFmpeg could not convert the video: it produced no output.")
+    return path

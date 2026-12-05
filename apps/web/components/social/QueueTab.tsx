@@ -158,7 +158,7 @@ function PostCard({ ctx, post, focused, onChanged, onReview, onDelete, onError }
                     View
                   </button>
                 ) : null}
-                {ctx.writable && (post.status === "scheduled" || post.status === "pending_approval") ? (
+                {ctx.writable && (post.status === "scheduled" || post.status === "pending_approval" || (post.status === "publishing" && post.targets.every((t) => t.status === "pending"))) ? (
                   <button type="button" role="menuitem" className="menu-item" onClick={() => { close(); run(() => api(`/social/posts/${post.id}/unschedule`, { method: "POST" })); }}>
                     Unschedule (back to draft)
                   </button>

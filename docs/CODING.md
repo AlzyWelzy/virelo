@@ -167,7 +167,7 @@ does not pass through: set them for the `sandboxd` service in a
 | Command wall clock | up to 30 min (Run panel default 2 min, the coder at most 2 min) | `SANDBOX_EXEC_TIMEOUT_MAX_S` |
 | Output kept per command | 1 MB | `SANDBOX_MAX_OUTPUT_BYTES` |
 | Terminal session | 8 h | `SANDBOX_TTY_MAX_S` |
-| Open terminals per person | 4 | — |
+| Open terminals per person | 4 (each open terminal refreshes its entry every 30 s; one not refreshed for 2 min, for example after an API restart, stops counting, and at the limit the count is checked against the terminals the sandboxes actually have open) | — |
 | Idle sandbox stopped after | 30 min | `VIRELO_SANDBOX_IDLE_S` |
 | Running sandboxes | 8 (the least recently used idle one is stopped to make room; a sandbox whose only activity is terminals nobody has typed in for 20 min counts as idle then) | `VIRELO_SANDBOX_MAX_RUNNING`, `SANDBOX_TTY_IDLE_S` |
 | File shown in the editor | the first ~900 KB (larger files are marked truncated) | — |

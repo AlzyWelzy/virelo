@@ -20,6 +20,9 @@ from virelo.db.models_creative import BrandKit
 from virelo.jobs.base import JobFailed
 from virelo.services import storage
 
+MAX_LOGO_BYTES = 30 * 1024**2
+_pending: set = set()
+
 
 @dataclass(frozen=True)
 class InputAsset:
@@ -30,6 +33,66 @@ class InputAsset:
     size_bytes: int
     sha256: str
     storage_key: str
+
+
+def font_ids(fonts: list | None) -> set[str]:
+    return {str(f.get("asset_id")) for f in fonts or [] if isinstance(f, dict) and f.get("asset_id")}
+
+
+async def drop_unused_fonts(
+    s, ws_id: uuid.UUID, candidates: set[str], *, ignore_kit: uuid.UUID | None = None
+) -> list[str]:
+    """Delete the font files among `candidates` that no brand kit of the workspace uses any more (a kit being
+    deleted is `ignore_kit`). Font files are created for one kit (an upload, a Hub import), so a kit that no
+    longer lists one leaves it unused. Returns the storage keys to delete once the transaction commits."""
+    ids = []
+    for c in candidates:
+        try:
+            ids.append(uuid.UUID(c))
+        except ValueError:
+            continue
+    if not ids:
+        return []
+    kits = (await s.scalars(select(BrandKit).where(BrandKit.workspace_id == ws_id))).all()
+    used = set().union(*(font_ids(k.fonts) for k in kits if k.id != ignore_kit))
+    rows = (await s.scalars(select(Asset).where(Asset.id.in_(ids), Asset.workspace_id == ws_id))).all()
+    keys = []
+    for a in rows:
+        if str(a.id) in used or not (a.mime or "").startswith("font/"):
+            continue
+        keys.append(a.storage_key)
+        await s.delete(a)
+    return keys
+
+
+async def delete_objects(keys: list[str]) -> None:
+    """Best effort: an object left behind is only wasted space."""
+    import logging
+
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            logging.getLogger("virelo.creative").warning("could not delete object %s", key, exc_info=True)
+
+
+def delete_objects_on_commit(s, keys: list[str]) -> None:
+    """Delete these objects once `s` commits (never if it rolls back, which would bring their rows back)."""
+    if not keys:
+        return
+    import asyncio
+
+    from sqlalchemy import event
+
+    def after_commit(_sess) -> None:
+        try:
+            task = asyncio.get_running_loop().create_task(delete_objects(keys))
+        except RuntimeError:
+            return
+        _pending.add(task)
+        task.add_done_callback(_pending.discard)
+
+    event.listen(getattr(s, "sync_session", s), "after_commit", after_commit, once=True)
 
 
 def brand_view(k: BrandKit) -> BrandView:
@@ -105,7 +168,11 @@ async def logo_bytes(workspace_id: uuid.UUID, brand: BrandView) -> tuple[bytes |
         a = assets.get(uuid.UUID(i)) if i else None
         if a is not None and a.kind != "image":
             raise JobFailed(f"The brand logo '{a.name}' is not an image.")
-        out.append(await storage.get_bytes(a.storage_key) if a is not None else None)
+        if a is not None and a.size_bytes > MAX_LOGO_BYTES:
+            raise JobFailed(f"The brand logo '{a.name}' is larger than {MAX_LOGO_BYTES // 1024**2} MB.")
+        out.append(
+            await storage.get_bytes(a.storage_key, max_bytes=MAX_LOGO_BYTES) if a is not None else None
+        )
     return out[0], out[1]
 
 
