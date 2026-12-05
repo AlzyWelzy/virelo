@@ -180,7 +180,7 @@ First public version: milestones M1 to M7.
 - Pre-launch hardening, round 2: duplicate social publishing under
   concurrency, the posting gap ignored for posts due together, posts stuck in
   "publishing", platform text counted in the wrong units, media inputs read
-  into memory, duplicate images on retried jobs, font files left behind,
+  into memory, duplicate images and speech files on retried jobs, font files left behind,
   terminal limits counting dead sessions, duplicate automation runs on
   retried webhook deliveries (`Idempotency-Key`), abandoned chunked uploads,
   upload completion re-reading the whole file, account-deletion races (500s),
