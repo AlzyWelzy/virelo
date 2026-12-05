@@ -1012,13 +1012,17 @@ async def unschedule_post(
     async with db_session(p.user.id) as s:
         post = await _post(s, post_id)
         await _writer(s, post.workspace_id, p)
-        post = await _lock(s, post)
-        if post.status == "publishing":
-            waiting = True
-        elif post.status not in ("scheduled", "pending_approval"):
-            raise HTTPException(409, "This post is not scheduled.")
-        else:
-            waiting = False
+        # A post in 'publishing' can't be locked by a person (row security leaves it to the system), so it is
+        # checked below in the system's context; so is one that started publishing since it was read.
+        waiting = post.status == "publishing"
+        if not waiting:
+            try:
+                post = await _lock(s, post)
+            except HTTPException:
+                waiting = True
+        if not waiting:
+            if post.status not in ("scheduled", "pending_approval"):
+                raise HTTPException(409, "This post is not scheduled.")
             post.status, post.version, post.updated_at = "draft", post.version + 1, func.now()
     if waiting:
         # Held by a rate limit or the kill switch, nothing sent yet: it can still be taken back. Outcome rows
