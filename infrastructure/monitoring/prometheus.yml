@@ -20,7 +20,7 @@ scrape_configs:
   - job_name: temporal
     static_configs: [{ targets: ["temporal:9090"] }]
   - job_name: traefik
-    static_configs: [{ targets: ["traefik:8000"] }]
+    static_configs: [{ targets: ["traefik:8082"] }]
   - job_name: virelo-worker
     static_configs: [{ targets: ["worker:9464"] }]
   - job_name: temporal-sdk
