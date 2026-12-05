@@ -297,6 +297,9 @@ def render_watermark_frame(width: int, height: int, logo_data: bytes, wm: Waterm
     return buf.getvalue()
 
 
+MAX_BRAND_PIXELS = 40_000_000  # an 8K image; decoding is ~4 bytes per pixel in RGBA
+
+
 def overlay_logo(
     image_data: bytes, light: bytes | None, dark: bytes | None, wm: Watermark
 ) -> tuple[bytes, str]:
@@ -304,6 +307,8 @@ def overlay_logo(
     if not (light or dark):
         raise ValueError("The brand kit has no logo.")
     with Image.open(io.BytesIO(image_data)) as im:
+        if im.width * im.height > MAX_BRAND_PIXELS:
+            raise ValueError(f"the image is too large ({im.width}x{im.height}); at most 40 megapixels")
         opaque = im.mode in ("RGB", "L", "P", "CMYK", "YCbCr")
         base = im.convert("RGBA")
     ref, x, y = _place(base.size, open_logo(light or dark or b""), wm.position, wm.scale)

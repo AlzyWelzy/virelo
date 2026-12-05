@@ -24,6 +24,13 @@ fail()  { printf '%sERROR:%s %s\n' "$C_RED$C_BOLD" "$C_RESET" "$*" >&2; exit 1; 
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# opt_value OPTION "$@": the option's value (the next argument). A missing value, or one that is itself an
+# option (`--admin-email --cpu-only`), is an error instead of being taken as the value.
+opt_value() {
+  [[ $# -ge 2 && -n $2 && $2 != -* ]] || fail "$1 needs a value"
+  printf '%s' "$2"
+}
+
 require_root() {
   [[ $EUID -eq 0 ]] || fail "run this with sudo: sudo $0 $*"
 }
@@ -83,7 +90,8 @@ kv_set() { # kv_set FILE KEY VALUE (creates or replaces)
   touch "$file"
   if grep -qE "^$key=" "$file"; then
     local tmp; tmp=$(mktemp)
-    awk -v k="$key" -v v="$value" 'BEGIN{FS=OFS="="} $1==k{print k"="v; next} {print}' "$file" >"$tmp"
+    # The value goes through the environment: `awk -v` would turn backslashes in it into escape sequences.
+    KV_VALUE=$value awk -v k="$key" 'BEGIN{FS=OFS="="; v=ENVIRON["KV_VALUE"]} $1==k{print k"="v; next} {print}' "$file" >"$tmp"
     cat "$tmp" >"$file"; rm -f "$tmp"
   else
     printf '%s=%s\n' "$key" "$value" >>"$file"

@@ -76,6 +76,9 @@ that does not exist.
     (`; & | < > $ ( ) { } \`` and newlines are refused), and no terminal.
   - `off`: no commands; files and git only.
 
+  Changing the policy (or the network setting) stops the sandbox, which closes
+  open terminals.
+
   The policy applies to the Run panel, the terminal and the coder's
   `run_command`. **It is a guard-rail, not a security boundary.** An allowed
   program such as `python` or `npm` can run anything. The sandbox limits apply
@@ -164,8 +167,10 @@ does not pass through: set them for the `sandboxd` service in a
 | Command wall clock | up to 30 min (Run panel default 2 min, the coder at most 2 min) | `SANDBOX_EXEC_TIMEOUT_MAX_S` |
 | Output kept per command | 1 MB | `SANDBOX_MAX_OUTPUT_BYTES` |
 | Terminal session | 8 h | `SANDBOX_TTY_MAX_S` |
+| Open terminals per person | 4 | — |
 | Idle sandbox stopped after | 30 min | `VIRELO_SANDBOX_IDLE_S` |
-| Running sandboxes | 8 (the least recently used idle one is stopped to make room) | `VIRELO_SANDBOX_MAX_RUNNING` |
+| Running sandboxes | 8 (the least recently used idle one is stopped to make room; a sandbox whose only activity is terminals nobody has typed in for 20 min counts as idle then) | `VIRELO_SANDBOX_MAX_RUNNING`, `SANDBOX_TTY_IDLE_S` |
+| File shown in the editor | the first ~900 KB (larger files are marked truncated) | — |
 
 Every sandbox also gets the following:
 

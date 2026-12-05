@@ -60,6 +60,16 @@ async def job_begin(job_id: str) -> JobSpec:
         return JobSpec(job.kind, kind.queue, kind.timeout_s, kind.max_attempts, job.priority)
 
 
+HEARTBEAT_EVERY_S = 30.0
+
+
+async def _keep_alive(every: float) -> None:
+    """Heartbeat while the handler runs (a dead worker stops heartbeating, so it is still noticed)."""
+    while True:
+        await asyncio.sleep(every)
+        activity.heartbeat({"alive": True})
+
+
 @activity.defn
 async def execute_job(job_id: str) -> dict[str, Any]:
     jid = uuid.UUID(job_id)
@@ -91,10 +101,17 @@ async def execute_job(job_id: str) -> dict[str, Any]:
             )
 
     ctx.progress_cb = on_progress
+    # Handlers heartbeat between steps, but one step (a long speech generation, waiting for the speech
+    # service's lock, a slow ComfyUI run) can outlast the heartbeat timeout. Without this, Temporal would
+    # presume the worker dead and start a second attempt while the first is still producing its output
+    # (duplicate assets and usage), and a cancel would never reach the activity.
+    beat = asyncio.create_task(_keep_alive(HEARTBEAT_EVERY_S))
     try:
         out = await kind.handler(ctx, inp)
     except JobFailed as e:
         raise ApplicationError(str(e), non_retryable=True) from e
+    finally:
+        beat.cancel()
     out = dict(out or {})
     out.setdefault("seconds", round(ctx.elapsed, 3))
     return out
@@ -152,14 +169,17 @@ def _cause(e: BaseException) -> str:
 class JobWorkflow:
     @workflow.run
     async def run(self, job_id: str) -> str:
-        spec: JobSpec = await workflow.execute_activity(job_begin, job_id, **DB)
         try:
+            # Inside the try: a job cancelled before it started (or whose start failed) must still be
+            # recorded as cancelled/failed, or its row would stay "queued" forever and keep counting
+            # against the user's concurrent-job limit.
+            spec: JobSpec = await workflow.execute_activity(job_begin, job_id, **DB)
             out = await workflow.execute_activity(
                 execute_job,
                 job_id,
                 task_queue=spec.queue,
                 start_to_close_timeout=timedelta(seconds=spec.timeout_s),
-                # Handlers heartbeat at least every couple of minutes; a dead worker is noticed quickly.
+                # execute_job heartbeats every 30 s while the handler runs; a dead worker is noticed quickly.
                 heartbeat_timeout=timedelta(minutes=3),
                 retry_policy=RetryPolicy(
                     maximum_attempts=spec.max_attempts,

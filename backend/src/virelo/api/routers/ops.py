@@ -275,6 +275,8 @@ async def get_incident(incident_id: uuid.UUID) -> dict:
 async def acknowledge(incident_id: uuid.UUID, request: Request, p: Principal = Depends(superadmin)) -> dict:
     async with db_session(p.user.id, is_admin=True) as s:
         inc = await _get_incident(s, incident_id, lock=True)
+        if inc.status != "open":
+            raise HTTPException(409, "This incident is already resolved.")
         if inc.acknowledged_at is None:
             inc.acknowledged_at, inc.acknowledged_by = datetime.now(UTC), p.user.id
             s.add(

@@ -65,9 +65,9 @@ async def submit(ws_id: uuid.UUID, body: JobIn, p: Principal = Depends(current_p
 @router.get("/workspaces/{ws_id}/jobs")
 async def list_jobs(
     ws_id: uuid.UUID,
-    kind: str | None = Query(None, max_length=100),
+    kind: str | None = Query(default=None, max_length=60),
     status: RunStatus | None = None,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1),  # at most 200 are returned
     p: Principal = Depends(current_principal),
 ) -> list[dict]:
     async with db_session(p.user.id) as s:
@@ -77,7 +77,7 @@ async def list_jobs(
             q = q.where(Job.kind.startswith(kind))
         if status:
             q = q.where(Job.status == status)
-        rows = (await s.scalars(q.order_by(Job.created_at.desc()).limit(limit))).all()
+        rows = (await s.scalars(q.order_by(Job.created_at.desc()).limit(min(limit, 200)))).all()
         return [job_out(j) for j in rows]
 
 

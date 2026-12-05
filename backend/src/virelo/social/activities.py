@@ -413,7 +413,7 @@ async def _link(job: _Job, p: platforms.Platform) -> LinkCard | None:
         return LinkCard(url=job.link_url)
     try:
         prev = await links.fetch_preview(job.link_url)
-    except ValueError:
+    except Exception:  # a preview is decoration: never fail or retry the post because of it
         return LinkCard(url=job.link_url)
     return LinkCard(
         url=job.link_url, title=prev["title"], description=prev["description"], image_url=prev["image_url"]

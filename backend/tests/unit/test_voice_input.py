@@ -75,7 +75,7 @@ def test_qwen_rejections(extra, message):
 def test_qwen_text_limit_and_languages():
     with pytest.raises(ValidationError, match="at most 2000"):
         TTSIn(text="a" * 2001, engine="qwen3")
-    assert TTSIn(text="a" * 2000, engine="qwen3", lang="pt-br").lang == "pt-br"
+    assert TTSIn(text="a" * 2000, engine="qwen3", lang="pt-br").lang == "pt"  # the service takes base codes
     assert TTSIn(text="a" * 5000).engine == "kokoro"  # Kokoro keeps its 5000-character limit
 
 

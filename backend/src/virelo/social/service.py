@@ -198,6 +198,7 @@ def post_out(p: SocialPost, targets: list[SocialPostTarget]) -> dict[str, Any]:
         "link_url": p.link_url or None,
         "media": list(p.media or []),
         "status": p.status,
+        "version": p.version,
         "scheduled_at": iso(p.scheduled_at),
         "dry_run": p.dry_run,
         "via_api": p.via_api,
@@ -315,11 +316,18 @@ async def full_check(s, post: SocialPost, targets: list[SocialPostTarget]) -> li
 
 
 def needs_approval(
-    st: SocialSettings, role: WorkspaceRole, post: SocialPost, accounts: list[SocialAccount]
+    st: SocialSettings,
+    role: WorkspaceRole,
+    post: SocialPost,
+    accounts: list[SocialAccount],
+    *,
+    via_api: bool = False,
 ) -> bool:
+    """`via_api`: this request uses an API key. A post a person drafted that an API key then schedules or
+    edits is treated like a post created with an API key."""
     if st.require_approval and role not in MANAGER_ROLES:
         return True
-    return bool(post.via_api and any(not policy_of(a).get("autonomous") for a in accounts))
+    return bool((post.via_api or via_api) and any(not policy_of(a).get("autonomous") for a in accounts))
 
 
 async def managers(s, ws_id: uuid.UUID) -> list[uuid.UUID]:

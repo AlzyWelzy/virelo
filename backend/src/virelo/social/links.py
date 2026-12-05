@@ -81,7 +81,10 @@ def parse_preview(html: str, url: str) -> dict[str, str]:
 
 async def fetch_preview(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
     """Raises ValueError with a user-facing message."""
-    u = httpx.URL(url.strip())
+    try:
+        u = httpx.URL(url.strip())
+    except (httpx.InvalidURL, ValueError, TypeError):
+        raise ValueError("Enter a full http(s) link.") from None
     if u.scheme not in ("http", "https") or not u.host or u.userinfo:
         raise ValueError("Enter a full http(s) link.")
     current = str(u)
@@ -115,6 +118,9 @@ async def fetch_preview(url: str, *, transport: httpx.AsyncBaseTransport | None 
                 msg = str(e)
                 if "private or internal" in msg:
                     raise ValueError("Links to private or internal addresses can't be previewed.") from e
+                raise ValueError("The page could not be reached.") from e
+            except (OSError, httpx.InvalidURL, UnicodeError) as e:
+                # A name that does not resolve (socket.gaierror) or a malformed host is not a server error.
                 raise ValueError("The page could not be reached.") from e
     raise ValueError("Too many redirects.")
 

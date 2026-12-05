@@ -8,6 +8,7 @@ reported as 404. Viewers can browse and read but not export, import or change an
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import uuid
 from typing import Any, Literal
@@ -400,8 +401,9 @@ async def list_exports(ws_id: uuid.UUID, p: Principal = Depends(current_principa
 # ---------------------------------------------------------------------------- import
 
 
-async def _import(s, import_id: uuid.UUID) -> HubImport:
-    r = await s.get(HubImport, import_id)
+async def _import(s, import_id: uuid.UUID, *, lock: bool = False) -> HubImport:
+    # lock: a double-click on "apply" (or "discard") must not start two jobs for one import.
+    r = await s.get(HubImport, import_id, with_for_update=lock)
     if r is None:
         raise HTTPException(404, "Import not found")
     return r
@@ -427,7 +429,8 @@ async def upload_import(
     if len(data) > cap:
         raise HTTPException(413, f"Packages can be at most {cap // 1024**2} MiB.")
     try:
-        pkg = read_package(data, limits())
+        # Checking up to 200 MiB of decompressed data takes seconds: off the event loop.
+        pkg = await asyncio.to_thread(read_package, data, limits())
     except PackageError as e:
         raise HTTPException(
             422, {"code": "invalid_package", "message": e.problems[0], "problems": e.problems[:20]}
@@ -561,7 +564,7 @@ async def apply_import(
     import_id: uuid.UUID, body: content.ApplyIn, p: Principal = Depends(current_principal)
 ) -> dict:
     async with db_session(p.user.id) as s:
-        r = await _import(s, import_id)
+        r = await _import(s, import_id, lock=True)
         await _writer(s, r.workspace_id, p)
         if r.status != "ready":
             raise HTTPException(409, f"This import is {r.status}.")
@@ -609,7 +612,7 @@ async def apply_import(
 @router.delete("/hub/imports/{import_id}", status_code=204)
 async def discard_import(import_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
     async with db_session(p.user.id) as s:
-        r = await _import(s, import_id)
+        r = await _import(s, import_id, lock=True)
         await _writer(s, r.workspace_id, p)
         if r.status in ("applying", "fetching"):
             raise HTTPException(409, f"This import is {r.status}; wait for it to finish.")

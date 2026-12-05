@@ -17,13 +17,14 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --no-backup) BACKUP=0; shift ;;
     --no-pull) PULL=0; shift ;;
-    --use-release) [[ -n ${2:-} ]] || fail "--use-release needs a version"; RELEASE=$(normalize_version "$2"); shift 2 ;;
+    --use-release) RELEASE=$(opt_value "$@"); RELEASE=$(normalize_version "$RELEASE"); shift 2 ;;
     -h|--help) sed -n '3,10p' "$0"; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
 done
 USER_NAME=$(target_user)
-as_user() { sudo -u "$USER_NAME" "$@"; }
+# sudo resets the environment: keep a non-default data directory (doctor.sh reads it).
+as_user() { sudo -u "$USER_NAME" VIRELO_DATA_DIR="$VIRELO_DATA_DIR" "$@"; }
 MIGRATIONS=backend/src/virelo/db/migrations/versions
 
 # ------------------------------------------------------------------ what we are updating from
@@ -93,7 +94,11 @@ trap on_exit EXIT
 # ------------------------------------------------------------------ backup
 if (( BACKUP )); then
   step "Backup before update"
-  "$VIRELO_ROOT/backup.sh"
+  # Exit code 3: the local snapshot was taken but the off-site copy failed. The update can go on (the
+  # rollback point is local); any other failure stops it here, before anything changed.
+  rc=0; "$VIRELO_ROOT/backup.sh" || rc=$?
+  if (( rc == 3 )); then warn "the off-site copy failed; continuing with the local snapshot"
+  elif (( rc != 0 )); then fail "the backup failed (exit $rc); nothing was changed. Fix it, or run with --no-backup"; fi
   SNAPSHOT=$(cat "$VIRELO_DATA_DIR/backups/last-snapshot" 2>/dev/null || true)
   [[ -n $SNAPSHOT ]] && info "Rollback point: snapshot $SNAPSHOT, commit $(git -C "$VIRELO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 fi
@@ -109,13 +114,13 @@ if (( IS_GIT )) && { (( PULL )) || [[ -n $RELEASE ]]; }; then
     step "Fetching release v$RELEASE"
     as_user git -C "$VIRELO_ROOT" fetch --tags --quiet
     git -C "$VIRELO_ROOT" rev-parse -q --verify "refs/tags/v$RELEASE" >/dev/null || fail "no tag v$RELEASE"
-    CHANGED=1
     as_user git -C "$VIRELO_ROOT" checkout --quiet --detach "v$RELEASE"
+    CHANGED=1
   else
     step "Fetching the latest code"
     [[ -n $BRANCH ]] || fail "detached HEAD (after a rollback or a release checkout): git checkout <branch>, or use --use-release / --no-pull"
+    as_user git -C "$VIRELO_ROOT" pull --ff-only || fail "git pull failed; nothing was changed"
     CHANGED=1
-    as_user git -C "$VIRELO_ROOT" pull --ff-only
   fi
 elif (( PULL )); then
   fail "$VIRELO_ROOT is not a git checkout; use --no-pull"

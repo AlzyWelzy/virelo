@@ -22,7 +22,8 @@ TEMPLATES: list[dict[str, str]] = [
 ]
 TEMPLATE_NAMES = {t["name"] for t in TEMPLATES}
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<!\.lock)(?<![/.])$")
-REF_RE = re.compile(r"^(HEAD|[A-Za-z0-9._/-]{1,200}|[0-9a-f]{7,40})$")
+# Never starting with "-": a start point like "--discard-changes" would be read by git as an option.
+REF_RE = re.compile(r"^(?!-)(HEAD|[A-Za-z0-9._/-]{1,200}|[0-9a-f]{7,40})$")
 
 
 def check_path(path: str, *, allow_root: bool = True) -> str:

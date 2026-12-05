@@ -65,12 +65,16 @@ SRC=$WORK$VIRELO_DATA_DIR
 # server restored on a CPU machine must not switch it to GPU mode.)
 # The image version (VIRELO_IMAGE_TAG) is kept too: it must match the code checked out here. To go back to
 # an older release, check out its code and run install.sh --use-release <old> --skip-stack before restoring.
+# VIRELO_DOCKER_GID: the docker socket's group differs between machines (recovery-proxy needs this one).
+# Not VIRELO_LLM_GPU_MEMORY_AUTO: it travels with llm.env (restored below), so the next install.sh/update.sh
+# still sees the value as automatic and recomputes it for this machine's GPU.
 HOST_KEYS=(VIRELO_DATA_DIR VIRELO_HTTP_PORT VIRELO_CPU_ONLY VIRELO_PROFILES VIRELO_GPU_COUNT VIRELO_MEDIA_GPU
   VIRELO_MEDIA_GPU_AUTO TEI_GPU_VERSION TEI_GPU_VERSION_AUTO TEI_CPU_VERSION TEI_CPU_VERSION_AUTO
-  COMFYUI_RESERVE_VRAM COMFYUI_RESERVE_VRAM_AUTO VIRELO_LLM_GPU_MEMORY_AUTO VIRELO_MEDIA_MODELS)
+  COMFYUI_RESERVE_VRAM COMFYUI_RESERVE_VRAM_AUTO VIRELO_MEDIA_MODELS VIRELO_DOCKER_GID)
 declare -A HOST=()
 for k in "${HOST_KEYS[@]}"; do HOST[$k]=$(env_get "$k"); done
 OLD_PROFILES=$(env_get VIRELO_PROFILES)
+LLM_AUTO=$(env_get VIRELO_LLM_GPU_MEMORY_AUTO)
 IMAGE_TAG=$(env_get VIRELO_IMAGE_TAG); IMAGE_REGISTRY=$(env_get VIRELO_IMAGE_REGISTRY)
 cp -a "$VIRELO_DATA_DIR/config/llm.env" "$WORK/llm.env.current" 2>/dev/null || true
 
@@ -90,6 +94,7 @@ if [[ $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) != "$OLD_PROFILES" && -
   # The snapshot's language model is for the other mode; keep this machine's.
   cp "$VIRELO_DATA_DIR/config/llm.env" "$VIRELO_DATA_DIR/config/llm.env.from-backup"
   cp "$WORK/llm.env.current" "$VIRELO_DATA_DIR/config/llm.env"
+  [[ -z $LLM_AUTO ]] || env_set VIRELO_LLM_GPU_MEMORY_AUTO "$LLM_AUTO"   # it goes with this llm.env
   warn "The backup is from a $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) installation; kept this machine's llm.env (the backup's is llm.env.from-backup)"
 fi
 chown root:docker "$VIRELO_ENV_FILE"; chmod 640 "$VIRELO_ENV_FILE"

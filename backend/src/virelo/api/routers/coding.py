@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
-from virelo.api.deps import Principal, client_ip, current_principal, load_principal, rate_limit
+from virelo.api.deps import Principal, client_ip, current_principal, load_principal, rate_limit, valkey
 from virelo.api.routers.workspaces import MANAGERS, WRITERS, my_role
 from virelo.config import get_settings
 from virelo.db import db_session
@@ -34,9 +34,18 @@ from virelo.jobs.service import create_job, job_out
 from virelo.services import coding as ops
 from virelo.services import github
 from virelo.services.audit import audit
-from virelo.services.sandbox import COMMAND_POLICIES, SandboxClient, SandboxError, network_allowed, target_for
+from virelo.services.sandbox import (
+    COMMAND_POLICIES,
+    SandboxClient,
+    SandboxError,
+    Target,
+    network_allowed,
+    target_for,
+)
 
 log = logging.getLogger("virelo.coding")
+MAX_TERMINALS_PER_USER = 4
+
 router = APIRouter(tags=["coding"])
 
 COMMAND_RE = r"^[A-Za-z0-9._+-]{1,64}$"
@@ -401,8 +410,10 @@ async def update_project(
                         "The administrator has not allowed internet access for code sandboxes on this installation.",
                     )
                 current = {**DEFAULT_PROJECT_SETTINGS, **(proj.settings or {})}
-                stop_sandbox = "network" in changes and bool(changes["network"]) != bool(
-                    current.get("network")
+                # A stricter command policy must also end terminals that are already open (the terminal is
+                # only offered under the "open" policy).
+                stop_sandbox = any(
+                    k in changes and changes[k] != current.get(k) for k in ("network", "command_policy")
                 )
                 proj.settings = {**current, **changes}
                 await audit(
@@ -420,7 +431,7 @@ async def update_project(
         await s.refresh(proj)
         out = project_out(proj)
     if stop_sandbox:
-        # The next use starts a sandbox with the new network setting (open terminals are closed).
+        # The next use starts a sandbox with the new settings (open terminals are closed).
         with contextlib.suppress(SandboxError):
             await SandboxClient().stop(project_id)
     return out
@@ -755,9 +766,6 @@ async def _ws_fail(ws: WebSocket, code: int, message: str) -> None:
 
 @router.websocket("/code/projects/{project_id}/terminal")
 async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: int = 30) -> None:
-    from websockets.asyncio.client import connect
-    from websockets.exceptions import WebSocketException
-
     if not _ws_origin_ok(ws):
         await _ws_fail(ws, 4403, "Cross-site terminal connections are refused.")
         return
@@ -796,6 +804,33 @@ async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: 
             ip=client_ip(ws),  # type: ignore[arg-type]
         )
         t = target_for(proj)
+    # Open terminals keep a sandbox slot busy for hours; a handful per person is plenty.
+    counter = f"tty-open:{p.user.id}"
+    r = valkey()
+    try:
+        opened = await r.incr(counter)
+        await r.expire(counter, 9 * 3600)  # longer than a terminal can live (SANDBOX_TTY_MAX_S)
+    except Exception:
+        opened = 0
+    if opened > MAX_TERMINALS_PER_USER:
+        with contextlib.suppress(Exception):
+            await r.decr(counter)
+        await _ws_fail(
+            ws, 4429, f"You already have {MAX_TERMINALS_PER_USER} terminals open. Close one first."
+        )
+        return
+    try:
+        await _terminal_session(ws, t, cols, rows)
+    finally:
+        if opened:
+            with contextlib.suppress(Exception):
+                await r.decr(counter)
+
+
+async def _terminal_session(ws: WebSocket, t: Target, cols: int, rows: int) -> None:
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
     sb = SandboxClient()
     await ws.accept()
     try:

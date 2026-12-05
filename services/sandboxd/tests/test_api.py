@@ -377,3 +377,62 @@ async def test_exec_whose_sandbox_vanished_reports_it(cfg, docker):
     res = await mgr.exec(PID, WID, ["python3", "big.py"])
     assert res.exit_code == 137 and res.killed == "the sandbox stopped"
     assert cfg.container_name(PID) in docker.removed
+
+
+# ---------------------------------------------------------------------------- hardening pass
+
+
+@pytest.mark.parametrize(
+    "ctl,want",
+    [
+        ({"rows": 40, "cols": 120}, (40, 120)),
+        ({"rows": -3, "cols": 0}, (5, 10)),
+        ({"rows": 10**9, "cols": 10**9}, (500, 1000)),
+        ({"rows": "x", "cols": 80}, None),
+        ({"rows": [1], "cols": 80}, None),
+        ({"rows": float("inf"), "cols": 80}, None),
+    ],
+)
+def test_resize_messages_are_bounded_and_junk_is_ignored(ctl, want):
+    from app.main import resize_size
+
+    assert resize_size({"type": "resize", **ctl}) == want
+
+
+@pytest.mark.asyncio
+async def test_forgotten_terminals_do_not_block_every_sandbox(cfg, docker):
+    mgr = Manager(cfg, docker)
+    p1, p2, p3 = (f"1111111{i}-2222-4333-8444-555555555555" for i in range(3))
+    await mgr.ensure(p1, WID)
+    await mgr.ensure(p2, WID)
+    n1, n2 = f"virelo-sbx-{p1}", f"virelo-sbx-{p2}"
+    for n in (n1, n2):  # each has an open terminal
+        mgr.active[n] += 1
+        mgr.ttys[n] += 1
+    mgr.last_used[n1] = time.time() - cfg.tty_idle_s - 60  # nobody typed in this one for a while
+    mgr.last_used[n2] = time.time()
+    await mgr.ensure(p3, WID)
+    assert n1 in docker.removed and n2 not in docker.removed
+    # A sandbox running a command (not just a terminal) is never stopped for room.
+    mgr.active[n2] += 1
+    mgr.last_used[n2] = time.time() - cfg.tty_idle_s - 60
+    mgr.active[f"virelo-sbx-{p3}"] = 1
+    from app.manager import Busy
+
+    with pytest.raises(Busy):
+        await mgr.ensure(p1, WID)
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_project_is_not_recreated_by_a_late_request(cfg, docker):
+    from app.spec import PolicyError
+
+    mgr = Manager(cfg, docker)
+    await mgr.ensure(PID, WID)
+    await mgr.delete_project(PID)
+    assert not cfg.project_dir(PID).exists()
+    with pytest.raises(PolicyError):
+        await mgr.ensure(PID, WID)
+    with pytest.raises(PolicyError):
+        await mgr.exec(PID, WID, ["ls"])
+    assert not cfg.project_dir(PID).exists()

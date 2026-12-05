@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 
 from virelo.api.deps import Principal, current_principal
@@ -549,7 +549,11 @@ async def create_project(
             ref = tpl["id"]
             preset = preset or tpl["preset"]
             timeline = tl.Timeline.model_validate(tpl["timeline"])
-        timeline = tl.fill(timeline, body.fills, body.texts)
+        try:
+            timeline = tl.fill(timeline, body.fills, body.texts)
+        except ValidationError as e:  # e.g. a text fill that leaves an overlay empty
+            msg = "; ".join(str(x.get("msg", "")).removeprefix("Value error, ") for x in e.errors()[:3])
+            raise HTTPException(422, f"The template could not be filled in: {msg}") from None
         await _check_timeline(s, ws_id, timeline)
         kit_id = body.brand_kit_id
         if kit_id == "default":

@@ -17,6 +17,13 @@ for a in "$@"; do case $a in
   -y|--yes) YES=1 ;; *) fail "unknown option: $a" ;; esac; done
 
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
+if (( PURGE )); then
+  # Deleting "everything under the data directory" is only safe when it really is one: never /, /srv, ...
+  # (What --purge-data keeps, backups/ and the backup password, still marks one.)
+  [[ $VIRELO_DATA_DIR == /?*/?* && $VIRELO_DATA_DIR != *..* ]] && {
+    [[ -f $VIRELO_DATA_DIR/config/virelo.env || -f $PASSFILE || -d $VIRELO_DATA_DIR/backups/restic ]]
+  } || fail "$VIRELO_DATA_DIR does not look like a Virelo data directory; nothing deleted"
+fi
 if (( PURGE && ! YES )); then
   what="$VIRELO_DATA_DIR (databases, files, secrets$( ((ALL)) && echo ', models AND backups, and the backup password'))"
   warn "This permanently deletes $what. It cannot be undone."
@@ -26,8 +33,8 @@ fi
 
 step "Stopping Virelo"
 systemctl disable --now virelo.service 2>/dev/null || true
-systemctl disable --now virelo-backup.timer 2>/dev/null || true
-rm -f /etc/systemd/system/virelo.service /etc/systemd/system/virelo-backup.{service,timer}
+systemctl disable --now virelo-backup.timer virelo-backup-verify.timer 2>/dev/null || true
+rm -f /etc/systemd/system/virelo.service /etc/systemd/system/virelo-backup{,-verify}.{service,timer}
 systemctl daemon-reload
 if [[ -r $VIRELO_ENV_FILE ]]; then
   down_args=(--remove-orphans); (( IMAGES )) && down_args+=(--rmi all)

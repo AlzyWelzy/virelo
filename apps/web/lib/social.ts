@@ -84,6 +84,7 @@ export type SocialPost = {
   link_url: string | null;
   media: MediaRef[];
   status: PostStatus;
+  version?: number;
   scheduled_at: string | null;
   dry_run: boolean;
   via_api: boolean;
