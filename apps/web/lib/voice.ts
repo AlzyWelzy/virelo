@@ -18,6 +18,14 @@ export type Engines = {
     max_text_chars: number;
     clone_ref_seconds: [number, number];
   };
+  /** Speech recognition: Whisper always, Qwen3-ASR when installed (older servers omit this). */
+  asr?: {
+    default: "whisper" | "qwen3";
+    whisper: boolean;
+    qwen3: boolean;
+    qwen3_languages: string[];
+    fallback: boolean;
+  };
 };
 
 export type ConsentTemplates = {

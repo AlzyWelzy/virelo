@@ -108,8 +108,11 @@ Memory grows with the length of the audio (about 40 MB per second of speech). Th
 allocator, about 6.4 GiB for the process. So the service reserves **6.5 GB** for any 1.7B variant
 (`NEED_MB`), plus a 512 MB margin (`SPEECH_QWEN_VRAM_MARGIN_MB`).
 
-The 0.6B models were not downloaded on the development server and are **not measured**. Their need,
-**4.5 GB**, is the 1.7B figure less the 2 GB difference in weights (1.83 GB against 3.86 GB in bf16).
+The 0.6B models, measured the same way on the live server (2026-12-05): **2.1 GB** allocated after loading
+(CustomVoice and Base alike) and a **3.3 GB** worker peak while generating 51 s of audio. Preset speech ran
+faster than real time (9.2 s of English in 8.9 s, 3.9 s of Chinese in 2.6 s). The service reserves
+**4.5 GB** for a 0.6B variant, which leaves room for the longest requests (memory grows with the length of
+the audio, as with 1.7B).
 
 Measure on your own hardware with `services/speech/scripts/qwen_measure.py` (run it in the speech container).
 It loads each variant in a worker, generates a sentence and a paragraph, and reports load time, allocator
@@ -262,8 +265,6 @@ Refusals:
 
 ## Limitations
 
-- The 0.6B models' GPU memory and speed were **not measured** (see [GPU memory](#gpu-memory)); the 1.7B
-  models were.
 - `qwen-tts` 0.1.1 needs `torchaudio` only for its 25 Hz tokenizer, which Virelo does not use. No torchaudio
   build matches PyTorch 2.14, so the worker installs a stub module in its place.
 - One Qwen3-TTS request at a time per speech service. Swapping between preset, design and clone reloads the
