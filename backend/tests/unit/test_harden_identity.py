@@ -505,3 +505,41 @@ async def test_me_hides_workspaces_until_the_second_factor(monkeypatch):
     monkeypatch.setattr(auth, "db_session", no_db)
     out = await auth.me(_request("GET"))
     assert out["mfa_verified"] is False and out["workspaces"] == [] and out["mfa_methods"] == ["totp"]
+
+
+# ---------------------------------------------------------------------------- admin list limits
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/admin/users", "/api/admin/outbox", "/api/admin/runs", "/api/admin/audit"]
+)
+def test_admin_lists_refuse_a_negative_limit(path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(admin.router, prefix="/api")
+    app.dependency_overrides[deps.superadmin] = lambda: None
+    r = TestClient(app).get(path, params={"limit": -1})
+    assert r.status_code == 422  # was a database error (LIMIT must not be negative): a 500
+
+
+async def test_password_change_and_totp_disable_are_rate_limited(monkeypatch):
+    keys: list[str] = []
+
+    async def limited(key, limit, window):
+        keys.append(key)
+        raise HTTPException(429, "Too many attempts.")
+
+    monkeypatch.setattr(auth, "rate_limit", limited)
+    u = SimpleNamespace(id=uuid.uuid4(), is_superadmin=False, totp_enabled=True)
+    p = deps.Principal(user=u, session=SimpleNamespace(id="s", mfa_verified=True))  # type: ignore[arg-type]
+    with pytest.raises(HTTPException) as e:
+        await auth.change_password(
+            auth.ChangePasswordIn(current_password="a" * 10, new_password="b" * 12), _request(), p
+        )
+    assert e.value.status_code == 429
+    with pytest.raises(HTTPException) as e:
+        await auth.totp_disable(auth.CodeIn(code="123456"), _request(), p)
+    assert e.value.status_code == 429
+    assert keys == [f"pw-change:{u.id}", f"mfa-disable:{u.id}"]

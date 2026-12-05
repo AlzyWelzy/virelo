@@ -484,6 +484,8 @@ async def change_password(
 ) -> dict:
     if p.via_api_key or p.session is None:
         raise HTTPException(403, "Change your password in the web app, not with an API key.")
+    # Each attempt checks the current password: limited, so a stolen session can't be used to guess it.
+    await rate_limit(f"pw-change:{p.user.id}", 10, 600)
     if problem := password_problem(body.new_password):
         raise HTTPException(400, problem)
     async with db_session() as s:
@@ -546,6 +548,7 @@ async def totp_disable(body: CodeIn, request: Request, p: Principal = Depends(cu
         raise HTTPException(403, "Turn off two-factor authentication in the web app, not with an API key.")
     if p.user.is_superadmin and not p.has_passkey:
         raise HTTPException(400, "Administrators must keep MFA enabled. Add a passkey first.")
+    await rate_limit(f"mfa-disable:{p.user.id}", 10, 600)  # no guessing the code from a stolen session
     async with db_session() as s:
         user = await s.get(User, p.user.id)
         if not user.totp_enabled or not await totp_ok(user, body.code):
@@ -578,12 +581,13 @@ async def list_sessions(p: Principal = Depends(current_principal)) -> list[dict]
 
 
 @router.post("/sessions/revoke-others")
-async def revoke_others(p: Principal = Depends(current_principal)) -> dict:
+async def revoke_others(request: Request, p: Principal = Depends(current_principal)) -> dict:
     async with db_session() as s:
         q = delete(Session).where(Session.user_id == p.user.id)
         if p.session:
             q = q.where(Session.id != p.session.id)
-        await s.execute(q)
+        ended = (await s.execute(q)).rowcount
+        await audit(s, "auth.sessions_revoked", actor=p.user.id, ip=client_ip(request), sessions=ended)
     return {"ok": True}
 
 

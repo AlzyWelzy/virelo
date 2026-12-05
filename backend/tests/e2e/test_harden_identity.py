@@ -225,6 +225,18 @@ def test_change_password_with_an_api_key_is_refused_cleanly(owner_db):
     assert r.status_code in (400, 403), r.text  # was a 500 (no session)
 
 
+def test_guessing_the_current_password_is_limited(owner_db):
+    c = login(make_user(owner_db, "pwguess")[0])
+    codes = [
+        c.post(
+            "/api/auth/password/change",
+            json={"current_password": f"wrong-{i}-xxxx", "new_password": PW + "-n"},
+        ).status_code
+        for i in range(11)
+    ]
+    assert codes[-1] == 429 and set(codes[:10]) == {400}, codes
+
+
 def test_change_password_ends_other_sessions_only(owner_db):
     email, _, _ = make_user(owner_db, "chpw")
     a, b = login(email), login(email)
@@ -540,6 +552,9 @@ def test_admin_user_actions_and_self_protection(owner_db):
         "/api/admin/users", json={"email": f"e2e-inv-{uuid.uuid4().hex[:6]}@{DOMAIN}", "name": "n" * 300}
     )
     assert r.status_code == 422, r.text
+    # bad list parameters are a 422, not a database error
+    for path in ("/api/admin/users", "/api/admin/outbox", "/api/admin/runs", "/api/admin/audit"):
+        assert admin.get(path, params={"limit": -1}).status_code == 422, path
     # audit entries without secrets
     log = admin.get("/api/admin/audit", params={"action": "admin.user_quotas", "limit": 5}).json()
     assert log and log[0]["target_id"] == str(uid)

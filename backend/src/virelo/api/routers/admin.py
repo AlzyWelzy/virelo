@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, StringConstraints
 from sqlalchemy import delete, func, or_, select, update
 
@@ -52,7 +52,11 @@ router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(supera
 
 
 @router.get("/users")
-async def list_users(status: UserStatus | None = None, q: str = "", limit: int = 200) -> list[dict]:
+async def list_users(
+    status: UserStatus | None = None,
+    q: str = Query(default="", max_length=320),
+    limit: int = Query(default=200, ge=1),
+) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = select(User).order_by(User.created_at.desc()).limit(min(limit, 1000))
         if status:
@@ -285,7 +289,7 @@ async def put_signup_settings(
 
 
 @router.get("/outbox")
-async def outbox(limit: int = 100) -> list[dict]:
+async def outbox(limit: int = Query(default=100, ge=1)) -> list[dict]:
     async with db_session(is_admin=True) as s:
         rows = (
             await s.scalars(
@@ -333,7 +337,9 @@ async def resend(outbox_id: uuid.UUID, p: Principal = Depends(superadmin)) -> di
 
 
 @router.get("/runs")
-async def recent_runs(limit: int = 100, status: RunStatus | None = None) -> list[dict]:
+async def recent_runs(
+    limit: int = Query(default=100, ge=1), status: RunStatus | None = None
+) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = (
             select(Run, User.email)
@@ -365,7 +371,9 @@ async def recent_runs(limit: int = 100, status: RunStatus | None = None) -> list
 
 
 @router.get("/audit")
-async def audit_log(limit: int = 200, action: str = "") -> list[dict]:
+async def audit_log(
+    limit: int = Query(default=200, ge=1), action: str = Query(default="", max_length=100)
+) -> list[dict]:
     async with db_session(is_admin=True) as s:
         stmt = (
             select(AuditLog, User.email)
