@@ -146,6 +146,8 @@ allowed only for hosts on that list.
 - **Limits** are checked when a post is scheduled and again just before sending. A post over an account's
   daily limit or minimum gap waits in the queue with a note. Posts being sent to the same account at that
   moment count as sent, so several posts due at once cannot together exceed the limit or the gap.
+  A post waiting like this (or held by the kill switch) can still be unscheduled, back to a draft, as long as
+  nothing has been sent to any of its accounts yet.
 - **Tokens** are refreshed in advance by a schedule that runs every 30 minutes
   (`virelo-social-token-refresh`), and again just before publishing if they expire within 5 minutes.
   Refresh is serialised per account, so rotating refresh tokens are never used twice.
