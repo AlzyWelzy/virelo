@@ -41,6 +41,7 @@ Publishers can change a card; check it again before you rely on it.
 | Model | Hugging Face repo @ commit | Role | Licence | Notes |
 | --- | --- | --- | --- | --- |
 | Gemma 4 26B-A4B, AWQ INT4 | `cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4` @ `7637300` (base `google/gemma-4-26B-A4B-it-qat-q4_0-unquantized`, from `google/gemma-4-26B-A4B-it`) | Alternative chat model in GPU mode | Apache-2.0 | Licence read from the quantisation's card and Google's base model card; the card links Google's Gemma 4 licence page, which is Apache 2.0. Not gated. About 17.2 GB. |
+| Qwen3-ASR 1.7B | `Qwen/Qwen3-ASR-1.7B` @ `7278e1e` | Optional speech-to-text engine (`VIRELO_ASR_ENGINE=qwen3`, or `engine` per job); Whisper stays the default and the fallback | Apache-2.0 | Licence read from the model card on 2026-12-05. Not gated. About 4.7 GB. More accurate than Whisper large-v3-turbo, above all in Hindi; see [MODEL_REGISTRY.md](MODEL_REGISTRY.md#speech-to-text) and [docs/models.md](docs/models.md#speech-to-text-whisper-or-qwen3-asr). |
 
 The image, video and speech models are downloaded by `services/comfyui/scripts/pull-models.sh` and
 `services/speech/scripts/pull-models.sh`, or one by one from the admin console (Models → Install), each pinned
@@ -54,7 +55,8 @@ is only possible from a voice profile whose speaker consented; see [docs/VOICE.m
 | --- | --- | --- | --- |
 | Qwen3.8-27B, AWQ INT4 quantisation | `cyankiwi/Qwen3.8-27B-AWQ-INT4` (base `Qwen/Qwen3.8-27B`) | Apache-2.0 (quant and base model, per their model cards) | Rejected for a single 24 GB L4: too slow and too little room for context. Measurements in [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
 | gpt-oss-120b | `openai/gpt-oss-120b` | Apache-2.0 | Too large for the reference server (65.8 GB of weights, 64 GB of RAM). See [MODEL_REGISTRY.md](MODEL_REGISTRY.md). |
-| Qwen3-ASR 1.7B and 0.6B | `Qwen/Qwen3-ASR-1.7B` @ `7278e1e`, `Qwen/Qwen3-ASR-0.6B` @ `5eb1441` | Apache-2.0 | Compared with Whisper large-v3-turbo: more accurate, above all in Hindi; a candidate replacement, not integrated yet. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#speech-to-text). |
+| Qwen3-ASR 0.6B | `Qwen/Qwen3-ASR-0.6B` @ `5eb1441` | Apache-2.0 | Less accurate than Qwen3-ASR-1.7B except in English; 1.7B is the optional engine. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#speech-to-text). |
+| Qwen3-ForcedAligner 0.6B | `Qwen/Qwen3-ForcedAligner-0.6B` | Apache-2.0 | Not used: timestamps for 11 languages only (not Hindi). Subtitle cues come from voice activity detection instead. |
 | Qwen3-Embedding-0.6B | `Qwen/Qwen3-Embedding-0.6B` @ `97b0c61` | Apache-2.0 | Worse than BGE-M3 on multilingual retrieval. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#search-embeddings-and-reranking). |
 | Qwen3-Reranker-0.6B (sequence-classification conversion) | `tomaarsen/Qwen3-Reranker-0.6B-seq-cls` @ `6a5829f` (from `Qwen/Qwen3-Reranker-0.6B`) | Apache-2.0 | Slightly better than bge-reranker-v2-m3, but Virelo's reranking server (TEI 1.10) cannot run it. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md#search-embeddings-and-reranking). |
 

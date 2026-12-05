@@ -40,7 +40,7 @@ key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 | embed, rerank (GPU profile); embed-cpu, rerank-cpu (CPU profile) | `ghcr.io/huggingface/text-embeddings-inference` (`TEI_GPU_VERSION`, chosen by the installer for the GPU's architecture, default `89-1.10.0`; `TEI_CPU_VERSION`, default `cpu-1.10.0`) | huggingface/text-embeddings-inference | Apache-2.0 (GPU image: see note on CUDA below) |
 | searxng | `searxng/searxng` (`SEARXNG_VERSION`, default `2026.12.3-44427d4a8`) | searxng/searxng | **AGPL-3.0-or-later** |
 | comfyui (GPU profile) | `virelo/comfyui:0.47.2`, built from `services/comfyui` | Comfy-Org/ComfyUI v0.47.2 | **GPL-3.0** (see note below) |
-| speech (GPU profile) | `virelo/speech:0.1.0`, built from `services/speech` | hexgrad/kokoro, SYSTRAN/faster-whisper, OpenNMT/CTranslate2, QwenLM/Qwen3-TTS (`qwen-tts`) | Apache-2.0 (kokoro, qwen-tts), MIT (faster-whisper, CTranslate2, misaki); the image also contains espeak-ng (**GPL-3.0-or-later**) and python-soxr (**LGPL-2.1-or-later**, see note below) |
+| speech (GPU profile) | `virelo/speech:0.1.0`, built from `services/speech` | hexgrad/kokoro, SYSTRAN/faster-whisper, OpenNMT/CTranslate2, QwenLM/Qwen3-TTS (`qwen-tts`), QwenLM/Qwen3-ASR (`qwen-asr`) | Apache-2.0 (kokoro, qwen-tts, qwen-asr), MIT (faster-whisper, CTranslate2, misaki); the image also contains espeak-ng (**GPL-3.0-or-later**) and python-soxr (**LGPL-2.1-or-later**, see note below) |
 | prometheus | `prom/prometheus:v3.16.0` | prometheus/prometheus | Apache-2.0 |
 | node-exporter | `prom/node-exporter:v1.13.1` | prometheus/node_exporter | Apache-2.0 |
 | dcgm-exporter (GPU profile) | `nvidia/dcgm-exporter` (`DCGM_EXPORTER_VERSION`, default `4.10.0`) | NVIDIA/dcgm-exporter, NVIDIA/DCGM | Apache-2.0 (see note on CUDA below) |
@@ -68,8 +68,9 @@ Notes:
   `espeakng-loader` package; Kokoro's phonemizer loads it as a fallback for
   words its English dictionary lacks and for non-English text. The speech
   service's own code is AGPL-3.0-or-later, which is compatible.
-- **Qwen3-TTS** runs in its own Python environment inside the speech image (`/opt/qwen`, from
-  `services/speech/requirements-qwen.txt`): `qwen-tts` 0.1.1 (Apache-2.0) with transformers 4.57.3,
+- **Qwen3-TTS and Qwen3-ASR** run in their own Python environment inside the speech image (`/opt/qwen`, from
+  `services/speech/requirements-qwen.txt`): `qwen-tts` 0.1.1 and `qwen-asr` 0.0.6 (Apache-2.0) with
+  transformers 4.57.3,
   accelerate 1.12.0, tokenizers 0.22.2, huggingface-hub 0.36.2 and msgpack (Apache-2.0); librosa (ISC);
   numba, scipy, scikit-learn, soundfile, sox, pooch, psutil, pycparser, threadpoolctl, lazy-loader
   (BSD-3-Clause); decorator (BSD-2-Clause); llvmlite (BSD-2-Clause and Apache-2.0 WITH LLVM-exception);

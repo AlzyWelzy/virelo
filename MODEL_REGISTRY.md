@@ -65,8 +65,9 @@ character error rate for Chinese. Lower is better.
 | Model | Licence | Weights | English WER | Hindi WER | German WER | Chinese CER | Decision |
 |-------|---------|---------|-------------|-----------|------------|-------------|----------|
 | Whisper large-v3-turbo (`mobiuslabsgmbh/faster-whisper-large-v3-turbo`, float16, through Virelo's speech service) | MIT | 1.6 GB | 2.17 % | 37.1 % | 3.85 % | 7.50 % | **Default** |
-| Qwen/Qwen3-ASR-1.7B (bf16, transformers) | Apache-2.0 | 4.4 GB; 4.7 GB GPU peak | 2.04 % | **18.8 %** | **3.03 %** | **5.97 %** | Better on every language; **candidate replacement**, not integrated |
-| Qwen/Qwen3-ASR-0.6B (bf16, transformers) | Apache-2.0 | 1.8 GB; 1.9 GB GPU peak | **1.91 %** | 25.1 % | 5.13 % | 6.18 % | Better than Whisper except on German; not integrated |
+| Qwen/Qwen3-ASR-1.7B (bf16, transformers, whole clips) | Apache-2.0 | 4.4 GB; 4.7 GB GPU peak | 2.04 % | 18.8 % | 3.03 % | 5.97 % | Better on every language |
+| Qwen/Qwen3-ASR-1.7B through Virelo's speech service (`engine=qwen3`: voice-activity segments, 1 s of silence around each) | Apache-2.0 | as above | **1.40 %** | **18.1 %** | **2.91 %** | **5.28 %** | **Optional engine** ([docs/models.md](docs/models.md#speech-to-text-whisper-or-qwen3-asr)) |
+| Qwen/Qwen3-ASR-0.6B (bf16, transformers, whole clips) | Apache-2.0 | 1.8 GB; 1.9 GB GPU peak | 1.91 % | 25.1 % | 5.13 % | 6.18 % | Worse than 1.7B except in English; not offered |
 
 Notes:
 - Hindi is the clear difference. Whisper writes Hindi phonetically and often misspells it ("सुरुबात" for
@@ -75,13 +76,16 @@ Notes:
   point (English).
 - Truncated transcripts (under 85 % of the reference length) were equally rare for all three systems (3–4
   clips, mostly the same ones), so the comparison is not skewed by output limits.
-- Speed is not comparable here: Whisper ran in Virelo's tuned CTranslate2 service (22–44× real time), Qwen3-ASR
-  with plain transformers, one clip at a time (1.7B: 5–22×, 0.6B: 8–34×; Hindi slowest). Qwen3-ASR also has a
-  vLLM backend.
-- To replace Whisper, the speech service would need a Qwen3-ASR engine, and subtitles (`.srt`/`.vtt`) need
-  segment timestamps, which Qwen3-ASR only provides with its separate forced-alignment model
-  (`Qwen/Qwen3-ForcedAligner-0.6B`, not tested). The consent check for voice cloning also transcribes with
-  Whisper.
+- Speed: Whisper 22–44× real time in Virelo's CTranslate2 service; Qwen3-ASR-1.7B 5–20× through the same
+  service (Hindi slowest; one clip per request, so batching does not help here) and 20× on a 295-second
+  recording in four languages (24 segments, batched). Qwen3-ASR also has a vLLM backend, not used.
+- Segments: Qwen3-ASR gives no timestamps, and `Qwen/Qwen3-ForcedAligner-0.6B` supports 11 languages (not
+  Hindi), so the speech service cuts audio at pauses (Silero VAD, at most 20 s per segment) and uses each
+  segment as a subtitle cue. Cut tightly at the speech, Qwen3-ASR spelt numbers out ("सत्तर" for "70",
+  "一百五十" for "150") and made more errors (Hindi 19.5 %, German 3.73 %, Chinese 7.22 %); with 1 s of
+  silence added around each segment it matched or beat whole clips in every language (table above).
+- Voice-profile checks (reference recording, spoken consent phrase) stay on Whisper: it is always loaded,
+  and the consent threshold was calibrated on its transcripts.
 
 ## Search (embeddings and reranking)
 

@@ -91,7 +91,7 @@ Problems: [TROUBLESHOOTING.md](TROUBLESHOOTING.md#gpus-and-cdi).
 | --- | --- | --- |
 | `llm` (vLLM, the chat model) | one GPU, default `0` | `VIRELO_LLM_GPU` |
 | `embed` (BGE-M3), `rerank` (bge-reranker-v2-m3) | one GPU, default `1` in `compose.yaml` | `VIRELO_MEDIA_GPU` |
-| `comfyui` (images, video), `speech` (Kokoro, Whisper) | the media GPU | `VIRELO_MEDIA_GPU` |
+| `comfyui` (images, video), `speech` (Kokoro, Whisper; Qwen3-TTS and Qwen3-ASR on demand) | the media GPU | `VIRELO_MEDIA_GPU` |
 | `dcgm-exporter` (GPU metrics) | all | |
 
 `install.sh` (and `update.sh`, which runs it) sets these on **every run**,

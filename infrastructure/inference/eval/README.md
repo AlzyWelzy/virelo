@@ -19,14 +19,16 @@ infrastructure/inference/eval/run.sh clean
 ```
 
 - The evaluation container and the TEI containers run on GPU `$EVAL_GPU` (default 1), on their own
-  `virelo-eval` network. Only the Whisper step joins `virelo_backend`, to call the real speech service.
+  `virelo-eval` network. Only the speech-service steps join `virelo_backend`, to call the real speech service.
 - `asr`: 40 LibriSpeech test-clean clips (English) and 40 FLEURS test clips each for Hindi, German and
-  Chinese. WER after Unicode normalisation with punctuation removed; CER for Chinese.
+  Chinese. WER after Unicode normalisation with punctuation removed; CER for Chinese. Qwen3-ASR runs twice:
+  directly on whole clips, and through the speech service (`service-qwen3`, needs Qwen3-ASR-1.7B installed),
+  which is what Virelo users get.
 - `search`: MIRACL (MTEB hard-negatives dev set, up to 200 queries each) in English, German, Hindi and
   Chinese, and SciFact. nDCG@10. The rerankers re-order BGE-M3's top 20: a simpler version of
   Virelo's knowledge search, which reranks up to 40 candidates from dense and keyword search
   combined and keeps 8.
 - TEI 1.10 cannot serve Qwen3-Reranker (a Qwen3 classifier), so `search` scores it with transformers in
   the evaluation container; its speed is not comparable with the TEI reranker's.
-- Speed figures are for these scripts, not for a tuned deployment: Qwen3-ASR runs with transformers, one
-  clip at a time, while Whisper runs in Virelo's CTranslate2 service.
+- Speed figures: one clip per request or call, so neither engine batches. Whisper runs on CTranslate2,
+  Qwen3-ASR on transformers.

@@ -150,6 +150,54 @@ While the model server restarts, Virelo's automatic recovery may restart it
 again if it is stopped rather than restarted. For a longer swap, add a
 maintenance window for `llm` first (admin console, **Ops → Maintenance**).
 
+## Speech to text: Whisper or Qwen3-ASR
+
+Transcription (`speech.transcribe`, and the speech service's `/v1/asr`) has
+two engines:
+
+- **Whisper large-v3-turbo** (MIT), the default. It is always loaded, covers
+  about 100 languages and is about 20–40 times faster than real time.
+- **Qwen3-ASR-1.7B** (Apache-2.0), optional. It covers 30 languages and is
+  more accurate: through Virelo's own speech service, word error rate in
+  Hindi was 18.1 % against Whisper's 37.1 %, with smaller gains in German,
+  Chinese and English ([MODEL_REGISTRY.md](../MODEL_REGISTRY.md#speech-to-text)).
+  It is slower (5–20 times real time; the first request after an idle
+  period also waits a few seconds for the model to load) and needs about
+  6.5 GB of free memory on the media GPU while it is loaded.
+
+To make Qwen3-ASR the default:
+
+1. Install `qwen3-asr-1.7b` from the admin console (**Models → Install**),
+   or with `virelo-cli models pull Qwen/Qwen3-ASR-1.7B` (above).
+2. Set `VIRELO_ASR_ENGINE=qwen3` in `/srv/virelo/config/virelo.env`
+   (`sudoedit`).
+3. Recreate the speech service: `./infrastructure/install/stack.sh up speech`.
+   `GET /health` on the speech service then shows `"default_engine": "qwen3"`.
+
+A single job can also ask for an engine: `{"audio_asset_id": ..., "engine":
+"qwen3"}` (or `"whisper"`).
+
+When Qwen3-ASR cannot take a request, Whisper transcribes it instead, so a
+transcription never fails because of the engine: the model is not
+installed, the GPU lacks free memory, the Qwen worker is busy generating
+speech for more than 30 seconds, or the language is one Qwen3-ASR does not
+support. The result's provenance then records `whisper-large-v3-turbo` and
+the reason (`fallback`). `SPEECH_ASR_FALLBACK=false` turns this off
+(requests fail with `409`, `422` or `503` instead).
+
+Qwen3-ASR shares a worker process with Qwen3-TTS, which holds one model at
+a time: switching between transcription and Qwen3 voices loads the other
+model (a few seconds). The worker stops after five idle minutes and returns
+its GPU memory. Voice-profile checks (the reference recording and the
+spoken consent phrase) always use Whisper.
+
+Qwen3-ASR gives no timestamps of its own, and its separate forced aligner
+supports only 11 languages (not Hindi). Virelo therefore cuts the audio at
+pauses with voice activity detection into segments of at most 20 seconds
+(`SPEECH_QWEN_ASR_SEGMENT_SECONDS`), transcribes them in batches, and uses
+each segment as one subtitle cue. Cues are coarser than Whisper's: one cue
+can be a few sentences long.
+
 ## Evaluated and not adopted
 
 `cyankiwi/Qwen3.8-27B-AWQ-INT4` (an AWQ INT4 quantisation of
@@ -167,9 +215,11 @@ Speech and search models were compared with newer Qwen3 models on public
 test sets ([MODEL_REGISTRY.md](../MODEL_REGISTRY.md#speech-to-text)):
 
 - **Qwen3-ASR-1.7B** transcribes more accurately than Whisper
-  large-v3-turbo, roughly halving the word error rate in Hindi (18.8 % vs
-  37.1 %). It is a candidate to replace Whisper, but the speech service does
-  not run it yet: subtitles also need its separate timestamp model.
+  large-v3-turbo, roughly halving the word error rate in Hindi. It is now an
+  optional engine ([above](#speech-to-text-whisper-or-qwen3-asr)); Whisper
+  stays the default because it is faster, covers more languages and is
+  always loaded. Qwen3-ASR-0.6B was less accurate than 1.7B everywhere
+  except English and is not offered.
 - **Qwen3-Embedding-0.6B** retrieves worse than BGE-M3 in English, German,
   Hindi and Chinese, so BGE-M3 stays.
 - **Qwen3-Reranker-0.6B** ranks slightly better than bge-reranker-v2-m3

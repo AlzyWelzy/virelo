@@ -45,7 +45,7 @@ tested end to end but the web pages were not yet checked in a browser.
 | **Chat** with a local model (`gpt-oss-20b` on vLLM), streamed live, tools: web search (self-hosted SearXNG), browsing, calculator, URL fetch with an SSRF guard | Verified |
 | **Knowledge bases**: uploads (resumable), parsing, BGE-M3 embeddings, hybrid search with reranking, cited answers | Verified |
 | **Agents**: 7 specialists with hard limits on delegation, custom agents and departments, tool registry with risk levels and approvals, evaluation lab | Verified (API) |
-| **Media**: image generation (FLUX.1-schnell, Qwen-Image), instruction editing (FLUX.2 klein), upscaling, text- and image-to-video (Wan 2.2), speech to text (Whisper large-v3-turbo), text to speech (Kokoro) | Verified on 2x L4 |
+| **Media**: image generation (FLUX.1-schnell, Qwen-Image), instruction editing (FLUX.2 klein), upscaling, text- and image-to-video (Wan 2.2), speech to text (Whisper large-v3-turbo; Qwen3-ASR optional), text to speech (Kokoro; Qwen3-TTS optional) | Verified on 2x L4 |
 | **Video editor**: timeline, trims, transitions, audio ducking, subtitles, 13 platform presets, brand kits, templates (FFmpeg on the CPU) | Verified (API) |
 | **Coding**: projects in gVisor sandboxes with no network by default, files, git, terminal, optional GitHub, a coding agent | Verified (API) |
 | **Automations**: visual workflows with triggers, approvals and secrets, on Temporal | Verified (API) |

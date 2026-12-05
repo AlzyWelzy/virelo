@@ -168,10 +168,11 @@ httpcore BSD-3-Clause, idna BSD-3-Clause, certifi MPL-2.0, sniffio MIT OR Apache
 PSF-2.0, annotated-types MIT, pydantic-core MIT, click BSD-3-Clause). Tests only: pytest 9.2.0 (MIT),
 pytest-asyncio 1.5.0 (Apache-2.0).
 
-## Speech service Qwen3-TTS environment (services/speech/requirements-qwen.txt)
+## Speech service Qwen3 environment (services/speech/requirements-qwen.txt)
 
 Installed into `/opt/qwen` in the speech image, exact versions, next to the main speech environment (whose
-torch, numpy and other packages it shares). Direct: qwen-tts 0.1.1 (Apache-2.0), transformers 4.57.3
+torch, numpy and other packages it shares). Direct: qwen-tts 0.1.1 (Apache-2.0), qwen-asr 0.0.6 (Apache-2.0,
+installed without its dependencies; the ones it uses are listed here), transformers 4.57.3
 (Apache-2.0), accelerate 1.12.0 (Apache-2.0), librosa 1.0.1 (ISC), soundfile 0.14.0 (BSD-3-Clause), sox 1.5.0
 (BSD-3-Clause), einops 0.8.2 (MIT), onnxruntime 1.32.0 (MIT, shared with the main environment). Their
 dependencies: tokenizers 0.22.2, huggingface-hub 0.36.2, msgpack 1.2.4 (Apache-2.0); numba 0.68.1, scipy 1.18.1,

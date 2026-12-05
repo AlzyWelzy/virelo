@@ -9,6 +9,24 @@ version they lead to.
 
 ## [Unreleased]
 
+### Added
+
+- Qwen3-ASR-1.7B as an optional speech-to-text engine (Apache-2.0, 30 languages), in the speech service's
+  Qwen worker. Install `qwen3-asr-1.7b` from the model catalog, then choose it per job (`engine: "qwen3"` on
+  `speech.transcribe`) or as the default (`VIRELO_ASR_ENGINE=qwen3`). Whisper stays the default and
+  transcribes instead whenever Qwen3-ASR cannot (not installed, no GPU memory, busy, unsupported language);
+  the result's provenance records the engine that ran and why. On public test clips it halved Whisper's
+  word error rate in Hindi (18.1 % vs 37.1 %) and was better in English, German and Chinese. Subtitle cues
+  come from voice activity detection. See `docs/models.md`.
+- `infrastructure/inference/eval`: the ASR comparison also runs through the speech service with either
+  engine (`asr_eval.py service whisper|qwen3`).
+
+### Changed
+
+- `speech.transcribe` transcribes once and builds the `.srt` and `.vtt` files from that transcript,
+  instead of transcribing three times.
+- Voice-profile checks always transcribe with Whisper, whatever the default engine.
+
 ## [0.1.0] - 2026-12-05
 
 First public version: milestones M1 to M7.

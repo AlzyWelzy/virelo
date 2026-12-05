@@ -139,8 +139,8 @@ Compared on GPU 1 on 2026-12-05 with `infrastructure/inference/eval` (public tes
 
 | Model | Status | Result |
 |-------|--------|--------|
-| Qwen/Qwen3-ASR-1.7B vs Whisper large-v3-turbo (in use) | MEASURED, **not integrated** | Word error rate, 40 clips per language: Hindi 18.8 % vs 37.1 %, German 3.03 % vs 3.85 %, Chinese (CER) 5.97 % vs 7.50 %, English 2.04 % vs 2.17 %. 4.7 GB GPU peak. Integrating it needs a Qwen3-ASR engine in the speech service and a forced aligner for subtitle timestamps (not tested). |
-| Qwen/Qwen3-ASR-0.6B | MEASURED, not integrated | Hindi 25.1 %, German 5.13 %, Chinese 6.18 %, English 1.91 %; 1.9 GB GPU peak. |
+| Qwen/Qwen3-ASR-1.7B vs Whisper large-v3-turbo (default) | VERIFIED, **optional engine** | Through the speech service (`engine=qwen3`), word error rate, 40 clips per language: Hindi 18.1 % vs 37.1 %, German 2.91 % vs 3.85 %, Chinese (CER) 5.28 % vs 7.50 %, English 1.40 % vs 2.17 %. 5–20× real time. Verified on the server: subtitles from voice-activity segments, fallback to Whisper (unsupported language), language detection, a 295 s four-language recording, `speech.transcribe` with `engine`, and the e2e tests. NOT VERIFIED: Qwen3-ASR as the server default (`VIRELO_ASR_ENGINE=qwen3`; the live install keeps Whisper), audio near the 30-minute limit. |
+| Qwen/Qwen3-ASR-0.6B | MEASURED, not offered | Hindi 25.1 %, German 5.13 %, Chinese 6.18 %, English 1.91 %; 1.9 GB GPU peak. |
 | Qwen/Qwen3-Embedding-0.6B vs BGE-M3 (in use) | MEASURED, **not adopted** | nDCG@10 mean 57.1 vs 59.6: worse on MIRACL in all four languages (Hindi 50.9 vs 60.3), better only on SciFact (69.6 vs 62.9). |
 | Qwen3-Reranker-0.6B vs bge-reranker-v2-m3 (in use) | MEASURED, **not adopted** | nDCG@10 mean 67.3 vs 65.8 reranking BGE-M3's top 20 (better in German, Hindi, Chinese and SciFact, slightly worse in English). TEI 1.10 cannot serve it, so it was scored with transformers. |
 

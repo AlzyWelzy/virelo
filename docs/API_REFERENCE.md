@@ -141,7 +141,7 @@ for edits, upscales, image-to-video and transcripts, `parent_id` pointing at the
 | `video.generate` | gpu1-media | `prompt`, `seconds` (0.5–5), `fps`, `orientation`, `steps`, `seed`; `image_asset_id` to animate an image | `asset_ids` (MP4) |
 | `speech.tts` | gpu1-speech | `text`, `engine` (`kokoro` or `qwen3`), `voice`, `speed`, `lang`, `name`; Qwen3-TTS: one of `speaker` (+ `style`), `voice_description`, `voice_profile_id`, and `seed` ([VOICE.md](VOICE.md#generating-speech)) | `asset_ids` (WAV), `duration_s` |
 | `voice.prepare` | gpu1-speech | started by `POST /workspaces/{ws}/voice-profiles`; checks the reference and consent recordings | the profile's `status` (`ready` or `rejected`) |
-| `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles` | `.txt`, `.srt` and `.vtt` assets, `text`, `language` |
+| `speech.transcribe` | gpu1-speech | `audio_asset_id`, `language`, `subtitles`, `engine` (`whisper` or `qwen3`; default: the server's, [models.md](models.md#speech-to-text-whisper-or-qwen3-asr)) | `.txt`, `.srt` and `.vtt` assets (provenance `model`: the engine that ran, and `fallback` if Qwen3-ASR was asked for but Whisper ran), `text`, `language` |
 | `video.render` | cpu-media (every install) | a video project's timeline and presets; started by `POST /video-projects/{id}/render` | `asset_ids` (MP4, H.264/AAC) |
 | `image.brand` | cpu-media (every install) | `image_asset_id`, `brand_kit_id`, `position` | `asset_ids` (PNG) |
 

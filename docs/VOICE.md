@@ -21,7 +21,8 @@ This page is for operators (first part) and API users (second part).
 ### What runs where
 
 Qwen3-TTS runs inside the existing **speech** service (`services/speech`) on the media GPU (GPU 1), next to
-Kokoro and Whisper. It does not get a container of its own.
+Kokoro and Whisper. It does not get a container of its own. The same worker process also runs the optional
+Qwen3-ASR transcription engine, one model at a time ([docs/models.md](models.md#speech-to-text-whisper-or-qwen3-asr)).
 
 - It runs in a separate worker process (`app/qwen_worker.py`) with its own Python environment, `/opt/qwen`.
   `qwen-tts` 0.1.1 pins `transformers==4.57.3`, but Kokoro needs transformers 5. The `/opt/qwen` environment
