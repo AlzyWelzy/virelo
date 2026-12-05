@@ -145,6 +145,13 @@ def _scheme_allowed(scheme: str, kind: Kind, host: str) -> None:
         )
 
 
+def require_https_unless_private(u: httpx.URL, *, private: bool) -> None:
+    """The scheme half of the rule, for callers that decide "private" themselves (social servers an
+    administrator allowed by name): https:// for a public host, http:// only for a private one.
+    Raises :class:`OutboundRefused` (a ValueError)."""
+    _scheme_allowed(u.scheme, "lan" if private else "public", u.host)
+
+
 async def check_outbound_url(url: str, *, max_length: int = 2000) -> str:
     """Validate a user-configured outbound URL when it is saved and again before it is used.
 

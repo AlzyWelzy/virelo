@@ -136,11 +136,13 @@ monitor never lifts a pause it did not set. Thresholds: `VIRELO_OPS_DISK_PAUSE_P
   open, once on escalation, and once when an incident that was emailed about resolves. Warnings are emailed
   only with `VIRELO_OPS_ALERT_EMAIL_WARNINGS=true`. At most 12 alerts per hour (most important first).
   Each alert has a de-duplication key (`ops_alerts`), so retries and restarts of the worker never send twice.
-* **Webhook (optional, off by default)**: one HTTPS endpoint configured on the Service status page
-  (`http://` to a public host is refused with a 422: alerts never cross the internet in clear text). The URL
-  is stored encrypted (it often contains a token) and never shown again, only its host. Requests go through
-  the same SSRF-safe transport as web research and workspace webhooks: private, internal and link-local
-  addresses are refused at connect time (also after DNS rebinding) and redirects are not followed. Bodies are
+* **Webhook (optional, off by default)**: one endpoint configured on the Service status page, under the
+  same rule as workspace webhooks (`virelo.security.outbound`): `https://` for a public host (`http://` to a
+  public host is refused with a 422: alerts never cross the internet in clear text), `http://` allowed only
+  for a host on your local network (RFC 1918 or unique-local IPv6). The URL is stored encrypted (it often
+  contains a token) and never shown again, only its host. Loopback, link-local, metadata and Virelo's own
+  container networks are refused at connect time too (also after DNS rebinding), a stored `http://` URL to a
+  public host is refused when an alert is sent, and redirects are not followed. Bodies are
   signed exactly like workspace webhooks (`Virelo-Signature: t=<unix>,v1=<HMAC-SHA256(secret,
   "<t>.<body>")>`, see `docs/WEBHOOKS.md`). Formats: `json` (`{"type": "ops.alert", "alert": {kind,
   subject}, "incident": {...}}`) or `chat` (`{"text": "..."}` for Slack-compatible incoming webhooks).
