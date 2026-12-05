@@ -38,9 +38,8 @@ offsite_restic() {
     local line key val
     while IFS= read -r line || [[ -n $line ]]; do
       [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
-      key=${line%%=*}; val=${line#*=}
+      key=${line%%=*}; val=$(kv_unquote "${line#*=}")
       [[ $key =~ $OFFSITE_KEYS ]] || { warn "ignoring unknown setting '$key' in $OFFSITE_ENV"; continue; }
-      val=${val#\"}; val=${val%\"}; val=${val#\'}; val=${val%\'}
       export "$key=$val"
     done <"$OFFSITE_ENV"
     export RESTIC_REPOSITORY=$VIRELO_OFFSITE_REPO RESTIC_PASSWORD_FILE=$OFFSITE_PASSFILE

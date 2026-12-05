@@ -125,7 +125,7 @@ machine: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) and
 
 ```sh
 sudo ./restore.sh --list          # list snapshots
-sudo ./restore.sh latest          # restore the newest snapshot (asks you to type RESTORE)
+sudo ./restore.sh latest          # restore this machine's newest snapshot (asks you to type RESTORE; --host NAME for another machine's)
 sudo ./restore.sh --yes 1a2b3c4d  # restore a specific snapshot without asking (flags in any order)
 ```
 

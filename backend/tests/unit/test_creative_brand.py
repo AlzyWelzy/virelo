@@ -206,6 +206,11 @@ async def test_image_generate_applies_brand_prompt_and_logo(monkeypatch):
     monkeypatch.setattr(service, "image_branding", fake_branding)
     monkeypatch.setattr(media, "_comfy", fake_comfy)
     monkeypatch.setattr(media, "_store_comfy", fake_store)
+
+    async def nothing_stored(ctx, slot):
+        return None
+
+    monkeypatch.setattr(media, "_stored", nothing_stored)
     ctx = JobContext(
         job_id=uuid.uuid4(), workspace_id=uuid.uuid4(), user_id=uuid.uuid4(), kind="image.generate", input={}
     )

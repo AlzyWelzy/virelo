@@ -1316,11 +1316,16 @@ async def _apply_brand_kit(
             f"Brand kit {it.name}: add these files yourself: {', '.join(it.missing_files)}."
         )
     if target is not None:
+        from virelo.creative.service import delete_objects_on_commit, drop_unused_fonts, font_ids
+
+        old_fonts = font_ids(target.fonts)
         target.style, target.fonts = style, fonts
         for k, v in files.items():
             setattr(target, k, v)
         target.updated_at = func.now()
         await ctx.s.flush()
+        # The fonts the update replaced are not used by anything any more.
+        delete_objects_on_commit(ctx.s, await drop_unused_fonts(ctx.s, ctx.ws_id, old_fonts))
         await ctx.audit("brand_kit.update", "brand_kit", target.id, via="hub")
         return target.id
     name = _unique_name(it.name, set(ctx.ex.brand_kits), 120)

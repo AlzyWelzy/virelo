@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Awaitable
 from typing import Any, Literal
@@ -805,26 +806,103 @@ async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: 
         )
         t = target_for(proj)
     # Open terminals keep a sandbox slot busy for hours; a handful per person is plenty.
-    counter = f"tty-open:{p.user.id}"
-    r = valkey()
-    try:
-        opened = await r.incr(counter)
-        await r.expire(counter, 9 * 3600)  # longer than a terminal can live (SANDBOX_TTY_MAX_S)
-    except Exception:
-        opened = 0
-    if opened > MAX_TERMINALS_PER_USER:
-        with contextlib.suppress(Exception):
-            await r.decr(counter)
+    session_id = uuid.uuid4().hex
+    reg = TerminalRegistry(valkey(), p.user.id)
+    if not await reg.open(session_id, t.project_id, SandboxClient()):
         await _ws_fail(
             ws, 4429, f"You already have {MAX_TERMINALS_PER_USER} terminals open. Close one first."
         )
         return
+    beat = asyncio.create_task(reg.keep_alive(session_id, t.project_id))
     try:
         await _terminal_session(ws, t, cols, rows)
     finally:
-        if opened:
+        beat.cancel()
+        await reg.close(session_id)
+
+
+class TerminalRegistry:
+    """A person's open terminals, one Valkey hash entry per session: {project, seen}.
+
+    A counter (+1 on open, -1 on close) goes stale when the API process dies with terminals open: they never
+    count down, and the person is locked out for hours. Instead, every live session refreshes its entry
+    (`keep_alive`); entries not refreshed for LEASE_S belong to sessions that died. When the limit is reached,
+    the remaining entries are also checked against the sandboxes themselves: a project whose sandbox is gone,
+    or has fewer terminals open than entries here, cannot hold them. If Valkey is unavailable, terminals are
+    not limited (as before).
+    """
+
+    LEASE_S = 120.0
+    BEAT_S = 30.0
+
+    def __init__(self, r, user_id: uuid.UUID) -> None:
+        self.r = r
+        self.key = f"tty-sessions:{user_id}"
+
+    def _entry(self, project_id: uuid.UUID) -> str:
+        return json.dumps({"project": str(project_id), "seen": time.time()})
+
+    async def _live(self, sb: SandboxClient | None, own: str) -> dict[str, dict]:
+        raw = await self.r.hgetall(self.key)
+        now, live, dead = time.time(), {}, []
+        for sid, v in raw.items():
+            try:
+                e = json.loads(v)
+                fresh = now - float(e["seen"]) < self.LEASE_S
+            except (ValueError, KeyError, TypeError):
+                fresh = False
+            if fresh:
+                live[sid] = e
+            else:
+                dead.append(sid)
+        if sb is not None and len(live) > MAX_TERMINALS_PER_USER:
+            dead += await self._not_in_sandboxes(sb, live, own)
+        if dead:
+            await self.r.hdel(self.key, *dead)
+        return {sid: e for sid, e in live.items() if sid not in dead}
+
+    async def _not_in_sandboxes(self, sb: SandboxClient, live: dict[str, dict], own: str) -> list[str]:
+        by_project: dict[str, list[str]] = {}
+        for sid, e in sorted(live.items(), key=lambda kv: float(kv[1]["seen"]), reverse=True):
+            if sid != own:
+                by_project.setdefault(str(e.get("project")), []).append(sid)
+        gone: list[str] = []
+        for project, sids in by_project.items():
+            try:
+                st = await sb.status(uuid.UUID(project))
+            except (ValueError, SandboxError):
+                continue  # unknown: keep counting them
+            if st is None or not st.get("running"):
+                gone += sids
+                continue
+            n = st.get("terminals", st.get("active_sessions"))
+            if isinstance(n, int) and n < len(sids):
+                gone += sids[n:]  # the least recently refreshed
+        return gone
+
+    async def open(self, session_id: str, project_id: uuid.UUID, sb: SandboxClient) -> bool:
+        try:
+            await self.r.hset(self.key, session_id, self._entry(project_id))
+            await self.r.expire(self.key, 9 * 3600)  # longer than a terminal can live (SANDBOX_TTY_MAX_S)
+            live = await self._live(sb, session_id)
+        except Exception:
+            log.warning("terminal registry unavailable; not limiting terminals", exc_info=True)
+            return True
+        if len(live) > MAX_TERMINALS_PER_USER:
+            await self.close(session_id)
+            return False
+        return True
+
+    async def keep_alive(self, session_id: str, project_id: uuid.UUID) -> None:
+        while True:
+            await asyncio.sleep(self.BEAT_S)
             with contextlib.suppress(Exception):
-                await r.decr(counter)
+                await self.r.hset(self.key, session_id, self._entry(project_id))
+                await self.r.expire(self.key, 9 * 3600)
+
+    async def close(self, session_id: str) -> None:
+        with contextlib.suppress(Exception):
+            await self.r.hdel(self.key, session_id)
 
 
 async def _terminal_session(ws: WebSocket, t: Target, cols: int, rows: int) -> None:

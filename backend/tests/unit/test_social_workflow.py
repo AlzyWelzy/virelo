@@ -64,7 +64,7 @@ class FakePost:
             step = script.pop(0) if len(script) > 1 else script[0]
             if step == "error":
                 raise RuntimeError("worker lost the database")
-            if step.startswith(("rate_limited", "paused")):
+            if step.startswith(("rate_limited", "paused", "busy")):
                 kind, _, wait = step.partition(":")
                 return TargetOut(kind, wait_s=float(wait or 60))
             return TargetOut(step)
@@ -172,6 +172,13 @@ async def test_rate_limit_waits_without_using_attempts(env):
     assert [c.attempt for c in fake.publish_calls] == [1, 1]
 
 
+async def test_a_target_held_by_another_attempt_waits_without_using_attempts(env):
+    fake = FakePost(plans=[Plan("publish")], targets={"t1": ["busy:1800", "busy:600", "published"]})
+    result, elapsed, _ = await _run(env, fake)
+    assert result == "published" and elapsed >= timedelta(minutes=40)
+    assert [c.attempt for c in fake.publish_calls] == [1, 1, 1] and not fake.failed
+
+
 async def test_activity_crash_counts_as_a_retry(env):
     fake = FakePost(plans=[Plan("publish")], targets={"t1": ["error", "error", "error", "published"]})
     result, _, _ = await _run(env, fake)
@@ -200,7 +207,8 @@ async def test_maintenance_workflows_and_schedules(env):
         )
     assert r == {"refreshed": 2} and m == {"posts": 1} and seen[0].post_id == "p"
     s = wf.schedules("q")
-    assert set(s) == {"virelo-social-token-refresh", "virelo-social-metrics"}
+    assert set(s) == {"virelo-social-token-refresh", "virelo-social-metrics", "virelo-social-recover"}
+    assert s["virelo-social-recover"].spec.intervals[0].every == timedelta(minutes=15)
     assert s["virelo-social-token-refresh"].spec.intervals[0].every == timedelta(minutes=30)
     cal = s["virelo-social-metrics"].spec.calendars[0]
     assert (cal.hour[0].start, cal.minute[0].start) == (4, 15)

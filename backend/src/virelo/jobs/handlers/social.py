@@ -13,7 +13,11 @@ All three are started only by the social API (which checks the person's role fir
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import shutil
+import tempfile
 import uuid
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -27,7 +31,7 @@ from virelo.jobs.base import JobContext, JobFailed, job_kind
 from virelo.services import storage
 from virelo.services.assets import create_asset
 from virelo.social import platforms
-from virelo.social.media import ASPECTS, MediaError, convert_video, prepare_image
+from virelo.social.media import ASPECTS, MediaError, convert_video_file, prepare_image
 from virelo.social.text import clean_hashtags
 
 PlatformKey = Literal["mastodon", "bluesky", "linkedin", "x", "facebook", "instagram", "youtube", "tiktok"]
@@ -163,6 +167,24 @@ async def _source(ctx: JobContext, asset_id: uuid.UUID) -> Asset:
     return a
 
 
+IMAGE_MAX_BYTES = 60 * 1024 * 1024
+VIDEO_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+
+async def _download(src: Asset, path: Path, max_bytes: int) -> None:
+    """Stream the stored file to disk, never holding more than one chunk in memory; stop past `max_bytes` (the
+    recorded size could be wrong)."""
+    n = 0
+    with path.open("wb") as f:
+        async for chunk in storage.stream(src.storage_key):
+            n += len(chunk)
+            if n > max_bytes:
+                raise JobFailed(
+                    f"The video is too large to convert here ({max_bytes // 1024**3} GB at most)."
+                )
+            f.write(chunk)
+
+
 @job_kind(
     "social.media.prepare",
     queue="cpu-media",
@@ -176,35 +198,32 @@ async def prepare(ctx: JobContext, inp: PrepareIn) -> dict:
     src = await _source(ctx, inp.asset_id)
     p = platforms.PLATFORMS[inp.platform]
     await ctx.progress(0.1, "Reading the file")
-    if src.kind == "image":
-        if src.size_bytes > 60 * 1024 * 1024:
-            raise JobFailed("The image is too large to process.")
-        raw = await storage.get_bytes(src.storage_key)
-        try:
-            prep = await asyncio.to_thread(
-                prepare_image, raw, src.mime, p.caps, aspect=inp.aspect, force=True
-            )
-        except MediaError as e:
-            raise JobFailed(str(e)) from e
-        data, mime, meta = prep.data, prep.mime, {"width": prep.width, "height": prep.height}
-        ext = "png" if mime == "image/png" else "jpg"
-    elif src.kind == "video":
-        if src.size_bytes > 2 * 1024 * 1024 * 1024:
-            raise JobFailed("The video is too large to convert here (2 GB at most).")
-        raw = await storage.get_bytes(src.storage_key)
-        await ctx.progress(0.3, "Converting the video")
-        try:
-            data = await convert_video(raw, aspect=inp.aspect, max_px=1920)
-        except MediaError as e:
-            raise JobFailed(str(e)) from e
-        if len(data) > p.caps.video_max_bytes:
-            raise JobFailed(f"The converted video is still larger than {p.label} allows.")
-        mime, meta, ext = "video/mp4", {}, "mp4"
-    else:
-        raise JobFailed("Only images and videos can be prepared for social platforms.")
-    await ctx.progress(0.9, "Saving")
     stem = src.name.rsplit(".", 1)[0]
     suffix = f"-{inp.platform}" + (f"-{inp.aspect.replace(':', 'x')}" if inp.aspect else "")
+    provenance = {
+        "tool": "social.media.prepare",
+        "platform": inp.platform,
+        "aspect": inp.aspect,
+        "aspect_ratio": ASPECTS.get(inp.aspect or ""),
+        "from": str(src.id),
+    }
+    if src.kind == "video":
+        return await _prepare_video(ctx, inp, src, p, f"{stem}{suffix}.mp4", provenance)
+    if src.kind != "image":
+        raise JobFailed("Only images and videos can be prepared for social platforms.")
+    if src.size_bytes > IMAGE_MAX_BYTES:
+        raise JobFailed("The image is too large to process.")
+    raw = await storage.get_bytes(src.storage_key, max_bytes=IMAGE_MAX_BYTES + 1)
+    if len(raw) > IMAGE_MAX_BYTES:
+        raise JobFailed("The image is too large to process.")
+    try:
+        prep = await asyncio.to_thread(prepare_image, raw, src.mime, p.caps, aspect=inp.aspect, force=True)
+    except MediaError as e:
+        raise JobFailed(str(e)) from e
+    del raw
+    data, mime, meta = prep.data, prep.mime, {"width": prep.width, "height": prep.height}
+    ext = "png" if mime == "image/png" else "jpg"
+    await ctx.progress(0.9, "Saving")
     async with db_session(is_admin=True) as s:
         a = await create_asset(
             s,
@@ -217,15 +236,67 @@ async def prepare(ctx: JobContext, inp: PrepareIn) -> dict:
             parent_id=src.id,
             job_id=ctx.job_id,
             meta=meta,
-            provenance={
-                "tool": "social.media.prepare",
-                "platform": inp.platform,
-                "aspect": inp.aspect,
-                "aspect_ratio": ASPECTS.get(inp.aspect or ""),
-                "from": str(src.id),
-            },
+            provenance=provenance,
         )
         return {"asset_id": str(a.id), "name": a.name, "mime": a.mime, "size_bytes": a.size_bytes, **meta}
+
+
+async def _prepare_video(
+    ctx: JobContext, inp: PrepareIn, src: Asset, p: platforms.Platform, name: str, provenance: dict
+) -> dict:
+    """Convert on disk: the input is streamed to a scratch file, FFmpeg writes the output next to it, and the
+    output is uploaded from the file (multipart), so a 2 GB video never sits in the worker's memory."""
+    from virelo.creative.settings import get_creative_settings
+    from virelo.services.assets import emit_asset_created, storage_key
+    from virelo.services.files import safe_name
+
+    if src.size_bytes > VIDEO_MAX_BYTES:
+        raise JobFailed("The video is too large to convert here (2 GB at most).")
+    st = get_creative_settings()
+    if st.work_dir:
+        st.work_dir.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="virelo-social-", dir=str(st.work_dir) if st.work_dir else None))
+    try:
+        await _download(src, work / "in.bin", VIDEO_MAX_BYTES)
+        await ctx.progress(0.3, "Converting the video")
+        try:
+            out = await convert_video_file(
+                work, "in.bin", "out.mp4", aspect=inp.aspect, max_px=1920,
+                max_output_bytes=p.caps.video_max_bytes + 1,
+            )  # fmt: skip
+        except MediaError as e:
+            raise JobFailed(str(e)) from e
+        if out.stat().st_size > p.caps.video_max_bytes:
+            raise JobFailed(f"The converted video is still larger than {p.label} allows.")
+        await ctx.progress(0.9, "Saving")
+        aid = uuid.uuid4()
+        name = safe_name(name)
+        key = storage_key(ctx.workspace_id, aid, name)
+        digest, size = await storage.put_file(key, str(out), "video/mp4")
+        async with db_session(is_admin=True) as s:
+            a = Asset(
+                id=aid,
+                workspace_id=ctx.workspace_id,
+                created_by=ctx.user_id,
+                kind="video",
+                name=name,
+                mime="video/mp4",
+                size_bytes=size,
+                sha256=digest,
+                storage_key=key,
+                source="generated",
+                provenance=provenance,
+                meta={},
+                parent_id=src.id,
+                job_id=ctx.job_id,
+            )
+            s.add(a)
+            await s.flush()
+            emit_asset_created(s, a)
+        return {"asset_id": str(aid), "name": name, "mime": "video/mp4", "size_bytes": size}
+    finally:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(work)
 
 
 # ---------------------------------------------------------------------------- engagement now

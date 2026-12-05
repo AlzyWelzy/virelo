@@ -23,17 +23,26 @@ sudo ./backup.sh --remove-timer   # stop the daily backup
 sudo ./backup.sh --offsite-setup <repo>  # copy every snapshot to an off-site restic repository from now on
 sudo ./backup.sh --offsite-list   # list the off-site snapshots
 sudo ./backup.sh --verify --offsite      # like --verify, from the latest OFF-SITE snapshot
-sudo ./backup.sh --offsite-remove # stop copying off-site (the remote repository is left alone)
+sudo ./backup.sh --offsite-remove # stop copying off-site (asks you to type REMOVE; --yes without a terminal)
+./backup.sh --help                # these options (no root needed)
 
-sudo ./restore.sh --list          # list snapshots
-sudo ./restore.sh latest          # restore the newest snapshot (asks you to type RESTORE)
+sudo ./restore.sh --list          # list snapshots (the "Host" column says which machine made each)
+sudo ./restore.sh latest          # restore THIS machine's newest snapshot (asks you to type RESTORE)
+sudo ./restore.sh latest --host old-server  # restore the newest snapshot another machine made
 sudo ./restore.sh 1a2b3c4d        # restore a specific snapshot
 sudo ./restore.sh --yes 1a2b3c4d  # ... without asking (--yes / -y may come before or after the snapshot)
 sudo ./restore.sh --offsite --list   # list the off-site snapshots
 sudo ./restore.sh --offsite latest   # restore from the off-site copy
 ```
 
-`backup.sh` takes one option at a time. All of these need root.
+`backup.sh` takes one option at a time (plus `--yes` after `--offsite-remove`). All of them except `--help`
+need root.
+
+`latest` always means the newest snapshot **made on this machine** (its host name, as `hostname` prints it).
+A repository can hold several machines' backups, a shared off-site one for example, and a restore must never
+quietly bring back another machine's data. On a new machine, which has no snapshots of its own, `restore.sh
+latest` stops and lists the hosts it found; pick yours with `--host NAME`, or give a snapshot ID from
+`--list`. `backup.sh --verify` checks this machine's newest snapshot in the same way.
 
 ## What a snapshot contains
 
@@ -41,7 +50,7 @@ sudo ./restore.sh --offsite latest   # restore from the off-site copy
 | --- | --- | --- |
 | Application database `virelo` | dumped with `pg_dump -Fc` | Users, workspaces, conversations, runs, jobs, knowledge base, settings, audit log, the encrypted email and TOTP secrets |
 | Temporal databases `temporal`, `temporal_visibility` | dumped the same way | Workflow history, including runs and jobs in flight |
-| A manifest | `backups/staging/manifest.json` | The Virelo version (`git describe`) and the time of the backup |
+| A manifest | `backups/staging/manifest.json` | The Virelo version (`git describe` of the checkout, also from the root-run timer; else the release tag) and the time of the backup |
 | Configuration | `/srv/virelo/config/` | `virelo.env` (all generated passwords), `llm.env`, `seaweedfs-s3.json` |
 | Secrets | `/srv/virelo/secrets/` | `master.key` (and any rotated `master.key.<n>`), `hf_token`. **Not** `restic.password`. |
 | Object storage | `/srv/virelo/objects/` | Uploaded files |
@@ -153,7 +162,11 @@ Setting it up:
    snapshot, because a snapshot must not hold the keys to its own off-site
    copy. Without them, the off-site copy cannot be read.
 
-To restore from the off-site copy, for example on a new machine, see
+Removing the off-site copy (`--offsite-remove`) deletes `backup-offsite.env`, so it asks you to type REMOVE
+first; in a script, add `--yes`.
+
+To restore from the off-site copy, for example on a new machine (use `latest --host <old machine's name>` or a
+snapshot ID there: the new machine has no snapshots of its own), see
 [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md). `uninstall.sh --purge-data`
 keeps both files, and never touches the off-site repository.
 
@@ -200,8 +213,9 @@ Use this after a mistake or a bad update.
    sudo ./restore.sh --list
    ```
 
-   Each line shows the snapshot ID and its time. `latest` means the newest;
-   make sure it is the one you want (the daily timer may have run after the
+   Each line shows the snapshot ID, its time and the machine that made it.
+   `latest` means this machine's newest (`latest --host NAME`: another
+   machine's); make sure it is the one you want (the daily timer may have run after the
    problem started).
 
 2. Check the code version. The manifest says which Virelo version made the

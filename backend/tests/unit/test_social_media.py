@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from virelo.social import platforms
-from virelo.social.media import MediaError, _video_filter, convert_video, ffmpeg_available, prepare_image
+from virelo.social.media import MediaError, _video_filter, convert_video_file, prepare_image
 from virelo.social.platforms.base import Capabilities
 
 
@@ -106,7 +106,10 @@ def test_video_filter():
     assert _video_filter(None, 1280).startswith("scale='min(1280,iw)'")
 
 
-@pytest.mark.skipif(ffmpeg_available(), reason="FFmpeg is installed here")
-async def test_video_conversion_without_ffmpeg_explains():
+async def test_video_conversion_without_ffmpeg_explains(tmp_path, monkeypatch):
+    from virelo.creative.settings import get_creative_settings
+
+    monkeypatch.setattr(type(get_creative_settings()), "ffmpeg_path", lambda self: None)
+    (tmp_path / "in.bin").write_bytes(b"\x00" * 10)
     with pytest.raises(MediaError, match="FFmpeg"):
-        await convert_video(b"\x00" * 10)
+        await convert_video_file(tmp_path, "in.bin", "out.mp4")

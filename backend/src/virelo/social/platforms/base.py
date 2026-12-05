@@ -170,7 +170,7 @@ class Platform:
         return self.caps.char_limit
 
     def count(self, text: str) -> int:
-        return T.count_codepoints(text)
+        return T.count_utf16(text)
 
     def render(self, body: str, hashtags: list[str], link_url: str) -> str:
         return T.render(body, hashtags, link_url)
