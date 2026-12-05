@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from virelo.api.deps import (
@@ -18,9 +18,13 @@ from virelo.api.deps import (
     Principal,
     check_origin,
     client_ip,
+    count_hit,
     current_principal,
+    limit_reached,
     load_principal,
+    lock_second_factors,
     rate_limit,
+    too_many,
     user_has_passkey,
 )
 from virelo.collab.maintenance import cancel_deletion_on_login
@@ -129,7 +133,8 @@ async def ensure_personal_workspace(s, user: User) -> None:
         s.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=WorkspaceRole.owner))
 
 
-async def create_session(s, response: Response, request: Request, user: User, *, mfa_verified: bool) -> None:
+async def create_session(s, response: Response, request: Request, user: User, *, mfa_verified: bool) -> str:
+    """Add a session and set its cookie. Returns the session id (the token's hash)."""
     token = new_token()
     st = get_settings()
     s.add(
@@ -151,6 +156,7 @@ async def create_session(s, response: Response, request: Request, user: User, *,
         samesite="lax",
         path="/",
     )
+    return token_hash(token)
 
 
 async def notify_after_commit(outbox_ids: list[str]) -> None:
@@ -316,16 +322,35 @@ STATUS_MESSAGES = {
 }
 
 
+LOGIN_WINDOW_S = 600
+LOGIN_FAILURES_PER_NETWORK = 10  # per address and client IP
+LOGIN_FAILURES_PER_ADDRESS = 50  # per address, from anywhere
+
+
+def login_failure_keys(email: str, ip: str) -> list[tuple[str, int]]:
+    return [
+        (f"login-fail:{email}:{ip}", LOGIN_FAILURES_PER_NETWORK),
+        (f"login-fail-email:{email}", LOGIN_FAILURES_PER_ADDRESS),
+    ]
+
+
 @router.post("/login")
 async def login(body: LoginIn, request: Request, response: Response) -> dict:
     check_origin(request)
     ip = client_ip(request)
     email = body.email.lower()
     await rate_limit(f"login-ip:{ip}", 30, 600)
-    await rate_limit(f"login-email:{email}", 10, 600)
+    # Failed attempts are counted per address and network (so someone elsewhere can't lock the owner out),
+    # with a much higher ceiling per address against slow guessing spread over many networks.
+    failures = login_failure_keys(email, ip)
+    for key, limit in failures:
+        if await limit_reached(key, limit, LOGIN_WINDOW_S):
+            raise too_many()
     async with db_session() as s:
         user = await s.scalar(select(User).where(func.lower(User.email) == email))
         if not user or not verify_password(user.password_hash, body.password):
+            for key, _ in failures:
+                await count_hit(key, LOGIN_WINDOW_S)
             await audit(s, "auth.login_failed", actor=user.id if user else None, ip=ip, email=email)
             raise HTTPException(401, "Email or password is incorrect.")
         if user.status in STATUS_MESSAGES:
@@ -469,8 +494,24 @@ async def reset(body: ResetIn, request: Request) -> dict:
             # for their sign-up confirmation finish that through the verification link.
             user.email_verified_at = datetime.now(UTC)
         await s.execute(delete(Session).where(Session.user_id == user.id))
-        await audit(s, "auth.password_set", actor=user.id, ip=client_ip(request), purpose=purpose.value)
-    return {"ok": True}
+        # A reset is what people do when they think someone else got in: end every way in, keys included.
+        revoked = (
+            await s.execute(
+                update(ApiKey)
+                .where(ApiKey.user_id == user.id, ApiKey.revoked_at.is_(None))
+                .values(revoked_at=func.now())
+            )
+        ).rowcount or 0
+        await audit(
+            s,
+            "auth.password_set",
+            actor=user.id,
+            ip=client_ip(request),
+            purpose=purpose.value,
+            sessions_ended=True,
+            api_keys_revoked=revoked,
+        )
+    return {"ok": True, "api_keys_revoked": revoked}
 
 
 class ChangePasswordIn(BaseModel):
@@ -549,8 +590,13 @@ async def totp_disable(body: CodeIn, request: Request, p: Principal = Depends(cu
     if p.user.is_superadmin and not p.has_passkey:
         raise HTTPException(400, "Administrators must keep MFA enabled. Add a passkey first.")
     await rate_limit(f"mfa-disable:{p.user.id}", 10, 600)  # no guessing the code from a stolen session
-    async with db_session() as s:
+    async with db_session(p.user.id) as s:
+        await lock_second_factors(s, p.user.id)
         user = await s.get(User, p.user.id)
+        # Checked again under the lock: a passkey deleted at the same moment must not leave an
+        # administrator without any second factor.
+        if user.is_superadmin and not await user_has_passkey(s, user.id):
+            raise HTTPException(400, "Administrators must keep MFA enabled. Add a passkey first.")
         if not user.totp_enabled or not await totp_ok(user, body.code):
             raise HTTPException(400, "That code is not valid.")
         user.totp_enabled = False

@@ -121,6 +121,8 @@ action that caused them. After commit, the API starts a `SendEmail`
 workflow, which delivers through the configured provider with up to 8
 attempts and exponential backoff. Providers: SMTP (STARTTLS, TLS or plain),
 Amazon SES SMTP, Resend (HTTP API), Brevo (HTTP API).
+The admin console's outbox shows message bodies (which hold personal links)
+only while no provider is configured; see [IDENTITY.md](IDENTITY.md).
 
 ## Data
 

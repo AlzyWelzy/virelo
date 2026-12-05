@@ -31,6 +31,12 @@ class EmailNotConfigured(Exception):
     pass
 
 
+def provider_configured(cfg: dict[str, Any]) -> bool:
+    """Whether the installation can send email. While it can't, administrators see message bodies in the
+    outbox (with their sign-in links) so they can pass them on by hand; once it can, they don't."""
+    return cfg.get("provider") in PROVIDERS
+
+
 SUBJECT_MAX = 300  # email_outbox.subject
 
 
@@ -87,7 +93,7 @@ def is_permanent(e: BaseException) -> bool:
 async def deliver(cfg: dict[str, Any], secret: dict[str, Any], to: str, subject: str, body: str) -> str:
     """Send one message. Returns the provider name. Raises on failure."""
     provider = cfg.get("provider")
-    if provider not in PROVIDERS:
+    if not provider_configured(cfg):
         raise EmailNotConfigured("no email provider configured")
     from_addr = cfg.get("from_address") or cfg.get("username")
     from_name = header_text(cfg.get("from_name", "Virelo"), 200)

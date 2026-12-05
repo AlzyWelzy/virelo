@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import exists, select, update
 
 from virelo.config import get_settings
-from virelo.db import db_session, set_actor
+from virelo.db import db_session, set_actor, xact_lock
 from virelo.db.models import ApiKey, Passkey, Session, User, UserStatus
 from virelo.security.tokens import token_hash
 
@@ -45,6 +45,12 @@ async def user_has_passkey(s, user_id) -> bool:
     return bool(await s.scalar(select(exists().where(Passkey.user_id == user_id))))
 
 
+async def lock_second_factors(s, user_id) -> None:
+    """Serialize changes to one user's second factors (authenticator app, passkeys) until the transaction
+    ends, so two requests removing different factors at once can't both see the other one still there."""
+    await xact_lock(s, f"second-factors:{user_id}")
+
+
 def client_ip(request: Request) -> str:
     return (
         request.headers.get("cf-connecting-ip")
@@ -58,15 +64,33 @@ def valkey() -> redis.Redis:
     return redis.from_url(get_settings().valkey_url, decode_responses=True)
 
 
-async def rate_limit(key: str, limit: int, window_s: int) -> None:
-    """Fixed-window counter in Valkey. Raises 429 when exceeded."""
-    bucket = f"rl:{key}:{int(time.time() // window_s)}"
+def _bucket(key: str, window_s: int) -> str:
+    return f"rl:{key}:{int(time.time() // window_s)}"
+
+
+async def count_hit(key: str, window_s: int) -> int:
+    """Add one to a fixed-window counter in Valkey; returns the new count."""
+    bucket = _bucket(key, window_s)
     r = valkey()
     n = await r.incr(bucket)
     if n == 1:
         await r.expire(bucket, window_s + 5)
-    if n > limit:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Try again shortly.")
+    return int(n)
+
+
+async def limit_reached(key: str, limit: int, window_s: int) -> bool:
+    """Whether a counter fed by `count_hit` (for example with failures only) is at its limit."""
+    return int(await valkey().get(_bucket(key, window_s)) or 0) >= limit
+
+
+def too_many() -> HTTPException:
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Try again shortly.")
+
+
+async def rate_limit(key: str, limit: int, window_s: int) -> None:
+    """Fixed-window counter in Valkey, counting every call. Raises 429 when exceeded."""
+    if await count_hit(key, window_s) > limit:
+        raise too_many()
 
 
 def check_origin(request: Request) -> None:

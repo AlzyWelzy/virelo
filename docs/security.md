@@ -175,14 +175,22 @@ Fixed-window counters in Valkey; exceeding one returns `429`.
 | --- | --- |
 | Sign-up | 5 per hour per IP |
 | Email verification | 20 per hour per IP |
-| Sign-in | 30 per 10 minutes per IP, and 10 per 10 minutes per email |
+| Sign-in | 30 attempts per 10 minutes per IP; failed attempts: 10 per 10 minutes per email address and IP, and 50 per 10 minutes per email address from anywhere |
+| Changing the password, turning off the authenticator app | 10 per 10 minutes per user |
 | MFA code at sign-in | 8 per 10 minutes per user |
 | Enabling MFA | 10 per 10 minutes per user |
 | Forgot password | 5 per hour per IP |
 | Password reset | 10 per hour per IP |
 
+Failed sign-ins are counted per email address *and* client IP, so someone on
+another network can't lock an account's owner out by guessing; the per-address
+ceiling of 50 stops slow guessing spread over many networks (and is the most
+an attacker can block for 10 minutes). A successful sign-in doesn't add to
+either count.
+
 The client IP is taken from `CF-Connecting-IP`, then `X-Real-IP`, then the
-connection. See the limitation below if you do not use Cloudflare.
+connection; the same address is used for every limit and in the audit log. See
+the limitation below if you do not use Cloudflare.
 
 ## HTTP headers
 

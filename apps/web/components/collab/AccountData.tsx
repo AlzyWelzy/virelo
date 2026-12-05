@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
 import { isActiveExport, type DataExport, type DeletionStatus, type NotificationPrefs } from "@/lib/collab";
 import { formatBytes, formatDateTime, relativeTime } from "@/lib/format";
+import type { LinkedIdentity } from "@/lib/types";
+import { getPasskey, passkeysSupported, webauthnErrorMessage, type PasskeyRequestOptions } from "@/lib/webauthn";
 import { IconDownload, IconTrash } from "../icons";
 import { CodeInput, PasswordInput } from "../PasswordInput";
 import { Alert, ConfirmDialog, Dialog, ErrorState, Field, LoadingState, Section, SubmitButton } from "../ui";
@@ -279,15 +282,25 @@ export function PersonalExport() {
 
 /* ------------------------------------------------------------------ account deletion */
 
+type ReauthMethod = "password" | "passkey" | "sso";
+
+const DELETE_PARAM = "delete_account";
+
 export function DeleteAccount() {
   const { me } = useApp();
+  const params = useSearchParams();
   const [status, setStatus] = useState<DeletionStatus | null>(null);
   const [open, setOpen] = useState(false);
+  const [method, setMethod] = useState<ReauthMethod>("password");
+  const [identities, setIdentities] = useState<LinkedIdentity[] | null>(null);
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const reauth = status?.reauth;
+  const ssoFresh = !!reauth?.sso_fresh;
 
   useEffect(() => {
     api<DeletionStatus>("/account/deletion")
@@ -295,18 +308,37 @@ export function DeleteAccount() {
       .catch(() => setStatus({ status: "none" }));
   }, []);
 
+  // Back from signing in again with a connected account: carry on where the person left off.
+  const resume = params.get(DELETE_PARAM) === "1";
   useEffect(() => {
-    if (open) {
-      setPassword("");
-      setCode("");
-      setConfirm("");
-      setError(null);
-    }
-  }, [open]);
+    if (resume && ssoFresh) setOpen(true);
+  }, [resume, ssoFresh]);
+
+  useEffect(() => {
+    if (!open) return;
+    setPassword("");
+    setCode("");
+    setConfirm("");
+    setError(null);
+    setMethod(ssoFresh ? "sso" : reauth?.password !== false ? "password" : reauth?.passkey ? "passkey" : "sso");
+    api<LinkedIdentity[]>("/auth/identities")
+      .then(setIdentities)
+      .catch(() => setIdentities([]));
+  }, [open, ssoFresh, reauth?.password, reauth?.passkey]);
 
   const email = me.user.email;
   const totp = me.user.totp_enabled;
-  const ready = password.length > 0 && confirm.trim().toLowerCase() === email.toLowerCase() && (!totp || code.length >= 6);
+  const confirmed = confirm.trim().toLowerCase() === email.toLowerCase();
+  const codeOk = !totp || code.length >= 6;
+  const ready =
+    confirmed &&
+    (method === "password" ? password.length > 0 && codeOk : method === "sso" ? ssoFresh && codeOk : passkeysSupported());
+  const providers = (identities ?? []).flatMap((i) => (i.provider ? [i.provider] : []));
+  const methods: [ReauthMethod, string][] = [
+    ...(reauth?.password !== false ? [["password", "Password"] as [ReauthMethod, string]] : []),
+    ...(reauth?.passkey ? [["passkey", "Passkey"] as [ReauthMethod, string]] : []),
+    ...(ssoFresh || providers.length ? [["sso", "Connected account"] as [ReauthMethod, string]] : []),
+  ];
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -314,7 +346,22 @@ export function DeleteAccount() {
     setBusy(true);
     setError(null);
     try {
-      await api("/account/deletion", { body: { password, code: totp ? code : null, confirm }, redirectOn401: false });
+      let body: Record<string, unknown>;
+      if (method === "passkey") {
+        const { options } = await api<{ options: PasskeyRequestOptions }>("/auth/passkeys/reauth/options", { body: {} });
+        let passkey: Record<string, unknown>;
+        try {
+          passkey = await getPasskey(options);
+        } catch (err) {
+          throw new Error(webauthnErrorMessage(err));
+        }
+        body = { passkey, confirm };
+      } else if (method === "sso") {
+        body = { code: totp ? code : null, confirm };
+      } else {
+        body = { password, code: totp ? code : null, confirm };
+      }
+      await api("/account/deletion", { body, redirectOn401: false });
       window.location.assign("/login");
     } catch (err) {
       setError(errorMessage(err));
@@ -348,10 +395,54 @@ export function DeleteAccount() {
         description="Confirm who you are. You can still cancel within 7 days by signing in."
       >
         <form onSubmit={submit} className="flex flex-col gap-4 pb-5">
-          <Field label="Password" htmlFor="del-password">
-            <PasswordInput id="del-password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-          </Field>
-          {totp ? (
+          {methods.length > 1 ? (
+            <div role="radiogroup" aria-label="Confirm with" className="flex flex-wrap gap-2">
+              {methods.map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={method === m}
+                  className={`btn btn-sm ${method === m ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => {
+                    setMethod(m);
+                    setError(null);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {method === "password" ? (
+            <Field label="Password" htmlFor="del-password">
+              <PasswordInput id="del-password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+          ) : method === "passkey" ? (
+            <p className="text-sm text-muted">
+              {passkeysSupported()
+                ? "When you press Delete my account, your browser asks you to use one of your passkeys."
+                : "This browser can't use passkeys. Choose another way to confirm."}
+            </p>
+          ) : ssoFresh ? (
+            <p className="text-sm text-muted">You signed in again with your connected account a moment ago, so no password is needed.</p>
+          ) : (
+            <div className="flex flex-col gap-2 text-sm">
+              <p className="text-muted">Sign in again with your connected account, then come back here within 5 minutes.</p>
+              <div className="flex flex-wrap gap-2">
+                {providers.map((prov) => (
+                  <a
+                    key={prov.slug}
+                    className="btn btn-secondary btn-sm"
+                    href={`/api/auth/sso/${encodeURIComponent(prov.slug)}/start?next=${encodeURIComponent(`/settings?${DELETE_PARAM}=1`)}`}
+                  >
+                    Sign in again with {prov.display_name}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+          {totp && method !== "passkey" ? (
             <Field label="Code from your authenticator app" htmlFor="del-code">
               <CodeInput id="del-code" value={code} onChange={setCode} autoFocus={false} />
             </Field>

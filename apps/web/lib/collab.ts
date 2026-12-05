@@ -174,6 +174,8 @@ export type DeletionStatus = {
   requested_at?: string | null;
   purge_after?: string | null;
   finished_at?: string | null;
+  /** Ways this session can confirm who you are before deleting the account. */
+  reauth?: { password: boolean; passkey: boolean; totp: boolean; sso_fresh: boolean };
 };
 
 /* ------------------------------------------------------------------ lineage */

@@ -24,6 +24,8 @@ from virelo.api.deps import (
     superadmin,
 )
 from virelo.api.routers.auth import totp_ok
+from virelo.api.routers.passkeys import check_reauth
+from virelo.api.routers.sso import fresh_sso
 from virelo.api.routers.workspaces import MANAGERS, my_role
 from virelo.collab.maintenance import GRACE_DAYS, retention_days
 from virelo.config import get_settings
@@ -440,25 +442,58 @@ def deletion_out(d: AccountDeletion | None) -> dict:
 
 
 class DeleteAccountIn(BaseModel):
-    password: str = Field(min_length=1, max_length=1000)
+    """Confirm who you are in one of three ways: `password` (plus `code` when the authenticator app is on),
+    `passkey` (the answer to POST /auth/passkeys/reauth/options), or neither, within five minutes of
+    signing in to this session with single sign-on (plus `code` when the authenticator app is on)."""
+
+    password: str | None = Field(default=None, max_length=1000)
+    passkey: dict[str, Any] | None = None
     code: str | None = Field(default=None, max_length=12)
     confirm: str = Field(description="Your email address, typed again", max_length=320)
 
 
-async def _reauth_problem(user: User, body: DeleteAccountIn) -> str | None:
-    """Re-authentication for account deletion: the password, plus a TOTP code when MFA is on (each code
-    works once)."""
-    if not verify_password(user.password_hash, body.password):
-        return "Your password is incorrect."
-    if user.totp_enabled and not (body.code and await totp_ok(user, body.code)):
-        return "Enter a valid code from your authenticator app."
-    return None
+_TOTP_NEEDED = "Enter a valid code from your authenticator app."
+
+
+async def _reauth_problem(s, user: User, body: DeleteAccountIn, p: Principal) -> tuple[str | None, str]:
+    """Re-authentication for account deletion. Returns (problem or None, method used).
+
+    - password: the password, plus a TOTP code when the authenticator app is on (each code works once);
+    - passkey: an assertion with user verification, which is itself two factors;
+    - sso: a sign-in with single sign-on in the last five minutes recorded on this very session, plus a
+      TOTP code when the authenticator app is on (the provider counts as one factor, as at sign-in)."""
+    if body.passkey is not None:
+        if await check_reauth(s, p, body.passkey):
+            return None, "passkey"
+        return "The passkey could not be verified. Ask for a new passkey prompt and try again.", "passkey"
+    if body.password:
+        if not verify_password(user.password_hash, body.password):
+            return "Your password is incorrect.", "password"
+        if user.totp_enabled and not (body.code and await totp_ok(user, body.code)):
+            return _TOTP_NEEDED, "password"
+        return None, "password"
+    if p.session is not None and await fresh_sso(p.session.id):
+        if user.totp_enabled and not (body.code and await totp_ok(user, body.code)):
+            return _TOTP_NEEDED, "sso"
+        return None, "sso"
+    return (
+        "Confirm it's you: enter your password, use a passkey, or sign in again with your connected account.",
+        "none",
+    )
 
 
 @router.get("/account/deletion")
 async def get_deletion(p: Principal = Depends(current_principal)) -> dict:
+    """The deletion status, and which ways of confirming who you are this session can use."""
     async with db_session(p.user.id) as s:
-        return deletion_out(await s.get(AccountDeletion, p.user.id))
+        out = deletion_out(await s.get(AccountDeletion, p.user.id))
+    out["reauth"] = {
+        "password": bool(p.user.password_hash),
+        "passkey": p.has_passkey,
+        "totp": p.user.totp_enabled,
+        "sso_fresh": bool(p.session and await fresh_sso(p.session.id)),
+    }
+    return out
 
 
 @router.post("/account/deletion", status_code=202)
@@ -476,11 +511,11 @@ async def request_deletion(
     outbox: str
     async with db_session(p.user.id) as s:
         user = await s.get(User, p.user.id)
-        problem = await _reauth_problem(user, body)
+        problem, method = await _reauth_problem(s, user, body, p)
     if problem:
         async with db_session(p.user.id) as s:  # recorded even though the request fails
             await audit(s, "account.deletion_reauth_failed", actor=p.user.id, target_type="user",
-                        target_id=p.user.id, ip=ip)  # fmt: skip
+                        target_id=p.user.id, ip=ip, method=method)  # fmt: skip
         raise HTTPException(400, problem)
     async with db_session(p.user.id) as s:
         user = await s.get(User, p.user.id)
@@ -517,7 +552,7 @@ async def request_deletion(
             .values(revoked_at=func.now())
         )
         await audit(s, "account.deletion_requested", actor=user.id, target_type="user", target_id=user.id, ip=ip,
-                    purge_after=purge_after.isoformat())  # fmt: skip
+                    purge_after=purge_after.isoformat(), reauth=method)  # fmt: skip
         url = get_settings().public_url.rstrip("/")
         outbox = str(
             await enqueue(

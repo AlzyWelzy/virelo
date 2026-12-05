@@ -84,12 +84,21 @@ The run deletes at most 2,000 conversations per workspace each day. Each run wri
 
 ### Account deletion
 
-1. **Request.** The user confirms with their password, plus their authenticator code if two-factor
-   authentication is on, and types their email address. Virelo then:
+1. **Request.** The user types their email address and confirms who they are in one of three ways:
+   - their password, plus their authenticator code if the authenticator app is on;
+   - one of their passkeys (`POST /auth/passkeys/reauth/options`, then the answer as `passkey`; the
+     challenge belongs to that browser session and works once; the passkey must verify the user, so it
+     counts as both factors);
+   - signing in again with a connected single sign-on account: for 5 minutes after such a sign-in that
+     session can confirm without a password (the authenticator code is still needed if the app is on).
+
+   Accounts without a password (passkey-only or single sign-on only) can therefore delete themselves.
+   `GET /account/deletion` says which ways the session can use (`reauth`). Failed confirmations are audited
+   as `account.deletion_reauth_failed`, with the method. Virelo then:
    - schedules the deletion for 7 days later
    - signs the user out everywhere and revokes their API keys
    - emails them
-   - writes the audit entry `account.deletion_requested`
+   - writes the audit entry `account.deletion_requested` (with `reauth`: `password`, `passkey` or `sso`)
 
    An API key cannot start a deletion.
 2. **Grace period.** If the user signs in during the 7 days, the deletion is cancelled. With two-factor

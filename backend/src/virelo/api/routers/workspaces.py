@@ -8,12 +8,12 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.auth import Name
 from virelo.collab import notifications
-from virelo.db import db_session
+from virelo.db import db_session, xact_lock
 from virelo.db.models import User, UserStatus, Workspace, WorkspaceMember, WorkspaceRole
 from virelo.services import workspace_cleanup
 from virelo.services.audit import audit
@@ -30,9 +30,7 @@ async def lock_workspace_members(s, ws_id: uuid.UUID) -> None:
     """Serialize membership changes of one workspace until the transaction ends, so two owners demoting or
     removing each other at the same moment can't both pass the "at least one owner" check. An advisory lock
     needs no table privilege, so members leaving a workspace can take it too."""
-    await s.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"workspace-members:{ws_id}"}
-    )
+    await xact_lock(s, f"workspace-members:{ws_id}")
 
 
 async def my_role(s, ws_id: uuid.UUID, user_id: uuid.UUID) -> WorkspaceRole:

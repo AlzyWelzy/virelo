@@ -214,13 +214,34 @@ only match verified addresses).
   app are limited to 10 attempts per user per 10 minutes.
 - **Suspending or rejecting** an account ends its sessions and revokes its API
   keys at once; reactivating it doesn't bring them back.
+- **Resetting the password** (the emailed link, or an invitation's setup link)
+  ends every session and revokes every API key of the account. The response
+  says how many keys were revoked (`api_keys_revoked`) and the reset page tells
+  the user to create new ones; the audit entry `auth.password_set` records it.
+- **Failed sign-ins** are counted per email address and client IP (10 per 10
+  minutes), with a ceiling of 50 per 10 minutes per address from anywhere, so
+  someone guessing from another network can't lock the owner out. See
+  [security.md](security.md#rate-limits).
+- **Turning off the authenticator app and removing a passkey** are serialized
+  per user (an advisory lock) and the administrator rule is checked again under
+  it, so doing both at once can't leave an administrator without a second
+  factor.
+- **Emailed links stay with the recipient** once email can be sent: the admin
+  outbox shows recipient, subject and status, and shows message bodies (which
+  hold sign-in, verification and reset links) only while no email provider is
+  configured, so administrators can pass links on by hand. The same applies to
+  the setup link returned when an administrator invites a user (`setup_link`
+  is `null` and `emailed` is `true` once a provider is configured). Audit
+  entries never contain links or tokens.
 - **Workspace invitations** can only be seen and accepted by an account that
   confirmed its address. An account an administrator approved before it was
   confirmed confirms it by using "Forgot password" (the reset link proves the
   address).
 - **Workspace owners**: only an owner can change another owner's role or
-  remove them; membership changes of one workspace are serialized, so a
-  workspace always keeps an owner. Deleting a workspace also deletes its files
+  remove them, or make someone an owner; the database enforces this too
+  (row-level security on `workspace_members`, migration `harden_identity_01`,
+  checked by `tests/sql/rls_workspace_owners.sql`). Membership changes of one
+  workspace are serialized, so a workspace always keeps an owner. Deleting a workspace also deletes its files
   and export archives from object storage.
 - Signing up again with an address whose confirmation link has expired starts
   over with a new password and link; while the link is valid nothing changes.
@@ -305,6 +326,9 @@ fields base64url-encoded.
   MFA-verified (nothing was verified).
 - `POST /auth/mfa/totp/disable` is allowed for administrators who have a
   passkey.
+- `POST /auth/passkeys/reauth/options` returns a passkey challenge for the
+  current, fully signed-in browser session, to confirm account deletion
+  (`POST /account/deletion` with `passkey`) without a password.
 - The superadmin gate (admin APIs, `/admin`, `/ops/*` forward-auth) accepts
   a passkey as the administrator's second factor. It now applies to API
   keys too: a superadmin's API key reaches the admin APIs only while the

@@ -17,6 +17,7 @@ export function ResetPasswordForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [keysRevoked, setKeysRevoked] = useState(0);
 
   if (!token) {
     return (
@@ -38,7 +39,13 @@ export function ResetPasswordForm() {
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-success-soft text-success">
             <IconCheckCircle size={26} />
           </div>
-          <p className="text-sm text-muted">Your password is set. For your security, any other signed-in sessions were signed out.</p>
+          <p className="text-sm text-muted">
+            Your password is set. For your security, you were signed out everywhere
+            {keysRevoked > 0
+              ? ` and your ${keysRevoked === 1 ? "API key was" : `${keysRevoked} API keys were`} revoked: create new ones in Settings if you still need them`
+              : ""}
+            .
+          </p>
           <Link href="/login" className="btn btn-primary btn-lg btn-block mt-6">
             Sign in
           </Link>
@@ -62,7 +69,8 @@ export function ResetPasswordForm() {
     setBusy(true);
     setError(null);
     try {
-      await api("/auth/password/reset", { body: { token, password }, redirectOn401: false });
+      const r = await api<{ api_keys_revoked?: number }>("/auth/password/reset", { body: { token, password }, redirectOn401: false });
+      setKeysRevoked(r.api_keys_revoked ?? 0);
       setDone(true);
     } catch (err) {
       setError(errorMessage(err));
