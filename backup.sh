@@ -160,7 +160,8 @@ verify_pitr() {
     -v "$VIRELO_ROOT/infrastructure/postgres/pitr.sh:/usr/local/bin/virelo-pitr:ro" \
     --entrypoint virelo-pitr "$img" prepare "$base" end >/dev/null
   docker run -d --name "$PITR_PG" --network none -e POSTGRES_USER=virelo -e POSTGRES_PASSWORD=verify \
-    -v "$PITR_VOL:/var/lib/postgresql" -v "$PITR_DIR:/pitr:ro" "$img" postgres -c archive_mode=off >/dev/null
+    -v "$PITR_VOL:/var/lib/postgresql" -v "$PITR_DIR:/pitr:ro" "$img" \
+    postgres -c archive_mode=off -c hot_standby=off >/dev/null  # no hot standby: no need to match max_connections
   for _ in $(seq 1 1800); do
     state=$(docker exec "$PITR_PG" psql -U virelo -d postgres -XAtc "select pg_is_in_recovery()" 2>/dev/null || true)
     [[ $state == f ]] && break

@@ -27,8 +27,9 @@ trap cleanup EXIT
 
 mounts=(-v "$ROOT/infrastructure/postgres/pitr.sh:/usr/local/bin/virelo-pitr:ro"
   -v "$ROOT/infrastructure/postgres/archive-wal.sh:/usr/local/bin/virelo-archive-wal:ro")
+# max_connections above the default, as on a real install: the replay copy must cope with that.
 pg_args=(postgres -c wal_level=replica -c archive_mode=on -c "archive_command=virelo-archive-wal %p %f"
-  -c archive_timeout=60)
+  -c archive_timeout=60 -c max_connections=300)
 start_pg() { # start_pg NAME DATA-VOLUME [ro]
   docker run -d --name "$1" --network none -e POSTGRES_USER=virelo -e POSTGRES_PASSWORD=test \
     -v "$2:/var/lib/postgresql" -v "$ARCHIVE:/pitr${3:+:ro}" "${mounts[@]}" \
@@ -75,7 +76,7 @@ pitr "$ID" list | grep -q '^enabled yes' || die "list: not enabled"
 
 # --- 2. a copy to the end of the archive, read-only archive (the weekly restore test)
 docker run --rm -v "$DATA2:/var/lib/postgresql" -v "$ARCHIVE:/pitr:ro" "${mounts[@]}" --entrypoint virelo-pitr "$IMG" prepare "$base" end >/dev/null
-saved=("${pg_args[@]}"); pg_args=(postgres -c archive_mode=off)
+saved=("${pg_args[@]}"); pg_args=(postgres -c archive_mode=off -c hot_standby=off)  # as backup.sh --verify-pitr
 start_pg "$ID-2" "$DATA2" ro
 pg_args=("${saved[@]}")
 wait_ready "$ID-2"
