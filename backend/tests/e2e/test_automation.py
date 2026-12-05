@@ -217,24 +217,37 @@ def test_automation(owner_db):  # noqa: F811  (fixture imported above)
     d = wait_run(alice, alice.post(f"/api/automations/{bad}/runs", json={}).json()["id"])
     assert d["run"]["status"] == "failed" and "not a member" in d["run"]["error"]
 
-    # --- SSRF: internal addresses are refused before any connection is made
+    # --- SSRF: a literal internal address is refused when the automation is saved, and one only known at
+    # run time is refused before any connection is made
+    r = alice.post(
+        f"/api/workspaces/{ws}/automations",
+        json={
+            "name": "E2E ssrf literal",
+            "graph": {
+                "nodes": [
+                    node("start", "trigger.manual"),
+                    node("h", "http.request", url="http://127.0.0.1:8000/api/health"),
+                ],
+                "edges": [edge("start", "h")],
+            },
+        },
+    )
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_graph", r.text
+    assert "private or internal" in r.json()["detail"]["message"]
     ssrf = create(
         alice,
         ws,
         "E2E ssrf",
         [
             node("start", "trigger.manual"),
-            node("h", "http.request", url="http://127.0.0.1:8000/api/health"),
-            node(
-                "f", "tool.fetch_url", url="http://169.254.169.254/latest/meta-data/", continue_on_error=True
-            ),
+            node("f", "tool.fetch_url", url="http://169.254.169.254/latest/meta-data/"),
         ],
-        [edge("start", "h"), edge("start", "f")],
+        [edge("start", "f")],
     )
     d = wait_run(alice, alice.post(f"/api/automations/{ssrf}/runs", json={}).json()["id"])
     st = steps(d)
     assert d["run"]["status"] == "failed"
-    assert "private or internal" in st["h"]["error"] and "private or internal" in st["f"]["error"]
+    assert "private or internal" in st["f"]["error"]
 
     # --- approval, decided by a workspace member; outsiders cannot see or decide it
     appr = create(

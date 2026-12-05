@@ -99,7 +99,13 @@ def test_m2_flow(owner_db):  # noqa: F811  (fixture imported above)
     r = alice.post(f"/api/uploads/{up['id']}/complete", timeout=300)
     assert r.status_code == 201, r.text
     big = r.json()
-    assert big["size_bytes"] == size and big["sha256"] == hashlib.sha256(blob).hexdigest()
+    assert big["size_bytes"] == size
+    # The SHA-256 is filled in shortly after completion (each part was checked against its MD5 on arrival).
+    deadline = time.time() + 120
+    while not big["sha256"] and time.time() < deadline:
+        time.sleep(2)
+        big = alice.get(f"/api/assets/{big['id']}").json()
+    assert big["sha256"] == hashlib.sha256(blob).hexdigest()
     tail = alice.get(big["url"], headers={"Range": f"bytes={size - 100}-{size - 1}"})
     assert tail.content == blob[-100:]
     assert alice.delete(f"/api/assets/{big['id']}").status_code == 204

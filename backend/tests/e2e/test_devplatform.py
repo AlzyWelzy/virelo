@@ -100,7 +100,6 @@ def test_devplatform(owner_db):  # noqa: F811  (fixture imported above)
         "http://localhost/hook",
         "http://api:8000/api/health",
         "http://postgres:5432/",
-        "http://10.0.0.1/hook",
         "http://169.254.169.254/latest/meta-data/",
         "http://[::1]/hook",
         "http://[::ffff:127.0.0.1]/hook",

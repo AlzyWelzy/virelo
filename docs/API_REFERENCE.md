@@ -42,11 +42,11 @@ is no billing.
 |--------|------|---------|
 | POST | `/auth/signup` | Create an account (`approval` mode: an administrator approves it after the email is verified) |
 | POST | `/auth/verify-email` | `{token}` from the email |
-| POST | `/auth/login` | `{email, password}` → `{mfa_required}` |
+| POST | `/auth/login` | `{email, password}` → `{mfa_required}`. Failed attempts are limited per address and network (10 per 10 minutes) and per address (50) |
 | POST | `/auth/login/mfa` | `{code}` (TOTP) |
 | POST | `/auth/logout` | |
 | GET | `/auth/me` | Profile and workspaces with your role in each |
-| POST | `/auth/password/forgot` · `/auth/password/reset` · `/auth/password/change` | |
+| POST | `/auth/password/forgot` · `/auth/password/reset` · `/auth/password/change` | A reset ends every session and revokes every API key (`api_keys_revoked` in the answer) |
 | POST | `/auth/mfa/totp/setup` · `/enable` · `/disable` | |
 | GET | `/auth/sessions` | Your signed-in sessions |
 | POST | `/auth/sessions/revoke-others` | |
@@ -101,6 +101,10 @@ An asset records its `sha256`, its sniffed `mime` and `kind` (`image`, `video`, 
    `409 {"detail": {"code": "parts_missing", "missing": [...]}}`.
 5. `DELETE /uploads/{id}` aborts the upload and frees the storage.
 
+Each part is checked against its MD5 when it arrives, so completing an upload does not read the whole file
+again: the asset's `sha256` is empty for a short time after `complete` and is filled in by a background
+step. Uploads left unfinished for more than 24 hours are removed by the nightly maintenance.
+
 The default maximum file size is 5 GB (`VIRELO_MAX_UPLOAD_BYTES`). Each user's storage is limited by the
 `max_storage_gb` quota (default 50).
 
@@ -112,7 +116,7 @@ generation.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/jobs/kinds` | Available job kinds, with their queue and input JSON schema |
-| POST | `/workspaces/{ws}/jobs` | `{kind, input, priority}`. Priority runs from 1 (highest) to 5. Levels 1 and 2 are for administrators only. |
+| POST | `/workspaces/{ws}/jobs` | `{kind, input, priority}`. Only kinds with `direct: true` in `/jobs/kinds` (media generation, speech, video render, branding); the others are started from their own endpoints (`403`). Priority runs from 1 (highest) to 5. Levels 1 and 2 are for administrators only. |
 | GET | `/workspaces/{ws}/jobs?kind=&status=` | |
 | GET | `/jobs/{id}` | `{status, progress (0–1), output, error, …}`. While a job runs, `output.note` says what it is doing. |
 | GET | `/jobs/{id}/events` | SSE: the job object whenever it changes, until it finishes |
@@ -173,7 +177,7 @@ the workforce dashboard. The full table is in [AGENT_GUIDE.md](AGENT_GUIDE.md#ap
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/webhooks/event-types` | Event catalogue |
-| GET / POST | `/workspaces/{ws}/webhooks` | List or create (owners and admins). The signing secret is shown once. |
+| GET / POST | `/workspaces/{ws}/webhooks` | List or create (owners and admins). The signing secret is shown once. The URL must use `https://`, except for hosts on the local network; a stored public `http://` webhook is switched off on its next send, with the reason. |
 | GET / PATCH / DELETE | `/webhooks/{id}` | |
 | POST | `/webhooks/{id}/rotate-secret` · `/webhooks/{id}/ping` | |
 | GET | `/webhooks/{id}/deliveries` · `/webhook-deliveries/{id}` | Delivery log |
@@ -214,7 +218,8 @@ A Python SDK with a `virelo` command-line tool (`sdk/python`) and a dependency-f
 | POST | `/exports/{id}/link` | A download link (`/exports/{id}/download?token=`, needs your session too) |
 | POST / GET | `/workspaces/{ws}/export` · `/workspaces/{ws}/exports` | Portable workspace export |
 | POST | `/workspaces/{ws}/import` | Import an export into this workspace (documents are re-indexed) |
-| GET / POST | `/account/deletion` | Request deletion (re-authentication; 7-day grace period; signing in cancels it) |
+| GET / POST | `/account/deletion` | Request deletion (re-authentication with a password and TOTP, a passkey, or an SSO sign-in in the last 5 minutes; `GET` lists the methods this session can use in `reauth`; 7-day grace period; signing in cancels it) |
+| POST | `/auth/passkeys/reauth/options` | A single-use passkey challenge for re-authentication (account deletion) |
 | GET / PUT | `/workspaces/{ws}/retention` | Delete conversations older than N days |
 | GET | `/assets/{id}/lineage` | Ancestors and descendants of a file |
 
@@ -229,9 +234,9 @@ See [COLLABORATION.md](COLLABORATION.md) for shapes and limits.
 | GET / PUT / DELETE | `/automations/{id}` | A new version is kept on every change (`/automations/{id}/versions`) |
 | POST | `/automations/{id}/runs` · `/automation-runs/{run}/cancel` · `/automation-runs/{run}/rerun` | |
 | GET | `/automation-runs/{run}/events` | SSE: per-step status |
-| POST | `/automation-approvals/{id}/decide` | Approve or reject a waiting step |
+| POST | `/automation-approvals/{id}/decide` | Approve or reject a waiting step. High-risk steps (`high_risk: true`) are decided by workspace owners and admins only. |
 | PUT / DELETE | `/workspaces/{ws}/automation-secrets/{NAME}` | Secrets usable only in HTTPS request steps to allowed hosts |
-| POST | `/hooks/{token}` | Webhook trigger (the token is the credential) |
+| POST | `/hooks/{token}` | Webhook trigger (the token is the credential). An `Idempotency-Key` header makes a repeated delivery within 24 hours return the first run (`duplicate: true`) instead of starting another. |
 
 See [AUTOMATION.md](AUTOMATION.md).
 
@@ -326,12 +331,13 @@ search, and comparisons between runs: `/workspaces/{ws}/evals/datasets`, `/evals
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/admin/overview` · `/admin/services` · `/admin/gpus` | Health and hardware |
-| GET / POST | `/admin/users` | List with filters, or invite |
+| GET / POST | `/admin/users` | List with filters, or invite. `setup_link` is returned only while email can't be sent; otherwise it is emailed (`emailed: true`) |
+| GET / PUT | `/admin/settings/retention` | `{history_days}`: automation runs, decided approvals and agent invocations older than this are deleted nightly (default 90, 0 keeps everything; the audit log is never touched) |
 | POST | `/admin/users/{id}/{action}` | `approve`, `reject`, `suspend`, `reactivate`, `make-admin`, `revoke-admin`, `reset-mfa` |
 | PUT | `/admin/users/{id}/quotas` | Local resource limits |
 | GET / PUT | `/admin/settings/email` · `/admin/settings/signup` | |
 | POST | `/admin/settings/email/test` | |
-| GET | `/admin/outbox` · `/admin/runs` · `/admin/audit` | |
+| GET | `/admin/outbox` · `/admin/runs` · `/admin/audit` | While an email provider is configured, outbox `body` is `null` (`body_hidden: true`), so reset and setup links are not shown |
 | POST | `/admin/outbox/{id}/resend` | |
 | GET | `/admin/models?sync=` | The model registry: catalog, licence, size, VRAM, install status, benchmarks |
 | POST | `/admin/models/{id}/install` | Download a model (a `models.install` job on the `downloads` queue). `503` when no worker serves that queue; the model then keeps its previous status |
