@@ -129,7 +129,9 @@ services:
       - --api.basePath=/ops/traefik
       - --ping=true
       - --metrics.prometheus=true
-      - --metrics.prometheus.entryPoint=web
+      # Metrics on their own entrypoint, which no port publishes: only Prometheus (on the edge network) reads them.
+      - --entrypoints.metrics.address=:8082
+      - --metrics.prometheus.entryPoint=metrics
       - --accesslog=true
       - --accesslog.format=json
       - --log.level=INFO
