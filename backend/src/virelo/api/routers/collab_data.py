@@ -617,6 +617,8 @@ async def admin_purge(
             raise HTTPException(400, "Type the user's email address exactly to confirm.")
         await audit(s, "admin.user_purge", actor=p.user.id, target_type="user", target_id=user_id,
                     ip=client_ip(request), email=u.email)  # fmt: skip
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
     try:
         await (await get_client()).start_workflow(
             AccountPurgeWorkflow.run,
@@ -624,6 +626,8 @@ async def admin_purge(
             id=f"account-purge-{user_id}",
             task_queue=get_settings().temporal_task_queue,
         )
+    except WorkflowAlreadyStartedError:
+        pass  # a second click (or another administrator) while the purge is running: it is already purging
     except Exception as e:
         raise HTTPException(503, f"Could not start the purge: {type(e).__name__}") from e
     return {"status": "purging", "user_id": str(user_id)}

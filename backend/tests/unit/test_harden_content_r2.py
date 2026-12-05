@@ -991,3 +991,39 @@ def test_purge_and_deletion_request_serialise():
     # the workspaces are locked before deciding which go and listing their files
     assert purge.index("with_for_update()") < purge.index("Asset.storage_key")
     assert 'xact_lock(s, f"account-deletion:{p.user.id}")' in inspect.getsource(collab_data.request_deletion)
+
+
+async def test_a_second_purge_click_while_purging_is_not_a_503(monkeypatch):
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
+    from virelo.api.routers import collab_data
+
+    uid = uuid.uuid4()
+
+    class Sess:
+        async def get(self, model, key, **kw):
+            return SimpleNamespace(id=uid, email="e2e-x@example.com")
+
+    async def audit(*a, **k):
+        return None
+
+    class Client:
+        async def start_workflow(self, *a, **kw):
+            raise WorkflowAlreadyStartedError(kw["id"], "AccountPurge")
+
+    async def get_client():
+        return Client()
+
+    import virelo.temporal_client as tc
+
+    monkeypatch.setattr(collab_data, "db_session", _fake_session(Sess()))
+    monkeypatch.setattr(collab_data, "audit", audit)
+    monkeypatch.setattr(tc, "get_client", get_client)
+    req = SimpleNamespace(headers={}, client=SimpleNamespace(host="1.2.3.4"))
+    out = await collab_data.admin_purge(
+        uid,
+        collab_data.PurgeIn(confirm_email="e2e-x@example.com"),
+        req,  # type: ignore[arg-type]
+        _principal(True),
+    )
+    assert out == {"status": "purging", "user_id": str(uid)}
