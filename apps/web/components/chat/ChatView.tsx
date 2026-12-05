@@ -494,8 +494,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
       if (await ackAndRetry(e, content)) return;
       setSendError(errorMessage(e));
       if (e instanceof ApiError && e.status === 409) {
-        setReloadKey((k) => k + 1);
-        setModelRefresh((k) => k + 1);
+        // The conversation's model cannot be used: keep the message on screen and refresh the model menu.
+        // Any other conflict (an answer already running) reloads the conversation, which shows the run.
+        if (e.code === "external_model_unavailable") setModelRefresh((k) => k + 1);
+        else setReloadKey((k) => k + 1);
       }
     } finally {
       setSending(false);
