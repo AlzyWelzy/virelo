@@ -20,12 +20,24 @@ version they lead to.
   come from voice activity detection. See `docs/models.md`.
 - `infrastructure/inference/eval`: the ASR comparison also runs through the speech service with either
   engine (`asr_eval.py service whisper|qwen3`).
+- Point-in-time recovery of the databases. PostgreSQL archives its changes continuously (at least every 5
+  minutes) and `backup.sh` takes a base backup on every run, so `sudo ./restore.sh --pitr "<time>"` can roll
+  all databases back to any moment of the last 3 days (`VIRELO_PITR_KEEP_DAYS`), keeping the replaced data
+  directory until you delete it. `backup.sh --verify-pitr` (also in the weekly restore test) replays the
+  archive into a throwaway database; `doctor.sh` checks archiving; `infrastructure/tests/pitr.sh` tests the
+  whole cycle. `VIRELO_PITR=false` turns it off. Files, configuration and secrets are not rolled back.
+- Egress proxy (`egress` service, `virelo-egress`): every outbound connection to an address a user, agent or
+  outside server chooses (fetch_url, webhooks, automation, Hub, link previews, social, OIDC, GitHub, external
+  AI) now leaves through a container that is not on any network with internal services, which checks the
+  address again. Fails closed. `VIRELO_EGRESS_BLOCKED_NETS` and `VIRELO_EGRESS_ALLOW_LAN` adjust it.
 
 ### Changed
 
 - `speech.transcribe` transcribes once and builds the `.srt` and `.vtt` files from that transcript,
   instead of transcribing three times.
 - Voice-profile checks always transcribe with Whisper, whatever the default engine.
+- The postgres service runs with WAL archiving on and mounts `backups/pitr`; updating restarts PostgreSQL
+  once.
 
 ## [0.1.0] - 2026-12-05
 

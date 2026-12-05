@@ -34,9 +34,10 @@ Copying: [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md#off-site-copies).
 **Recovery point (how much data you lose).** Everything since the last
 snapshot that reached your off-site copy. With the default daily backup
 (03:30 plus up to 30 minutes) and a daily off-site copy after it, that is up
-to about a day, longer if a backup or a copy failed unnoticed. There is no
-continuous archiving of database changes, so nothing between snapshots can
-be recovered.
+to about a day, longer if a backup or a copy failed unnoticed. The
+continuous archive of database changes used for
+[point-in-time recovery](BACKUP_AND_RESTORE.md#point-in-time-recovery) stays on
+the lost machine, so nothing between off-site snapshots can be recovered.
 
 **Recovery time (how long you are down).** Not measured. It is the sum of:
 

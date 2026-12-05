@@ -74,12 +74,13 @@ keys for external AI providers, off unless an administrator enables them
 
 ## Next
 
-- A first tagged release, so `install.sh --use-release` can be used.
-- Testing what has only been tested against stand-ins: real OIDC providers,
-  real social platforms, public Hub indexes, real off-site backends, real
-  external AI providers,
-  webhook delivery to external endpoints, and a full rebuild of a lost host
-  from an off-site copy.
-- CPU-only mode tested end to end.
-- Continuous archiving of database changes, for recovery points shorter
-  than a day.
+Done since M7: the first tagged releases (0.1.0), CPU-only mode tested end
+to end, continuous archiving of database changes with point-in-time recovery,
+an egress proxy for user-chosen outbound connections, and Qwen3-ASR as an
+optional transcription engine.
+
+- Testing what has only been tested against stand-ins, which needs real
+  accounts: social platforms other than Mastodon and Bluesky, external AI
+  providers, and S3 or B2 off-site storage.
+- Off-site copies of the point-in-time archive, so a lost server loses
+  minutes rather than up to a day.
