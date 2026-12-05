@@ -38,6 +38,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # CTranslate2 loads libcublas.so.12 and libcudnn*.so.9 by name: point it at the copies the wheels ship.
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib
+# PyTorch's native-op layer routes some ops (a batched matmul in Qwen3-TTS generation) to Triton kernels, and Triton
+# compiles its CUDA launcher with a C compiler at runtime. The image has no compiler (and should not need one):
+# use PyTorch's regular CUDA kernels instead.
+ENV TORCH_DISABLE_NATIVE_JIT=1
 
 WORKDIR /srv/speech
 COPY app ./app

@@ -39,6 +39,8 @@ sys.stdout = sys.stderr
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+# Without a C compiler, PyTorch's Triton-backed native ops fail at generation time (see the Dockerfile).
+os.environ.setdefault("TORCH_DISABLE_NATIVE_JIT", "1")
 
 
 def _stub_torchaudio() -> None:
