@@ -61,6 +61,7 @@ virelo-api = "virelo.api.server:main"
 virelo-worker = "virelo.worker:main"
 virelo-cli = "virelo.cli:app"
 virelo-egress = "virelo.egress.proxy:main"
+virelo-gateway = "virelo.gateway.app:main"
 
 [dependency-groups]
 dev = ["pytest>=9", "pytest-asyncio>=1.3", "ruff>=0.15"]

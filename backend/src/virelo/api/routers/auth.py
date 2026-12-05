@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
@@ -644,6 +644,27 @@ async def revoke_others(request: Request, p: Principal = Depends(current_princip
 
 class ApiKeyIn(BaseModel):
     name: Name
+    # "api": the whole Virelo API (and the model gateway). "inference": only the model gateway (/v1 and
+    # /anthropic), for IDEs and coding agents; such a key cannot read files, chats or settings.
+    kind: Literal["api", "inference"] = "api"
+    expires_in_days: int | None = Field(default=None, ge=1, le=730)
+    # Gateway restrictions; empty lists mean "all models" / "all protocols".
+    allowed_models: list[Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,63}$")]] = Field(
+        default_factory=list, max_length=50
+    )
+    allowed_protocols: list[
+        Literal[
+            "openai_chat",
+            "openai_responses",
+            "openai_completions",
+            "anthropic",
+            "embeddings",
+            "rerank",
+            "fim",
+        ]
+    ] = Field(default_factory=list, max_length=7)
+    requests_per_minute: int | None = Field(default=None, ge=1, le=100_000)
+    tokens_per_day: int | None = Field(default=None, ge=1, le=2_000_000_000)
 
 
 def _key_out(k: ApiKey) -> dict:
@@ -651,9 +672,15 @@ def _key_out(k: ApiKey) -> dict:
         "id": str(k.id),
         "name": k.name,
         "prefix": k.prefix,
+        "kind": k.kind,
         "created_at": k.created_at.isoformat() if k.created_at else None,
         "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
         "revoked_at": k.revoked_at.isoformat() if k.revoked_at else None,
+        "expires_at": k.expires_at.isoformat() if k.expires_at else None,
+        "allowed_models": list(k.allowed_models or []),
+        "allowed_protocols": list(k.allowed_protocols or []),
+        "requests_per_minute": k.requests_per_minute,
+        "tokens_per_day": k.tokens_per_day,
     }
 
 
@@ -689,7 +716,32 @@ async def create_api_key(body: ApiKeyIn, request: Request, p: Principal = Depend
         )
         if active >= 25:
             raise HTTPException(409, "You have 25 active keys; revoke one first.")
-        k = ApiKey(user_id=p.user.id, name=body.name, prefix=prefix, key_hash=digest, scopes=[])
+        if body.allowed_models:
+            from virelo.db.models_gateway import ModelAlias
+
+            known = set(
+                (
+                    await s.scalars(select(ModelAlias.alias).where(ModelAlias.alias.in_(body.allowed_models)))
+                ).all()
+            )
+            unknown = sorted(set(body.allowed_models) - known)
+            if unknown:
+                raise HTTPException(422, f"No such model alias: {', '.join(unknown)}")
+        k = ApiKey(
+            user_id=p.user.id,
+            name=body.name,
+            prefix=prefix,
+            key_hash=digest,
+            scopes=[],
+            kind=body.kind,
+            expires_at=datetime.now(UTC) + timedelta(days=body.expires_in_days)
+            if body.expires_in_days
+            else None,
+            allowed_models=sorted(set(body.allowed_models)),
+            allowed_protocols=sorted(set(body.allowed_protocols)),
+            requests_per_minute=body.requests_per_minute,
+            tokens_per_day=body.tokens_per_day,
+        )
         s.add(k)
         await s.flush()
         await s.refresh(k)
@@ -700,6 +752,8 @@ async def create_api_key(body: ApiKeyIn, request: Request, p: Principal = Depend
             target_type="api_key",
             target_id=k.id,
             ip=client_ip(request),
+            kind=k.kind,
+            expires_at=k.expires_at.isoformat() if k.expires_at else None,
         )
         return {**_key_out(k), "key": key}
 

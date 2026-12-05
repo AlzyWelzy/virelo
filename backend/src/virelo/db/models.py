@@ -120,6 +120,15 @@ class ApiKey(Timestamped, Base):
     scopes: Mapped[list[Any]] = mapped_column(default=list)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 'api': the Virelo API (web app features, MCP). 'inference': only the model gateway (/v1, /anthropic/v1),
+    # so a key pasted into an IDE cannot read files, run tools or change settings (migration gateway_01).
+    kind: Mapped[str] = mapped_column(String(20), default="api", server_default="api")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Empty list: every model alias / every gateway protocol.
+    allowed_models: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    allowed_protocols: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    requests_per_minute: Mapped[int | None] = mapped_column(Integer)
+    tokens_per_day: Mapped[int | None] = mapped_column(Integer)
 
 
 # ---------------------------------------------------------------------------- workspaces
@@ -458,6 +467,7 @@ from virelo.db import models_byok as _models_byok  # noqa: F401  (bring-your-own
 from virelo.db import models_coding as _models_coding  # noqa: F401  (coding platform tables)
 from virelo.db import models_collab as _models_collab  # noqa: F401  (collaboration tables)
 from virelo.db import models_creative as _models_creative  # noqa: F401  (brand kits, video projects)
+from virelo.db import models_gateway as _models_gateway  # noqa: F401  (model gateway)
 from virelo.db import models_hub as _models_hub  # noqa: F401  (Community Hub tables)
 from virelo.db import models_ops as _models_ops  # noqa: F401  (operations tables)
 from virelo.db import models_social as _models_social  # noqa: F401  (social media tables)

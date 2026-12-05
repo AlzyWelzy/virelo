@@ -631,6 +631,44 @@ services:
       traefik.http.middlewares.virelo-superadmin.forwardauth.authResponseHeaders: X-Virelo-User-Email
     mem_limit: 2g
 
+  # OpenAI- and Anthropic-compatible model gateway for IDEs, coding agents and API clients
+  # (docs/MODEL_GATEWAY.md): /v1/* and /anthropic/v1/*, Virelo API key required.
+  gateway:
+    <<: *backend
+    command: ["virelo-gateway"]
+    environment:
+      VIRELO_DATABASE_URL: postgresql+psycopg://virelo_app:${VIRELO_DB_APP_PASSWORD}@postgres:5432/virelo
+      VIRELO_VALKEY_URL: redis://valkey:6379/0
+      VIRELO_SESSION_SECRET: ${VIRELO_SESSION_SECRET:?run install.sh}
+      VIRELO_LLM_BASE_URL: ${VIRELO_LLM_BASE_URL:-http://llm:8000/v1}
+      VIRELO_CODER_BASE_URL: ${VIRELO_CODER_BASE_URL:-http://coder:8000/v1}
+      VIRELO_GATEWAY_LOG_DAYS: ${VIRELO_GATEWAY_LOG_DAYS:-30}
+      VIRELO_LOG_LEVEL: ${VIRELO_LOG_LEVEL:-INFO}
+    volumes: []
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+    networks: [backend, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/healthz',timeout=4).status==200 else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 15s
+    labels:
+      virelo.stack: virelo
+      traefik.enable: "true"
+      traefik.http.routers.gateway.rule: PathPrefix(`/v1`) || PathPrefix(`/anthropic`)
+      traefik.http.routers.gateway.priority: "100"
+      traefik.http.services.gateway.loadbalancer.server.port: "8100"
+    mem_limit: 1g
+    pids_limit: 256
+
   worker:
     <<: *backend
     command: ["virelo-worker"]

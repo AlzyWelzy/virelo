@@ -37,6 +37,17 @@ class Settings(BaseSettings):
 
     embed_base_url: str = "http://embed:80"
     rerank_base_url: str = "http://rerank:80"
+    # Fill-in-the-middle autocomplete model server (vLLM, GPU 0 beside the chat model); empty: not installed.
+    coder_base_url: str = "http://coder:8000/v1"
+    # Model gateway (docs/MODEL_GATEWAY.md): concurrent requests per upstream, and per user per upstream.
+    gateway_slots_llm: int = 24
+    gateway_slots_coder: int = 16
+    gateway_slots_embed: int = 8
+    gateway_slots_rerank: int = 8
+    gateway_slots_per_user: int = 6
+    gateway_max_body_mb: int = 32
+    # Keep the request log (metadata only) this many days.
+    gateway_log_days: int = 30
     comfyui_base_url: str = "http://comfyui:8188"
     speech_base_url: str = "http://speech:8000"
     searxng_base_url: str = "http://searxng:8080"
