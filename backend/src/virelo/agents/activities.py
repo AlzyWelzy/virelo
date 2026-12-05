@@ -27,6 +27,7 @@ from virelo.agents.spec import (
     TurnAgentsInput,
 )
 from virelo.db import db_session
+from virelo.db.models import Run
 from virelo.db.models_agents import (
     Agent,
     AgentInvocation,
@@ -240,10 +241,18 @@ async def record_invocation(rec: InvocationRecord) -> None:
                 error=rec.error[:2000],
             )
         )
-        if rec.end_of_turn and run_id is not None:
+    if rec.end_of_turn and run_id is not None:
+        # In the system context: a member's session may not change high-risk approvals (row-level security), and
+        # a turn that ended must not leave any of its requests pending.
+        async with db_session(is_admin=True) as s:
             await s.execute(
                 update(AgentToolApproval)
-                .where(AgentToolApproval.run_id == run_id, AgentToolApproval.status == "pending")
+                .where(
+                    AgentToolApproval.run_id == run_id,
+                    AgentToolApproval.workspace_id == ws,
+                    AgentToolApproval.status == "pending",
+                    AgentToolApproval.run_id.in_(select(Run.id).where(Run.created_by == uid)),
+                )
                 .values(status="expired")
             )
 
@@ -260,6 +269,8 @@ async def store_approval_requests(
     timeout: timedelta,
 ) -> None:
     """Insert one pending approval per tool call. Idempotent on retry (unique on token + tool call)."""
+    from virelo.agents import registry
+
     expires = datetime.now(UTC) + timeout
     async with db_session(uuid.UUID(user_id)) as s:
         for call_id, tool, args in calls:
@@ -273,6 +284,7 @@ async def store_approval_requests(
                     agent_name=agent_name[:120],
                     tool_call_id=call_id[:200],
                     tool_name=tool[:100],
+                    high_risk=registry.risk_of(tool) in ("high", None),  # unknown: high
                     args=args,
                     token=token,
                     status="pending",

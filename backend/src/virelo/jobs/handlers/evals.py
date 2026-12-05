@@ -24,7 +24,7 @@ from virelo.db.models_admin import EvalCase, EvalResult, EvalRun
 from virelo.evals import metrics as M
 from virelo.evals.scoring import effective_checks, run_check, score_case
 from virelo.evals.targets import Target, describe, load_agent, run_target
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.services.assets import record_usage
 from virelo.services.quotas import daily_tokens_left
 from virelo.workflows.activities import storable
@@ -41,6 +41,8 @@ async def _on_unsuccessful(inp: EvalRunIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         run = await s.get(EvalRun, inp.run_id)
         if run is None or run.status not in (RunStatus.queued, RunStatus.running):
+            return
+        if not owned_by_ending_job(run.workspace_id):
             return
         # Only the job that owns the run may close it: a stray job naming this run (for example one submitted
         # through the generic jobs endpoint) must not mark it failed while the real job is still working.

@@ -605,7 +605,7 @@ async def _check_refs(rc: RunCtx, value: Any) -> None:
 
 @activity.defn
 async def automation_prepare(inp: ExecIn) -> Prepared:
-    from virelo.jobs.base import KINDS
+    from virelo.jobs.base import KINDS, submittable
 
     rc, g, steps = await load_ctx(inp.run_id)
     step = steps.get(inp.node_id)
@@ -637,8 +637,10 @@ async def automation_prepare(inp: ExecIn) -> Prepared:
             return Prepared(items=out, agent=cfg.agent, looped=items is not None)
         if isinstance(cfg, graph.JobSubmit):
             kind = KINDS.get(cfg.kind)
-            if kind is None or cfg.kind.startswith(graph.DENIED_JOB_PREFIXES):
-                raise NodeError(f"Job kind {cfg.kind!r} is not available.")
+            if kind is None or cfg.kind.startswith(graph.DENIED_JOB_PREFIXES) or not submittable(cfg.kind):
+                # Also an automation saved before a kind was taken off the allowlist: the run fails here
+                # (the automation itself is kept, and the editor shows the problem).
+                raise NodeError(graph.job_kind_refusal(cfg.kind))
             inputs: list[Any] = []
             for c in ctxs:
                 raw = executors._render(cfg.input, c)
@@ -694,7 +696,7 @@ async def automation_job_create(j: JobCreateIn) -> str:
     """Create (once) the job row for one job.submit item. The workflow then runs it as a child workflow."""
     from fastapi import HTTPException
 
-    from virelo.jobs.base import KINDS
+    from virelo.jobs.base import KINDS, submittable
     from virelo.jobs.service import admit
 
     job_id = uuid.uuid5(JOB_NS, f"{j.run_id}:{j.node_id}:{j.index}")
@@ -711,6 +713,8 @@ async def automation_job_create(j: JobCreateIn) -> str:
         cfg = graph.JobSubmit.model_validate(node.config)
         user = await s.get(User, run.actor_id)
         ws_id = run.workspace_id
+    if not submittable(cfg.kind):
+        raise ApplicationError(graph.job_kind_refusal(cfg.kind), type="NodeError", non_retryable=True)
     kind = KINDS[cfg.kind]
     inp = kind.input_model.model_validate(j.input)
     try:
@@ -813,6 +817,7 @@ async def automation_approval_open(inp: ExecIn) -> ApprovalOpened:
             status="pending",
             title=title,
             message=message,
+            high_risk=graph.approval_is_high_risk(g, node.id),
             comment="",
             expires_at=datetime.now(UTC) + timedelta(seconds=timeout),
         )

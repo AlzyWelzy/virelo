@@ -13,7 +13,7 @@ from sqlalchemy import delete, insert
 from virelo.agents.tools import _public_transport, _resolve_public
 from virelo.db import db_session
 from virelo.db.models import Asset, KnowledgeChunk, KnowledgeDocument
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.knowledge.embed import embed
 from virelo.knowledge.parse import UnsupportedDocument, chunk, parse
 from virelo.services import storage
@@ -68,7 +68,7 @@ def _doc_event(doc: KnowledgeDocument) -> dict:
 async def _on_unsuccessful(inp: IngestIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         doc = await s.get(KnowledgeDocument, inp.document_id)
-        if doc and doc.status in ("pending", "processing"):
+        if doc and doc.status in ("pending", "processing") and owned_by_ending_job(doc.workspace_id):
             doc.status = "failed"
             doc.error = "Cancelled." if status == "cancelled" else (error or "Indexing failed.")[:2000]
             emit_on_commit(s, doc.workspace_id, "knowledge.document.failed", _doc_event(doc))

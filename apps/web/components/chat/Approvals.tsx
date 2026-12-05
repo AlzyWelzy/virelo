@@ -23,7 +23,7 @@ function argsText(args: unknown): string {
   return JSON.stringify(args, null, 2);
 }
 
-function ApprovalCard({ a, onDecided }: { a: ToolApproval; onDecided: (a: ToolApproval) => void }) {
+function ApprovalCard({ a, manage, onDecided }: { a: ToolApproval; manage: boolean; onDecided: (a: ToolApproval) => void }) {
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -39,6 +39,8 @@ function ApprovalCard({ a, onDecided }: { a: ToolApproval; onDecided: (a: ToolAp
     }
   };
   const noteId = `appr-note-${a.id}`;
+  // High-risk calls are decided by workspace owners and admins only (the API refuses others).
+  const canDecide = manage || !a.high_risk;
   return (
     <li className="rounded-xl border border-warning bg-warning-soft p-4" aria-labelledby={`appr-${a.id}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -50,17 +52,27 @@ function ApprovalCard({ a, onDecided }: { a: ToolApproval; onDecided: (a: ToolAp
       </div>
       <pre className="scroll-thin mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface p-2.5 font-mono text-xs">{argsText(a.args)}</pre>
       <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <label htmlFor={noteId} className="sr-only">
-          Note for the agent (optional)
-        </label>
-        <input id={noteId} className="input flex-1 py-1.5 text-sm" value={note} maxLength={500} placeholder="Note for the agent (optional)" onChange={(e) => setNote(e.target.value)} disabled={busy !== null} />
+        {canDecide ? (
+          <>
+            <label htmlFor={noteId} className="sr-only">
+              Note for the agent (optional)
+            </label>
+            <input id={noteId} className="input flex-1 py-1.5 text-sm" value={note} maxLength={500} placeholder="Note for the agent (optional)" onChange={(e) => setNote(e.target.value)} disabled={busy !== null} />
+          </>
+        ) : null}
         <div className="flex gap-2">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => decide("deny")} disabled={busy !== null}>
-            {busy === "deny" ? <span className="spinner" aria-hidden="true" /> : null} Deny
-          </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => decide("approve")} disabled={busy !== null}>
-            {busy === "approve" ? <span className="spinner" aria-hidden="true" /> : null} Approve
-          </button>
+          {!canDecide ? (
+            <p className="text-xs text-muted">High-risk tool: a workspace owner or admin decides.</p>
+          ) : (
+            <>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => decide("deny")} disabled={busy !== null}>
+                {busy === "deny" ? <span className="spinner" aria-hidden="true" /> : null} Deny
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => decide("approve")} disabled={busy !== null}>
+                {busy === "approve" ? <span className="spinner" aria-hidden="true" /> : null} Approve
+              </button>
+            </>
+          )}
         </div>
       </div>
       {a.expires_at ? <p className="mt-2 text-xs text-muted">If nobody decides, it is denied {relativeTime(a.expires_at)}.</p> : null}
@@ -77,7 +89,7 @@ function ApprovalCard({ a, onDecided }: { a: ToolApproval; onDecided: (a: ToolAp
  * Tool calls of the running answer that wait for a person. Loads when the stream reports `approval_required`
  * (`nudge` changes) and polls while the run is active, in case an event was missed.
  */
-export function RunApprovals({ runId, nudge, onPendingChange }: { runId: string; nudge: number; onPendingChange: (n: number) => void }) {
+export function RunApprovals({ runId, nudge, manage, onPendingChange }: { runId: string; nudge: number; manage: boolean; onPendingChange: (n: number) => void }) {
   const [items, setItems] = useState<ToolApproval[]>([]);
   const [error, setError] = useState<string | null>(null);
   const cb = useRef(onPendingChange);
@@ -117,7 +129,7 @@ export function RunApprovals({ runId, nudge, onPendingChange }: { runId: string;
       {pending.length ? (
         <ul className="space-y-2" aria-live="polite">
           {pending.map((a) => (
-            <ApprovalCard key={a.id} a={a} onDecided={(d) => setItems((l) => l.map((x) => (x.id === d.id ? { ...x, ...d } : x)))} />
+            <ApprovalCard key={a.id} a={a} manage={manage} onDecided={(d) => setItems((l) => l.map((x) => (x.id === d.id ? { ...x, ...d } : x)))} />
           ))}
         </ul>
       ) : null}

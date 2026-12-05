@@ -29,7 +29,7 @@ from virelo.automation.activities import secret_purpose
 from virelo.automation.limits import limits
 from virelo.config import get_settings
 from virelo.db import db_session
-from virelo.db.models import User
+from virelo.db.models import User, WorkspaceRole
 from virelo.db.models_automation import (
     Automation,
     AutomationApproval,
@@ -139,6 +139,7 @@ def approval_out(
         "status": a.status,
         "title": a.title,
         "message": a.message,
+        "risk": "high" if a.high_risk else "low",
         "decided_by": decided_by,
         "decided_at": _iso(a.decided_at),
         "comment": a.comment or None,
@@ -161,9 +162,11 @@ async def _automation(s, automation_id: uuid.UUID) -> Automation:
     return a
 
 
-async def _writer(s, ws_id: uuid.UUID, p: Principal, what: str = "change automations") -> None:
-    if await my_role(s, ws_id, p.user.id) not in WRITERS:
+async def _writer(s, ws_id: uuid.UUID, p: Principal, what: str = "change automations") -> WorkspaceRole:
+    role = await my_role(s, ws_id, p.user.id)
+    if role not in WRITERS:
         raise HTTPException(403, f"Viewers can't {what}.")
+    return role
 
 
 async def _current_graph(s, a: Automation) -> dict[str, Any]:
@@ -212,7 +215,7 @@ async def _sync(a: Automation, graph: dict[str, Any]) -> None:
 @router.get("/automation/node-types")
 async def node_types(p: Principal = Depends(current_principal)) -> dict:
     from virelo.agents.specialists import SPECIALISTS
-    from virelo.jobs.base import KINDS
+    from virelo.jobs.base import submittable_kinds
 
     lim = limits()
     return {
@@ -223,7 +226,7 @@ async def node_types(p: Principal = Depends(current_principal)) -> dict:
         + [{"name": s.name, "title": s.title, "about": s.about} for s in SPECIALISTS],
         "job_kinds": [
             {"kind": k.name, "about": k.about, "input_schema": k.input_model.model_json_schema()}
-            for k in KINDS.values()
+            for k in submittable_kinds()  # only what a "Background job" step may start
             if not k.name.startswith(G.DENIED_JOB_PREFIXES)
         ],
         "limits": {
@@ -861,11 +864,19 @@ class DecisionIn(BaseModel):
 async def decide(
     approval_id: uuid.UUID, body: DecisionIn, request: Request, p: Principal = Depends(current_principal)
 ) -> dict:
-    async with db_session(p.user.id) as s:
+    # Installation administrators decide high-risk requests of the workspaces they are in, also under row-level
+    # security; membership is still checked below.
+    async with db_session(p.user.id, is_admin=p.user.is_superadmin) as s:
         a = await s.get(AutomationApproval, approval_id)
         if a is None:
             raise HTTPException(404, "Approval not found")
-        await _writer(s, a.workspace_id, p, "approve or reject runs")
+        role = await _writer(s, a.workspace_id, p, "approve or reject runs")
+        if a.high_risk and role not in MANAGERS and not p.user.is_superadmin:
+            raise HTTPException(
+                403,
+                "This step leads to a high-risk action (an HTTP request to another service): only workspace "
+                "owners and admins can approve or reject it.",
+            )
         # Lock only after the role check (a viewer's FOR UPDATE would be filtered out by row-level security).
         a = await s.get(AutomationApproval, approval_id, with_for_update=True, populate_existing=True)
         if a is None:

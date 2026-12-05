@@ -18,7 +18,7 @@ from virelo.api.deps import Principal, current_principal
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
 from virelo.db.models import Job, RunStatus
-from virelo.jobs.base import KINDS, QUEUES, kind_available
+from virelo.jobs.base import KINDS, QUEUES, kind_available, submittable
 from virelo.jobs.service import ACTIVE, create_job, job_out
 from virelo.temporal_client import get_client
 
@@ -48,8 +48,7 @@ async def kinds(p: Principal = Depends(current_principal)) -> list[dict]:
 
 @router.post("/workspaces/{ws_id}/jobs", status_code=201)
 async def submit(ws_id: uuid.UUID, body: JobIn, p: Principal = Depends(current_principal)) -> dict:
-    kind = KINDS.get(body.kind)
-    if kind is not None and not kind.direct:
+    if body.kind in KINDS and not submittable(body.kind):
         raise HTTPException(
             403, f"'{body.kind}' jobs are started from their own page, not through this endpoint."
         )

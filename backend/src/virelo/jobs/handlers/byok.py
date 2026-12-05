@@ -21,7 +21,7 @@ from virelo.byok.policy import current_policy
 from virelo.byok.service import decrypt_key, list_models, probe, unavailable_reason
 from virelo.db import db_session
 from virelo.db.models_byok import ExternalAIModel, ExternalAIProvider
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, ending_job_workspace, job_kind
 from virelo.services.assets import record_usage
 
 
@@ -46,7 +46,11 @@ async def _on_unsuccessful(inp: ProviderTestIn, status: str, error: str) -> None
     async with db_session(is_admin=True) as s:
         await s.execute(
             update(ExternalAIProvider)
-            .where(ExternalAIProvider.id == inp.provider_id, ExternalAIProvider.status == "testing")
+            .where(
+                ExternalAIProvider.id == inp.provider_id,
+                ExternalAIProvider.status == "testing",
+                ExternalAIProvider.workspace_id == ending_job_workspace(),
+            )
             .values(
                 status="failed",
                 last_error=(error or "The test did not finish.")[:2000],

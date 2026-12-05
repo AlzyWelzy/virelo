@@ -24,7 +24,7 @@ from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Asset, Job, KnowledgeDocument, RunStatus, User, WorkspaceMember, WorkspaceRole
 from virelo.db.models_collab import DataExport
-from virelo.jobs.base import JobContext, JobFailed, job_kind
+from virelo.jobs.base import JobContext, JobFailed, job_kind, owned_by_ending_job
 from virelo.services.assets import storage_used_bytes
 
 MANAGERS = (WorkspaceRole.owner, WorkspaceRole.admin)
@@ -56,7 +56,7 @@ async def _require_manager(workspace_id: uuid.UUID, user_id: uuid.UUID | None) -
 async def _export_failed(inp: ExportIn, status: str, error: str) -> None:
     async with db_session(is_admin=True) as s:
         row = await s.get(DataExport, inp.export_id)
-        if row is not None and row.status in ("queued", "running"):
+        if row is not None and row.status in ("queued", "running") and owned_by_ending_job(row.workspace_id):
             row.status = "failed"
             row.error = "Cancelled." if status == "cancelled" else (error or "Export failed.")[:2000]
             row.finished_at = datetime.now(UTC)
@@ -70,6 +70,7 @@ async def _export_failed(inp: ExportIn, status: str, error: str) -> None:
     max_attempts=2,
     about="Export a workspace as a portable archive",
     on_unsuccessful=_export_failed,
+    direct=False,  # started by POST /workspaces/{id}/export (owners and admins), which creates the export row
 )
 async def export_workspace(ctx: JobContext, inp: ExportIn) -> dict:
     user_id = await _require_manager(ctx.workspace_id, ctx.user_id)
@@ -102,6 +103,7 @@ async def export_workspace(ctx: JobContext, inp: ExportIn) -> dict:
     timeout_s=6 * 3600,
     max_attempts=2,
     about="Import a workspace archive (from this or another Virelo installation) into this workspace",
+    direct=False,  # started by POST /workspaces/{id}/import (owners and admins), which checks the archive
 )
 async def import_workspace(ctx: JobContext, inp: ImportIn) -> dict:
     user_id = await _require_manager(ctx.workspace_id, ctx.user_id)

@@ -65,6 +65,7 @@ def clean(out: DraftOut) -> dict:
     timeout_s=300,
     max_attempts=2,
     about="Draft an agent configuration from a description",
+    direct=False,  # started by POST /workspaces/{id}/agents/draft
 )
 async def draft(ctx: JobContext, inp: DraftIn) -> dict:
     await ctx.progress(0.1, "Asking the model for a draft")

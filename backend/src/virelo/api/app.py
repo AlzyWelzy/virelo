@@ -78,9 +78,9 @@ def _unstorable_value(e: BaseException) -> bool:
 
 def _loggable_path(path: str) -> str:
     """The request path for logs, without the secret token of an incoming automation webhook."""
-    if path.startswith("/api/hooks/"):
-        return "/api/hooks/[token]"
-    return path
+    from virelo.ops.tracing import loggable_path
+
+    return loggable_path(path)
 
 
 def create_app() -> FastAPI:

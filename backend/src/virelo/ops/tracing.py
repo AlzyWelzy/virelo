@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlparse
@@ -136,16 +137,37 @@ def _instrument_sqlalchemy() -> None:
     )
 
 
+_HOOK_PATH = re.compile(r"^/+api/+hooks(?:/|$)")
+_HOOK_TOKEN = re.compile(r"whk_[^/?#]*")  # a token in any other path (one that matched no route, say)
+
+
+def loggable_path(path: str) -> str:
+    """A request path safe for logs and traces: the secret token of an incoming automation webhook
+    (POST /api/hooks/<token>) is replaced, whatever follows it."""
+    if _HOOK_PATH.match(path or ""):
+        return "/api/hooks/[token]"
+    return _HOOK_TOKEN.sub("[token]", path) if "whk_" in path else path
+
+
 def _strip_query(span: Any, scope: dict[str, Any]) -> None:
-    """Server spans keep the path but never the query string (sign-in callbacks carry codes and tokens)."""
-    if span is None or not span.is_recording() or not scope.get("query_string"):
+    """Server spans keep the path but never the query string (sign-in callbacks carry codes and tokens),
+    and never an incoming-webhook token (it is the whole credential of that webhook)."""
+    if span is None or not span.is_recording():
         return
-    path = scope.get("path", "")
+    raw = scope.get("path", "")
+    path = loggable_path(raw)
+    if not scope.get("query_string") and path == raw:
+        return
     span.set_attribute("http.target", path)
-    span.set_attribute("url.query", "[redacted]")
+    if path != raw:
+        span.set_attribute("url.path", path)
+    if scope.get("query_string"):
+        span.set_attribute("url.query", "[redacted]")
     if scope.get("server"):
         host, port = scope["server"]
         span.set_attribute("http.url", f"{scope.get('scheme', 'http')}://{host}:{port}{path}")
+    else:
+        span.set_attribute("http.url", path)
 
 
 def instrument_app(app: Any, **kw: Any) -> None:
