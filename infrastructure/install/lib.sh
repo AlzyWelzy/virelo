@@ -143,13 +143,15 @@ HW_PROFILES=(gpu cpu)
 
 inactive_profile_services() { # services of hardware profiles that are not active now
   local active p inactive=()
-  active=$(compose config --services 2>/dev/null | sort -u)
+  # comm compares bytes: sort in the C locale too, or a locale's order (sandboxd before sandbox-image) makes comm
+  # report active services as inactive, and remove_inactive_profile_containers would remove them.
+  active=$(compose config --services 2>/dev/null | LC_ALL=C sort -u)
   for p in "${HW_PROFILES[@]}"; do
     [[ ",$(env_get VIRELO_PROFILES)," == *",$p,"* ]] || inactive+=("$p")
   done
   (( ${#inactive[@]} )) || return 0
   for p in "${inactive[@]}"; do compose_profiles "$p" config --services 2>/dev/null; done \
-    | sort -u | comm -23 - <(printf '%s\n' "$active")
+    | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$active")
 }
 
 remove_inactive_profile_containers() {

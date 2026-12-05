@@ -70,6 +70,14 @@ if docker compose version >/dev/null 2>&1; then
   env_set VIRELO_PROFILES gpu
   inactive=$(inactive_profile_services | tr '\n' ' ')
   t_eq "embed-cpu llm-cpu rerank-cpu " "$inactive" "gpu mode: the cpu services are inactive"
+  # comm needs byte order; en_US sorts sandboxd before sandbox-image. Same answer, and no sort-order warnings.
+  if locale -a 2>/dev/null | grep -qiE '^en_US\.utf-?8$'; then
+    t_eq "embed-cpu llm-cpu rerank-cpu " "$(LC_ALL=en_US.UTF-8 inactive_profile_services 2>/dev/null | tr '\n' ' ')" \
+      "gpu mode, en_US locale: the cpu services are inactive"
+    t_eq "" "$(LC_ALL=en_US.UTF-8 inactive_profile_services 2>&1 >/dev/null)" "en_US locale: comm sees sorted input"
+  else
+    t_skip "no en_US.UTF-8 locale: locale sort-order test"
+  fi
 else
   t_skip "docker compose not available: inactive-profile tests"
 fi
