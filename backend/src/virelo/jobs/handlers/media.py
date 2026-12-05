@@ -109,6 +109,24 @@ async def _stored(ctx: JobContext, slot: int) -> dict[str, Any] | None:
     }
 
 
+async def _job_files(ctx: JobContext) -> list[dict[str, Any]]:
+    """The files an earlier attempt of this job stored. Speech jobs store all their outputs and the usage in
+    one transaction, so any file means the work is done: a retry after a lost worker returns these instead of
+    generating, storing and counting them again."""
+    async with db_session(is_admin=True) as s:
+        rows = (await s.scalars(select(Asset).where(Asset.job_id == ctx.job_id).order_by(Asset.name))).all()
+        return [
+            {
+                "id": str(a.id),
+                "name": a.name,
+                "meta": dict(a.meta or {}),
+                "provenance": dict(a.provenance or {}),
+                "storage_key": a.storage_key,
+            }
+            for a in rows
+        ]
+
+
 async def _store_comfy(
     ctx: JobContext,
     result: ComfyResult,
@@ -482,6 +500,13 @@ class TTSIn(BaseModel):
     cost=lambda i: max(1.0, len(i.text) / 15.0),  # ~15 characters per spoken second
 )
 async def speech_tts(ctx: JobContext, inp: TTSIn) -> dict:
+    if files := await _job_files(ctx):
+        f, p = files[0], files[0]["provenance"]
+        out: dict[str, Any] = {"asset_ids": [f["id"]], "duration_s": f["meta"].get("duration_s")}
+        if p.get("engine") == "qwen3":
+            out |= {"engine": "qwen3", "mode": p.get("mode"), "model": p.get("model"),
+                    "model_revision": p.get("model_revision")}  # fmt: skip
+        return out
     if inp.engine == "qwen3":
         from virelo.jobs.handlers.voice import qwen_tts
 
@@ -544,6 +569,14 @@ class TranscribeIn(BaseModel):
 )
 async def speech_transcribe(ctx: JobContext, inp: TranscribeIn) -> dict:
     src, data = await _input_asset(ctx, inp.audio_asset_id, ("audio", "video"), MAX_INPUT_AUDIO)
+    if files := await _job_files(ctx):
+        meta = files[0]["meta"]
+        txt = next((f for f in files if f["name"].endswith(".txt")), None)
+        text = ""
+        if txt is not None:
+            text = (await storage.get_bytes(txt["storage_key"], max_bytes=8000)).decode("utf-8", "ignore")
+        return {"asset_ids": [f["id"] for f in files], "language": meta.get("language"),
+                "duration_s": meta.get("duration_s"), "text": text[:2000]}  # fmt: skip
     try:
         async with SpeechClient() as c:
             t = await c.asr(data, filename=src.name, language=inp.language)
