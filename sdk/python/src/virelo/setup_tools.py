@@ -23,6 +23,66 @@ from pathlib import Path
 
 TOOLS = ("claude-code", "codex", "opencode", "kilo", "continue", "cline", "qwen-code", "aider", "openhands")
 KEY_COMMAND = ["virelo", "connect", "--print-key"]
+DEFAULT_CONTEXT_WINDOW = 65536  # used when the server does not say
+
+
+# Codex knows the models in its own catalog; for any other model it falls back to defaults that leave out its
+# file-editing tool (apply_patch) while its instructions still mention it, and that assume a much larger context
+# window. `virelo setup codex` therefore gives the profile a one-model catalog. The instructions below are
+# Virelo's own; Codex requires an entry to have some.
+CODEX_INSTRUCTIONS = """You are a coding agent working in the user's workspace through the Codex CLI. Do the task
+the user gives you completely: look at the relevant files, make the change, check it, and then report briefly.
+
+- Run commands with exec_command (in the workspace directory). Prefer fast tools such as rg and fd for searching.
+- Change files with apply_patch. Its input is plain text, not JSON:
+  *** Begin Patch
+  *** Update File: path/to/file.py
+  @@ def function_name
+   unchanged line
+  -old line
+  +new line
+  *** End Patch
+  Use "*** Add File: path" with every line starting with "+" for a new file and "*** Delete File: path" to
+  remove one. Give a few unchanged lines around each change so the place is unambiguous.
+- Keep changes focused on the task, follow the code's existing style, and do not change unrelated code or tests
+  you were told to keep.
+- After a change, run the project's tests or the command the user named, and fix what fails.
+- Do not commit or push unless the user asks.
+- Finish with a short summary of what you changed and how you checked it.
+"""
+
+
+def codex_catalog(model: str, context_window: int) -> dict:
+    """A Codex model catalog (model_catalog_json) with one entry for `model`."""
+    return {
+        "models": [
+            {
+                "slug": model,
+                "display_name": model,
+                "description": "Virelo model gateway",
+                "base_instructions": CODEX_INSTRUCTIONS,
+                "apply_patch_tool_type": "freeform",
+                "shell_type": "shell_command",
+                "context_window": context_window,
+                "input_modalities": ["text"],
+                "supports_parallel_tool_calls": True,
+                "support_verbosity": False,
+                "experimental_supported_tools": [],
+                "visibility": "list",
+                "supported_in_api": True,
+                "priority": 1,
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [
+                    {"effort": e, "description": d}
+                    for e, d in (("low", "Faster"), ("medium", "Balanced"), ("high", "More reasoning"))
+                ],
+                "truncation_policy": {"mode": "tokens", "limit": 10000},
+                "supports_reasoning_summaries": False,
+                "supports_reasoning_summary_parameter": False,
+                "default_reasoning_summary": "none",
+            }
+        ]
+    }
 
 
 class SetupError(Exception):
@@ -78,7 +138,7 @@ def _toml_str(s: str) -> str:
 
 
 def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str = "virelo-coder-fast",
-         home: Path | None = None) -> Plan:  # fmt: skip
+         home: Path | None = None, context_window: int = DEFAULT_CONTEXT_WINDOW) -> Plan:  # fmt: skip
     home = home or Path.home()
     v1 = f"{base_url}/v1"
     p = Plan(tool)
@@ -105,13 +165,16 @@ def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str 
     elif tool == "codex":
         # Codex 0.174+: a profile is its own file, ~/.codex/<name>.config.toml, layered over config.toml.
         path = home / ".codex" / "virelo.config.toml"
+        catalog = home / ".codex" / "virelo-models.json"
         cmd = key_command()
+        p.files.append(FileChange(catalog, _json(codex_catalog(model, context_window))))
         p.files.append(
             FileChange(
                 path,
                 f"# Written by `virelo setup codex`; used with `codex --profile virelo`.\n"
                 f"model = {_toml_str(model)}\n"
-                'model_provider = "virelo"\n\n'
+                'model_provider = "virelo"\n'
+                f"model_catalog_json = {_toml_str(str(catalog))}\n\n"
                 "[model_providers.virelo]\n"
                 'name = "Virelo"\n'
                 f"base_url = {_toml_str(v1)}\n"

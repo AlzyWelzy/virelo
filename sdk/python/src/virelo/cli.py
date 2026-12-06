@@ -197,6 +197,21 @@ def _gateway_models(url: str, key: str) -> list[str]:
     return [m["id"] for m in r.json().get("data", [])]
 
 
+def _context_length(url: str, key: str, model: str) -> int | None:
+    """The alias's context window as the server reports it, or None (best effort: setup works without it)."""
+    import httpx
+
+    try:
+        r = httpx.get(f"{url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        for m in r.json().get("data", []) if r.status_code == 200 else []:
+            n = (m.get("virelo") or {}).get("context_length")
+            if m.get("id") == model and isinstance(n, int) and n > 0:
+                return n
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass
+    return None
+
+
 @app.command()
 def setup(
     tool: Annotated[
@@ -223,7 +238,11 @@ def setup(
         fail("Not connected. Run `virelo connect https://your-virelo` first.")
     assert url
     try:
-        p = S.plan(tool, normalise_base_url(url), model, fast_model)
+        base = normalise_base_url(url)
+        extra = {}
+        if tool == "codex":  # Codex is told the model's context window, for its own context management
+            extra["context_window"] = _context_length(base, key, model) or S.DEFAULT_CONTEXT_WINDOW
+        p = S.plan(tool, base, model, fast_model, **extra)
     except (S.SetupError, VireloError) as e:
         fail(str(e))
     if env_only:

@@ -758,7 +758,7 @@ def create_app() -> FastAPI:
 
         def transform(body: dict[str, Any], _defaults: dict[str, Any]) -> tuple[dict[str, Any], str]:
             prepared = RC.prepare(body)
-            ns.by_flat, ns.by_pair = prepared.by_flat, prepared.by_pair
+            ns.by_flat, ns.by_pair, ns.custom = prepared.by_flat, prepared.by_pair, prepared.custom
             return body, "/responses"
 
         return await proxy(

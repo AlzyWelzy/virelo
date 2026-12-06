@@ -5,6 +5,7 @@ server by infrastructure/tests/clients/clients.sh."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -23,6 +24,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("VIRELO_BASE_URL", URL)
     monkeypatch.setenv("VIRELO_API_KEY", "vk_test")
     monkeypatch.setattr(S, "key_command", lambda: ["virelo", "connect", "--print-key"])
+    monkeypatch.setattr(cli, "_context_length", lambda *a: None)  # no server here
     return tmp_path
 
 
@@ -37,6 +39,9 @@ def test_codex_profile_file_and_backup(home):
     prof = home / ".codex" / "virelo.config.toml"
     data = tomllib.loads(prof.read_text())
     assert data["model"] == "virelo-coder" and data["model_provider"] == "virelo"
+    catalog = json.loads(Path(data["model_catalog_json"]).read_text())["models"]
+    assert [(m["slug"], m["apply_patch_tool_type"]) for m in catalog] == [("virelo-coder", "freeform")]
+    assert catalog[0]["context_window"] == 65536 and "apply_patch" in catalog[0]["base_instructions"]
     assert data["model_providers"]["virelo"] == {
         "name": "Virelo",
         "base_url": f"{URL}/v1",

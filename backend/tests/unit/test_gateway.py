@@ -519,6 +519,47 @@ def test_responses_only_hosted_tools_leaves_no_tools():
     assert body == {"input": "hi"}
 
 
+PATCH_TOOL = {
+    "type": "custom",
+    "name": "apply_patch",
+    "description": "Edit files.",
+    "format": {"type": "grammar", "syntax": "lark", "definition": "start: begin_patch hunk+ end_patch"},
+}
+
+
+def test_responses_custom_tools_become_functions_and_back():
+    body = {
+        "tools": [EXEC, PATCH_TOOL],
+        "tool_choice": {"type": "custom", "name": "apply_patch"},
+        "input": [
+            {"type": "custom_tool_call", "id": "ctc_1", "call_id": "a", "name": "apply_patch",
+             "input": "*** Begin Patch\n*** End Patch\n"},
+            {"type": "custom_tool_call_output", "call_id": "a", "output": "Done"},
+        ],
+    }  # fmt: skip
+    ns = RC.prepare(body)
+    fn = body["tools"][1]
+    assert fn["type"] == "function" and fn["name"] == "apply_patch"
+    assert fn["parameters"]["required"] == ["input"] and "start: begin_patch" in fn["description"]
+    assert body["tool_choice"] == {"type": "function", "name": "apply_patch"}
+    assert body["input"] == [
+        {"type": "function_call", "call_id": "a", "name": "apply_patch",
+         "arguments": json.dumps({"input": "*** Begin Patch\n*** End Patch\n"})},
+        {"type": "function_call_output", "call_id": "a", "output": "Done"},
+    ]  # fmt: skip
+    out = {"output": [
+        {"type": "function_call", "id": "fc_1", "call_id": "b", "name": "apply_patch",
+         "arguments": json.dumps({"input": "*** Begin Patch\n"}), "status": "completed"},
+        {"type": "function_call", "call_id": "c", "name": "apply_patch", "arguments": "*** Begin Patch\n"},
+        {"type": "function_call", "call_id": "d", "name": "exec_command", "arguments": "{}"},
+    ]}  # fmt: skip
+    RC.restore_response(out, ns)
+    assert out["output"][0] == {"type": "custom_tool_call", "id": "fc_1", "call_id": "b", "name": "apply_patch",
+                                "input": "*** Begin Patch\n", "status": "completed"}  # fmt: skip
+    assert out["output"][1]["type"] == "custom_tool_call" and out["output"][1]["input"] == "*** Begin Patch\n"
+    assert out["output"][2]["type"] == "function_call"
+
+
 async def test_proxy_responses_restores_namespace(gw):
     client, seen, _ = gw
     h = {"authorization": "Bearer vk_good"}
@@ -533,6 +574,21 @@ async def test_proxy_responses_restores_namespace(gw):
     assert events[0]["item"]["namespace"] == "multi_agent_v1" and events[0]["item"]["name"] == "exec_command"
     assert events[1]["response"]["output"][0]["namespace"] == "multi_agent_v1"
     assert events[1]["response"]["model"] == "virelo-coder"
+
+
+async def test_proxy_responses_restores_custom_tool(gw):
+    client, seen, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    req = {"model": "virelo-coder", "input": "hi", "tools": [EXEC, PATCH_TOOL]}
+    r = await client.post("/v1/responses", headers=h, json=req)
+    assert r.status_code == 200, r.text
+    assert [t["type"] for t in seen[-1]["body"]["tools"]] == ["function", "function"]
+    item = r.json()["output"][0]
+    assert item["type"] == "custom_tool_call" and item["name"] == "apply_patch" and "arguments" not in item
+    r = await client.post("/v1/responses", headers=h, json={**req, "stream": True})
+    events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    assert events[0]["item"]["type"] == "custom_tool_call"
+    assert events[1]["response"]["output"][0]["type"] == "custom_tool_call"
 
 
 async def test_proxy_responses_fills_reasoning_effort(gw):
