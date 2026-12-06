@@ -33,6 +33,10 @@ version they lead to.
   model keeps its 64K context with a smaller share of GPU 0. It needs two GPUs. The gateway recognises the
   fill-in-the-middle format from the served model, and the formats include Mellum and Granite Code.
 
+- VS Code extension (`extensions/vscode`, `docs/VSCODE.md`): inline code completion from the server's
+  autocomplete model. It sends context from other open files and cancels as you type, and shows its state in the
+  status bar. The key is kept in VS Code's secret storage. Each release attaches it as `virelo-<version>.vsix`.
+
 ### Fixed
 
 - Autocomplete requests failed with 400 on vLLM, which accepts at most four stop strings; special tokens were
