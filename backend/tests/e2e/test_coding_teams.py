@@ -11,6 +11,7 @@ planned team (the planner's tasks), started and cancelled while its agents work.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -159,8 +160,13 @@ def test_team_runs_reviews_merges_and_qa(setup):  # noqa: F811
     assert carol.get(f"/api/code/teams/{tid}").json()["status"] in LIVE + ("needs_attention", "done")
 
     t = wait_team(alice, tid)
-    detail = [(x["key"], x["status"], x["error"], x["review"]) for x in t["tasks"]]
-    assert t["status"] == "done", (t["status"], t["note"], t["error"], detail, t["qa"])
+    if t["status"] != "done":  # the whole story, untruncated
+        files = {p: _show(alice, pid, t["branch"], p)[1] for p in ("app/__main__.py", "app/mathutil.py")}
+        tasks_out = [
+            {k: x[k] for k in ("key", "status", "error", "review", "result", "changed")} for x in t["tasks"]
+        ]
+        pytest.fail(json.dumps({"team": {k: t[k] for k in ("status", "note", "error", "qa")}, "tasks": tasks_out,
+                                "files": files}, indent=1))  # fmt: skip
     assert [x["status"] for x in t["tasks"]] == ["merged", "merged"]
     m, c = t["tasks"]
     assert (

@@ -19,6 +19,7 @@ import {
 } from "@/lib/coding";
 import { relativeTime } from "@/lib/format";
 import { IconGitBranch, IconPlus, IconRefresh, IconUsers } from "../icons";
+import { Markdown } from "../Markdown";
 import { Alert, ConfirmDialog, Dialog, Field, LoadingState, SubmitButton } from "../ui";
 
 const sessionUrl = (workspaceId: string, projectId: string, session: string) =>
@@ -289,7 +290,7 @@ function TaskRow({ task, team, workspaceId, projectId, writable, act }: {
           ) : null}
           {notes ? (
             <Alert kind={task.review.approve ? "success" : "warning"} title={task.review.approve ? "Approved by the reviewer" : "Reviewer's notes"}>
-              <span className="whitespace-pre-wrap">{notes}</span>
+              <Markdown text={notes} />
             </Alert>
           ) : null}
           {task.review?.conflicts?.length ? (
@@ -305,7 +306,9 @@ function TaskRow({ task, team, workspaceId, projectId, writable, act }: {
           {task.result ? (
             <div>
               <p className="text-xs font-semibold">The agent&apos;s summary</p>
-              <p className="whitespace-pre-wrap text-xs">{task.result}</p>
+              <div className="text-xs">
+                <Markdown text={task.result} />
+              </div>
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
@@ -437,7 +440,11 @@ function TeamDialog({ workspaceId, projectId, teamId, writable, onClose, onChang
           ) : null}
           {team.qa?.status ? (
             <Alert kind={team.qa.status === "running" ? "info" : team.qa.passed ? "success" : "danger"} title={team.qa.status === "running" ? "QA is checking the merged work…" : team.qa.passed ? "QA passed" : "QA did not pass"}>
-              {team.qa.summary ? <p className="whitespace-pre-wrap text-xs">{team.qa.summary}</p> : null}
+              {team.qa.summary ? (
+                <div className="text-xs">
+                  <Markdown text={team.qa.summary} />
+                </div>
+              ) : null}
               {team.qa.command ? (
                 <details className="mt-1">
                   <summary className="cursor-pointer text-xs">
