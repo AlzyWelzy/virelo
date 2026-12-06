@@ -76,6 +76,14 @@ TEMPLATES: dict[str, Template] = {
         ("<filename>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
         "spm",
     ),
+    # IBM Granite Code base models (Apache-2.0), StarCoder-style markers with <filename> separators
+    "granite-code": Template(
+        "<fim_prefix>",
+        "<fim_suffix>",
+        "<fim_middle>",
+        "<filename>",
+        ("<filename>", "<fim_pad>", "<fim_prefix>", "<fim_suffix>"),
+    ),
     # DeepSeek-Coder base models
     "deepseek-coder": Template(
         "<｜fim▁begin｜>",

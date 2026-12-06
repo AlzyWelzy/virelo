@@ -222,6 +222,8 @@ def test_fim_prompt_formats():
         fim.build_prompt(m, "def f(", "):\n", "a.py", [{"path": "b.py", "text": "X = 1"}])
         == "<filename>b.py\nX = 1\n<filename>a.py\n<fim_suffix>):\n<fim_prefix>def f(<fim_middle>"
     )
+    g = fim.TEMPLATES["granite-code"]
+    assert fim.build_prompt(g, "a", "b", "x.py") == "<filename>x.py\n<fim_prefix>a<fim_suffix>b<fim_middle>"
     d = fim.TEMPLATES["deepseek-coder"]
     assert fim.build_prompt(d, "a", "b", "x.py") == "<｜fim▁begin｜>a<｜fim▁hole｜>b<｜fim▁end｜>"
 
