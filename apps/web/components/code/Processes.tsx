@@ -73,11 +73,11 @@ export function ProcessesPanel({ project, session, writable, visible }: { projec
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 p-2">
       {writable && !policyOff ? (
-        <form onSubmit={start} className="flex gap-2" aria-label="Start a background process">
+        <form onSubmit={start} className="flex flex-wrap gap-2" aria-label="Start a background process">
           <label htmlFor="proc-cmd" className="sr-only">
             Command
           </label>
-          <input id="proc-cmd" className="input h-8 flex-1 font-mono text-sm" placeholder="e.g. npm run dev -- --port 3000" value={command} onChange={(e) => setCommand(e.target.value)} />
+          <input id="proc-cmd" className="input h-8 min-w-48 flex-1 font-mono text-sm" placeholder="e.g. npm run dev -- --port 3000" value={command} onChange={(e) => setCommand(e.target.value)} />
           <label htmlFor="proc-name" className="sr-only">
             Name
           </label>
@@ -91,8 +91,8 @@ export function ProcessesPanel({ project, session, writable, visible }: { projec
       )}
       {startError ? <Alert kind="danger">{startError}</Alert> : null}
       {error ? <Alert kind="danger">{error}</Alert> : null}
-      <div className="flex min-h-0 flex-1 gap-2">
-        <div className="flex w-80 min-w-0 shrink-0 flex-col gap-2 overflow-auto">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto md:flex-row md:overflow-visible">
+        <div className="flex w-full min-w-0 shrink-0 flex-col gap-2 md:w-80 md:overflow-auto">
           <section aria-labelledby="procs-h">
             <div className="flex items-center justify-between">
               <h3 id="procs-h" className="text-xs font-semibold uppercase tracking-wide text-muted">
@@ -154,7 +154,7 @@ export function ProcessesPanel({ project, session, writable, visible }: { projec
             {ports.length > 0 && writable && !policyOff ? <p className="mt-1 text-xs text-muted">Run the command on your computer (Virelo's Python CLI), then open http://127.0.0.1:PORT.</p> : null}
           </section>
         </div>
-        <div className="min-w-0 flex-1">
+        <div className="min-h-40 min-w-0 flex-1">
           {current ? <ProcessOutput base={base} session={session} proc={current} writable={writable} visible={visible} onChange={load} /> : <p className="p-2 text-sm text-muted">{procs?.length ? "Choose a process to see its output." : ""}</p>}
         </div>
       </div>
