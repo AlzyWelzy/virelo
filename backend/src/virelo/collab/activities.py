@@ -169,7 +169,16 @@ async def purge_due_accounts() -> dict[str, int]:
     return {"purged": done, "refused": refused}
 
 
+@activity.defn
+async def archive_idle_sessions() -> dict[str, int]:
+    """Coding sessions without activity for VIRELO_CODING_SESSION_IDLE_DAYS are archived."""
+    from virelo.services.coding_sessions import archive_idle
+
+    return await archive_idle(heartbeat=activity.heartbeat)
+
+
 COLLAB_ACTIVITIES = [
+    archive_idle_sessions,
     run_personal_export,
     fail_export,
     send_notification_digests,

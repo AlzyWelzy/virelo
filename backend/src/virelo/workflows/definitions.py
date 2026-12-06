@@ -95,6 +95,7 @@ class ChatTurnWorkflow(PydanticAIWorkflow):
             workspace_id=inp.workspace_id,
             project_id=ctx.project_id,
             project_name=ctx.project_name,
+            session_id=ctx.session_id,
         )
         agent, run_kwargs, rec = chat_agent, {}, None
         if workflow.patched(AGENTS_PATCH):

@@ -108,6 +108,8 @@ class CodeChunk(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
     project_id: Mapped[uuid.UUID] = mapped_column()
+    # "" for the project's checkout, or the id of the coding session whose worktree the chunk is from.
+    scope: Mapped[str] = mapped_column(String(64), default="", server_default="")
     path: Mapped[str] = mapped_column(Text)
     file_sha: Mapped[str] = mapped_column(String(64))
     start_line: Mapped[int] = mapped_column(Integer)
@@ -124,5 +126,65 @@ class CodeChunk(Base):
             ondelete="CASCADE",
             name="code_chunks_project_ws_fkey",
         ),
-        Index("code_chunks_project_path_idx", "project_id", "path"),
+        Index("code_chunks_project_scope_path_idx", "project_id", "scope", "path"),
+    )
+
+
+class CodeSession(Base):
+    """A coding session (migration coding_03, docs/CODING_SESSIONS.md): an agent conversation working on its own
+    branch in its own git worktree of a project, kept on the server so it can be left and resumed from any
+    device. Checkpoints are git refs (refs/virelo/checkpoints/<session>/...), not rows."""
+
+    __tablename__ = "code_sessions"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), unique=True
+    )
+    title: Mapped[str] = mapped_column(String(300))
+    branch: Mapped[str] = mapped_column(String(200))
+    base_branch: Mapped[str] = mapped_column(String(200))
+    base_commit: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | archived
+    forked_from: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("code_sessions.id", ondelete="SET NULL"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["code_projects.id", "code_projects.workspace_id"],
+            ondelete="CASCADE",
+            name="code_sessions_project_ws_fkey",
+        ),
+        Index("code_sessions_project_updated_idx", "project_id", "updated_at"),
+    )
+
+
+class CodeProjectEnv(Base):
+    """An environment variable of a project for commands, terminals and agents (migration coding_03). The value
+    is encrypted (purpose `code-env:<project>:<name>`) and never returned; members who can change the project
+    can set and remove it, everyone in the workspace sees the names."""
+
+    __tablename__ = "code_project_env"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column()
+    name: Mapped[str] = mapped_column(String(64))
+    value_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    secret: Mapped[bool] = mapped_column(default=True)  # masked in command output
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["code_projects.id", "code_projects.workspace_id"],
+            ondelete="CASCADE",
+            name="code_project_env_project_ws_fkey",
+        ),
+        UniqueConstraint("project_id", "name", name="code_project_env_project_name_key"),
     )

@@ -4,7 +4,14 @@ import { Ide } from "@/components/code/Ide";
 
 export const metadata: Metadata = { title: "Code" };
 
-export default async function Page({ params }: { params: Promise<{ id: string; projectId: string }> }) {
+export default async function Page({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string; projectId: string }>;
+  searchParams: Promise<{ session?: string | string[] }>;
+}) {
   const { id, projectId } = await params;
-  return <Ide workspaceId={id} projectId={projectId} />;
+  const { session } = await searchParams;
+  return <Ide workspaceId={id} projectId={projectId} sessionId={typeof session === "string" && session ? session : null} />;
 }

@@ -5,8 +5,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/api";
 import type { CodeProject, CodingConfig, CommandPolicy } from "@/lib/coding";
 import { Alert, ConfirmDialog, Dialog, Field, SubmitButton } from "../ui";
+import { ProjectVariables } from "./ProjectVariables";
 
-/** Name, description and the project's trust settings (internet access and command policy). */
+/** Name, description, the project's trust settings (internet access and command policy) and its variables. */
 export function ProjectSettingsDialog({ open, project, canManage, writable, onClose, onSaved, onDeleted }: {
   open: boolean;
   project: CodeProject;
@@ -122,6 +123,11 @@ export function ProjectSettingsDialog({ open, project, canManage, writable, onCl
             </div>
           </div>
         </form>
+        {project.status === "ready" ? (
+          <div className="mt-4">
+            <ProjectVariables projectId={project.id} writable={writable} />
+          </div>
+        ) : null}
       </Dialog>
       <ConfirmDialog
         open={confirmDelete}

@@ -13,6 +13,7 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 | Get inline completion in VS Code | The Virelo extension (`.vsix` on each release) | [VSCODE.md](VSCODE.md) |
 | Serve a fast completion model next to the chat model | `sudo ./install.sh --autocomplete` (two GPUs) | [AUTOCOMPLETE.md](AUTOCOMPLETE.md) |
 | Let agents and scripts find their way around a project's code (map, symbols, references, search by meaning) | The code index of a coding project | [CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md) |
+| Hand a task to an agent that works on the server on its own branch, several at once, and pick it up from any device | Coding sessions (IDE, `virelo session`, API) | [CODING_SESSIONS.md](CODING_SESSIONS.md) |
 | Script Virelo itself (chat, files, search, jobs) | The Python SDK and `virelo` command line | [SDK.md](SDK.md) |
 
 ## How the pieces fit
@@ -44,8 +45,10 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 
 ## What is not there
 
-- Virelo's own agent runs on the developer's computer (`virelo acp`); remote workspaces on the server, parallel
-  agents and persistent coding sessions are not built yet.
+- Coding sessions run agents on the server, each on its own branch and worktree, and several can run at
+  once. Previews of a session's web app, orchestrated parallel agents (one task split across sessions and
+  compared automatically) and a merge button are not built yet: see
+  [CODING_SESSIONS.md](CODING_SESSIONS.md#not-covered-yet).
 - Cursor and Windsurf (now Devin Desktop) are not supported: see
   [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md#cursor-and-windsurf).
 - The ACP agent has been tested with the official ACP client library, not yet inside each editor's own

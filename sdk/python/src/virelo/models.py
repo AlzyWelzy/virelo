@@ -342,3 +342,71 @@ class Event(Model):
     created_at: str = ""
     workspace_id: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------- coding projects and sessions
+
+
+@dataclass
+class CodeProject(Model):
+    id: str = ""
+    workspace_id: str = ""
+    name: str = ""
+    description: str = ""
+    status: str = ""
+    error: str | None = None
+    default_branch: str | None = None
+    github_repo: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+@dataclass
+class CodeSession(Model):
+    """A coding session: the agent's own conversation and git worktree on its own branch.
+
+    `latest_run` is the conversation's most recent turn; `worktree` (from `get_session` only) tells whether the
+    worktree is there, its HEAD and whether it has uncommitted changes."""
+
+    id: str = ""
+    workspace_id: str = ""
+    project_id: str = ""
+    conversation_id: str = ""
+    title: str = ""
+    branch: str = ""
+    base_branch: str = ""
+    base_commit: str = ""
+    status: str = ""
+    forked_from: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    archived_at: str | None = None
+    worktree: dict[str, Any] | None = None
+
+    @property
+    def latest_run(self) -> Run | None:
+        r = self.raw.get("latest_run")
+        return Run.from_dict(r) if isinstance(r, dict) else None
+
+
+@dataclass
+class Checkpoint(Model):
+    """A saved state of a session's files. `unchanged` is True when saving found nothing new since the last one
+    (that one is returned)."""
+
+    id: str = ""
+    sha: str = ""
+    at: str | None = None
+    message: str = ""
+    unchanged: bool | None = None
+
+
+@dataclass
+class EnvVar(Model):
+    """A project variable. Values are write-only: the API never returns them."""
+
+    name: str = ""
+    secret: bool = True
+    updated_at: str | None = None
+    updated_by: str | None = None

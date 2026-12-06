@@ -241,6 +241,18 @@ def build_app(cfg: Config | None = None, docker: Docker | None = None, *, reaper
         )
         return res.as_dict()
 
+    def _tty_env(raw: str | None) -> dict[str, str]:
+        """The project's variables for a terminal, sent by the API in a header (not the URL, which is logged)."""
+        if not raw:
+            return {}
+        try:
+            env = json.loads(base64.b64decode(raw, validate=True))
+        except (binascii.Error, ValueError) as e:
+            raise PolicyError("invalid environment header") from e
+        if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise PolicyError("invalid environment header")
+        return env
+
     @app.websocket("/v1/projects/{project_id}/tty")
     async def tty(
         ws: WebSocket,
@@ -249,14 +261,16 @@ def build_app(cfg: Config | None = None, docker: Docker | None = None, *, reaper
         network: bool = Query(False),
         cols: int = Query(100),
         rows: int = Query(30),
+        cwd: str = Query("/workspace", max_length=1024),
     ) -> None:
         if not _authorized(ws.headers.get("authorization")):
             await ws.close(code=4401)
             return
         try:
             check_uuid(project_id, "project id")
+            env = _tty_env(ws.headers.get("x-sandbox-env"))
             name, exec_id, stream = await mgr.open_tty(
-                project_id, workspace_id, network=network, cols=cols, rows=rows
+                project_id, workspace_id, network=network, cols=cols, rows=rows, cwd=cwd, env=env
             )
         except (PolicyError, QuotaExceeded, Busy) as e:
             await ws.accept()

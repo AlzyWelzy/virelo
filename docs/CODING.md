@@ -31,7 +31,11 @@ push branches and open pull requests.
     checkout);
   - project-wide search, a *Run* panel with history, and an interactive
     terminal;
-  - an *Ask the coder* button that opens a chat with the project attached.
+  - an *Ask the coder* button that opens a chat with the project attached;
+  - **sessions**: an agent on its own branch and copy of the files, several at once, with checkpoints, fork
+    and archive ([CODING_SESSIONS.md](CODING_SESSIONS.md));
+  - project **variables** for commands and terminals, secret values masked in output
+    ([CODING_SESSIONS.md](CODING_SESSIONS.md#project-variables)).
 
   The Monaco and xterm assets are served by Virelo itself
   (`apps/web/scripts/copy-monaco.mjs` copies them into `public/monaco`). No
@@ -302,6 +306,10 @@ API.
 | GET | `/code/github/repos?q=` | Repositories the token can access |
 | POST | `/code/projects/{id}/github/push` | `{branch?, repo?}` starts the `coding.push` job and answers `202`. It defaults to the current branch and the linked repository |
 | GET, POST | `/code/projects/{id}/github/pulls` | POST `{title, body?, head?, base?, draft?}` |
+
+Sessions and project variables have their own routes: see [CODING_SESSIONS.md](CODING_SESSIONS.md#api). Every
+route above that works on files, search, the index, commands, git or the terminal also takes `?session=<id>`
+to work on that session's worktree instead of the project's checkout.
 
 Errors use the usual `{detail}` shape. The status codes mean:
 

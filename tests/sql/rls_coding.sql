@@ -29,6 +29,13 @@ INSERT INTO git_credentials (id, user_id, provider, login, token_enc, token_hint
 INSERT INTO code_chunks (workspace_id, project_id, path, file_sha, start_line, end_line, kind, name)
   VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'a.py', 's', 1, 2,
           'function', 'f');
+INSERT INTO code_sessions (id, workspace_id, project_id, conversation_id, title, branch, base_branch, base_commit)
+  VALUES ('ffffffff-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001',
+          'dddddddd-0000-0000-0000-000000000001', 'cccccccc-0000-0000-0000-000000000001', 's', 'virelo/s', 'main',
+          'abc');
+INSERT INTO code_project_env (id, workspace_id, project_id, name, value_enc)
+  VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+          'API_TOKEN', '\x00');
 
 -- B owns workspace WB with its own conversation.
 SELECT set_config('virelo.user_id', '22222222-2222-2222-2222-222222222222', true);
@@ -61,6 +68,32 @@ BEGIN
       VALUES ('bbbbbbbb-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'x.py', 's', 1, 1,
               'function', 'x');
     RAISE EXCEPTION 'FAIL: B attached a code chunk to A project';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  -- Sessions and project variables of A are invisible and untouchable for B.
+  IF (SELECT count(*) FROM code_sessions) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A sessions'; END IF;
+  IF (SELECT count(*) FROM code_project_env) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A project variables'; END IF;
+  UPDATE code_sessions SET status = 'archived'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B updated A session'; END IF;
+  DELETE FROM code_sessions; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B deleted A session'; END IF;
+  UPDATE code_project_env SET value_enc = '\x01'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B changed A project variable'; END IF;
+  DELETE FROM code_project_env; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B deleted A project variable'; END IF;
+  BEGIN
+    INSERT INTO code_project_env (id, workspace_id, project_id, name, value_enc)
+      VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              'X', '\x00');
+    RAISE EXCEPTION 'FAIL: B set a variable on A project';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- A session in B's own workspace on A's project: the composite key refuses it.
+  BEGIN
+    INSERT INTO code_sessions (id, workspace_id, project_id, conversation_id, title, branch, base_branch, base_commit)
+      VALUES (gen_random_uuid(), 'bbbbbbbb-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              'cccccccc-0000-0000-0000-000000000002', 'x', 'x', 'main', 'abc');
+    RAISE EXCEPTION 'FAIL: B started a session on A project';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
   UPDATE code_projects SET name = 'pwned'; GET DIAGNOSTICS n = ROW_COUNT;
@@ -99,10 +132,18 @@ BEGIN
   END;
 END $$;
 
--- A cannot link its project to a conversation of another workspace (even naming its own workspace).
+-- A cannot link its project to a conversation of another workspace (even naming its own workspace), nor make a
+-- session out of one.
 SELECT set_config('virelo.user_id', '11111111-1111-1111-1111-111111111111', true);
 DO $$
 BEGIN
+  BEGIN
+    INSERT INTO code_sessions (id, workspace_id, project_id, conversation_id, title, branch, base_branch, base_commit)
+      VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              'cccccccc-0000-0000-0000-000000000002', 'x', 'x', 'main', 'abc');
+    RAISE EXCEPTION 'FAIL: A made a session of a workspace B conversation';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
   DELETE FROM code_conversation_projects;
   BEGIN
     INSERT INTO code_conversation_projects (conversation_id, workspace_id, project_id)
@@ -130,6 +171,24 @@ BEGIN
   BEGIN
     UPDATE code_chunks SET name = 'changed'; GET DIAGNOSTICS n = ROW_COUNT;
     IF n <> 0 THEN RAISE EXCEPTION 'FAIL: code chunks can be updated'; END IF;
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- A viewer follows sessions and sees variable names, but changes neither.
+  IF (SELECT count(*) FROM code_sessions) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot read sessions'; END IF;
+  IF (SELECT count(*) FROM code_project_env) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot list variables'; END IF;
+  UPDATE code_sessions SET status = 'archived'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer archived a session'; END IF;
+  DELETE FROM code_sessions; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer deleted a session'; END IF;
+  UPDATE code_project_env SET value_enc = '\x01'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer changed a variable'; END IF;
+  DELETE FROM code_project_env; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer deleted a variable'; END IF;
+  BEGIN
+    INSERT INTO code_project_env (id, workspace_id, project_id, name, value_enc)
+      VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              'Y', '\x00');
+    RAISE EXCEPTION 'FAIL: viewer set a variable';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   UPDATE code_projects SET settings = '{"network": true}'; GET DIAGNOSTICS n = ROW_COUNT;

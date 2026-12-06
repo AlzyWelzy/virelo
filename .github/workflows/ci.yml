@@ -59,6 +59,22 @@ jobs:
       - name: Tests
         run: .sandbox-venv/bin/python -m pytest -q services/sandbox-image/tests
 
+  sandboxd:
+    name: Sandbox daemon
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }  # the daemon image's Python
+      - name: Install the pinned requirements
+        working-directory: services/sandboxd
+        run: |
+          uv venv -q .venv
+          uv pip install -q --python .venv --require-hashes -r requirements.txt -r requirements-test.txt
+      - name: Tests (Docker is mocked)
+        working-directory: services/sandboxd
+        run: .venv/bin/python -m pytest -q
+
   database:
     name: Database (migrations, row-level security)
     runs-on: ubuntu-latest

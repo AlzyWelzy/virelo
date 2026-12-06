@@ -170,6 +170,7 @@ async def _delegate(ctx: RunContext[ChatDeps], specialist: str, task: str) -> st
         run_id=ctx.deps.run_id,
         project_id=ctx.deps.project_id,
         project_name=ctx.deps.project_name,
+        session_id=ctx.deps.session_id,
     )
     started = custom.now()
     rec = InvocationRecord(

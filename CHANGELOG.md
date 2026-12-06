@@ -9,6 +9,35 @@ version they lead to.
 
 ## [Unreleased]
 
+### Added
+
+- Coding sessions (`docs/CODING_SESSIONS.md`): a coding agent on the server with its own conversation, git
+  branch and worktree. Several can run at once on one project without touching each other or the project's
+  checkout, and you can stop and pick one up later from any device. Each session has:
+  - changes since the start, with a check for conflicts with the base branch;
+  - checkpoints of the files (automatic before and after each of the agent's turns, and by hand), which can be
+    restored and the restore undone;
+  - pause and resume, fork (files and conversation), and archive and unarchive;
+  - delete, which keeps the branch if you ask.
+
+  Sessions nobody used for `VIRELO_CODING_SESSION_IDLE_DAYS` days (default 30) are archived every night.
+  The IDE gets a Sessions tab, a session bar and `?session=` on every view. The file tree, editor, search, Run
+  panel, git, terminal and code index all work on the session's worktree. Search by meaning keeps vectors
+  per session and copies those of unchanged files. Migration `coding_03`.
+- Project variables: environment variables for a project's commands, terminals and coding agent. They are
+  encrypted at rest and never returned by the API, and secret values are masked in command output. Set them in
+  Project settings → Variables or with `virelo env`.
+- `virelo session` (`new`, `list`, `show`, `send`, `watch`, `stop`, `pause`, `resume`, `diff`, `checkpoints`,
+  `checkpoint`, `restore`, `fork`, `rename`, `archive`, `unarchive`, `delete`), `virelo projects` and
+  `virelo env`. The Python SDK gains `client.coding` (sync and asyncio).
+- `infrastructure/tests/sdk-live.sh` runs the SDK's live tests against the server, in a throwaway container with
+  a throwaway account.
+
+### Changed
+
+- The sandbox daemon's terminal takes a working directory and extra environment variables.
+- CI runs the sandbox daemon's tests.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

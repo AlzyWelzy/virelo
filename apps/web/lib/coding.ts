@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Shapes and helpers for the coding platform (backend/src/virelo/api/routers/coding.py).
 
-import type { Job, Role } from "./types";
+import type { Job, Role, Run } from "./types";
 
 export type CommandPolicy = "open" | "allowlist" | "off";
 
@@ -103,6 +103,51 @@ export type PullRequest = {
   user: string;
   created_at: string;
 };
+
+/** A coding session (backend/src/virelo/api/routers/coding_sessions.py): an agent on its own branch and worktree. */
+export type CodeSession = {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  conversation_id: string;
+  title: string;
+  branch: string;
+  base_branch: string;
+  base_commit: string;
+  status: "active" | "archived";
+  forked_from: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  archived_at: string | null;
+  latest_run: Run | null;
+  /** Only on GET /code/sessions/{id}. */
+  worktree?: { present: boolean; head?: string; dirty?: boolean; error?: string } | null;
+  project?: CodeProject;
+};
+
+export type Checkpoint = { id: string; sha: string; at: string; message: string; unchanged?: boolean };
+
+export type SessionChanges = {
+  branch: string;
+  base_branch: string;
+  base_commit: string;
+  files: { status: string; path: string; from?: string }[];
+  summary: string;
+  commits: number;
+  /** null when the base branch no longer exists. */
+  conflicts: string[] | null;
+  patch?: string;
+  patch_truncated?: boolean;
+};
+
+export type EnvVar = { name: string; secret: boolean; updated_at: string | null; updated_by: string | null };
+
+/** Add the session to an IDE API path, so it works on the session's worktree instead of the project's checkout. */
+export function inSession(path: string, session: string | null): string {
+  if (!session) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}session=${encodeURIComponent(session)}`;
+}
 
 /** Short label for a porcelain status pair. */
 export function changeLabel(f: GitFile): { label: string; tone: "success" | "warning" | "danger" | "info" } {

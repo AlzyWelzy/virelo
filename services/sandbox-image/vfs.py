@@ -383,7 +383,7 @@ def cmd_apply_patch(a: argparse.Namespace) -> None:
         f.write(data if data.endswith(b"\n") else data + b"\n")
         tmp = f.name
     try:
-        git = os.path.isdir(os.path.join(ROOT, ".git"))
+        git = os.path.exists(os.path.join(ROOT, ".git"))  # a directory, or a file in a linked worktree
         attempts: list[list[str]] = []
         if git:
             for p in ("-p1", "-p0"):

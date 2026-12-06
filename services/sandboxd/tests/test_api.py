@@ -288,6 +288,41 @@ def test_tty_websocket(client, docker):
     assert "bash" in ex["argv"]
 
 
+def test_tty_cwd_and_env(client, docker):
+    import base64
+    import json
+
+    docker.next_output = [(1, b"$ ")]
+    env = base64.b64encode(json.dumps({"API_URL": "http://x", "TOKEN": "s3cret"}).encode()).decode()
+    url = f"/v1/projects/{PID}/tty?workspace_id={WID}&cwd=/workspace/.git/virelo/worktrees/abc"
+    with client.websocket_connect(url, headers={**H, "X-Sandbox-Env": env}) as ws:
+        assert ws.receive_bytes() == b"$ "
+    ex = list(docker.execs.values())[-1]
+    assert ex["workdir"] == "/workspace/.git/virelo/worktrees/abc"
+    assert "API_URL=http://x" in ex["env"] and "TOKEN=s3cret" in ex["env"] and "TERM=xterm-256color" in ex["env"]
+
+
+@pytest.mark.parametrize(
+    "cwd, env",
+    [
+        ("/etc", None),
+        ("/workspace/../etc", None),
+        ("/workspace", {"PATH": "/tmp"}),
+        ("/workspace", "not base64!"),
+    ],
+)
+def test_tty_refuses_bad_cwd_or_env(client, docker, cwd, env):
+    import base64
+    import json
+
+    headers = dict(H)
+    if env is not None:
+        headers["X-Sandbox-Env"] = env if isinstance(env, str) else base64.b64encode(json.dumps(env).encode()).decode()
+    with client.websocket_connect(f"/v1/projects/{PID}/tty?workspace_id={WID}&cwd={cwd}", headers=headers) as ws:
+        msg = json.loads(ws.receive_text())
+    assert msg["type"] == "error"
+
+
 def test_tty_requires_token(client):
     from starlette.websockets import WebSocketDisconnect
 
