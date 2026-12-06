@@ -270,3 +270,13 @@ def test_terminal_requires_same_origin(monkeypatch):
     assert not ok(_ws({"host": "virelo.example.org"}))  # browsers always send Origin on WebSockets
     assert ok(_ws({"authorization": "Bearer vk_abc"}))  # API keys are not ambient credentials
     get_settings.cache_clear()
+
+
+def test_helper_output_and_lines_split_at_newline_only():
+    from virelo.services.sandbox import _helper_result
+
+    text = "x = 'a b'\r\ny = 1\n"
+    res = {"stdout": "noise\n" + json.dumps({"content": text}, ensure_ascii=False) + "\n"}
+    assert _helper_result(res, "read", "file helper") == {"content": text}
+    assert ct._lines(text) == ["x = 'a b'", "y = 1"]
+    assert ct._lines("no newline at end") == ["no newline at end"]

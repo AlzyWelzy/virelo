@@ -139,7 +139,7 @@ async def read_file(
         return _err(e)
     if res.get("binary"):
         return f"{res['path']} is a binary file ({res['size']} bytes)."
-    lines = (res.get("content") or "").splitlines()
+    lines = _lines(res.get("content") or "")
     start = max(1, start_line)
     end = min(len(lines), end_line if end_line else start + 799)
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
@@ -147,6 +147,12 @@ async def read_file(
     if res.get("truncated"):
         note += " (file is larger than 2 MB; only the start was read)"
     return _clip(f"{note}\n{UNTRUSTED_NOTE}\n{body}")
+
+
+def _lines(text: str) -> list[str]:
+    """Lines as editors and the code index count them: split at "\n" only (not at U+2028, form feeds, ...)."""
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    return lines[:-1] if lines and lines[-1] == "" else lines
 
 
 async def write_file(ctx: RunContext[ChatDeps], path: str, content: str) -> str:

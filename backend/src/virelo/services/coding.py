@@ -408,7 +408,7 @@ async def git_branches(sb: SandboxClient, t: Target) -> dict[str, Any]:
     if res.get("exit_code") != 0:
         raise _git_err(res, "git branch")
     current, names = "", []
-    for line in (res.get("stdout") or "").splitlines():
+    for line in (res.get("stdout") or "").split("\n"):
         if not line:
             continue
         name = line[1:]

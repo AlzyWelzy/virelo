@@ -204,8 +204,12 @@ class Fail(Exception):
         self.code = code
 
 
+# json.dumps(ensure_ascii=False) leaves these as they are; str.splitlines() (and JavaScript) break lines there.
+_LINE_BREAKS = str.maketrans({"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+
+
 def out(obj: object) -> None:
-    data = json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+    data = json.dumps(obj, ensure_ascii=False).translate(_LINE_BREAKS).encode("utf-8", "replace")
     sys.stdout.buffer.write(data + b"\n")
     sys.stdout.flush()
 

@@ -390,3 +390,15 @@ def test_docs_config_architecture_and_nearest_package(tmp_path: Path):
     m = ri(root, "map", "--max-chars=4000")["map"]
     assert m.index("api/app/db.py:") < m.index("README.md:")  # code before documentation
     assert "  # Shop\n    ## Install\n      ### From source" in m
+
+
+def test_output_is_one_line_whatever_the_code_contains(tmp_path: Path):
+    """U+2028, U+2029 and U+0085 in code are escaped: splitlines() (and JavaScript) would break the JSON there."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    write(root, {"odd.py": 'def header():\n    return "a b c\x85d"\n'})
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    data = ri(root, "chunks", "--path=odd.py")  # ri() parses the last line that splitlines() gives
+    (chunk,) = data["files"][0]["chunks"]
+    assert "a b c\x85d" in chunk["text"]

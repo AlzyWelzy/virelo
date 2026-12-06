@@ -264,7 +264,8 @@ class SandboxClient:
 
 def _helper_result(res: dict[str, Any], what: str, helper: str) -> dict[str, Any]:
     """The JSON object an in-sandbox helper printed last, or SandboxError for its refusal or silence."""
-    out = (res.get("stdout") or "").strip().splitlines()
+    # Split on "\n" alone: str.splitlines() also breaks at U+2028 and U+0085, which may sit inside the JSON.
+    out = [line for line in (res.get("stdout") or "").split("\n") if line.strip()]
     try:
         data = json.loads(out[-1]) if out else None
     except ValueError:

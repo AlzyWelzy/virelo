@@ -3,13 +3,18 @@
 real gVisor sandbox, the API endpoints, and semantic search with the embedding and reranking services.
 
 Run with:  infrastructure/tests/e2e.sh tests/e2e/test_code_index.py
+A larger, timed run on a real repository (cloned through the sandbox's egress; needs network for projects):
+           VIRELO_E2E_INDEX_REPO=https://github.com/... infrastructure/tests/e2e.sh tests/e2e/test_code_index.py
 """
 
 from __future__ import annotations
 
+import os
 import time
 
-from tests.e2e.test_coding import setup  # noqa: F401  (fixture: alice's ready Python project, bob, viewer carol)
+import pytest
+
+from tests.e2e.test_coding import setup, wait_job  # noqa: F401  (fixture: alice's ready Python project, bob, viewer carol)
 from tests.e2e.test_m1_flow import owner_db, reset_rate_limits  # noqa: F401  (fixtures)
 
 FILES = {
@@ -103,3 +108,62 @@ def test_code_index(setup):  # noqa: F811
     assert carol.get(f"{base}/semantic", params={"q": "cart total"}).status_code == 200
     assert bob.get(f"{base}/symbol", params={"name": "Cart"}).status_code == 404
     assert bob.get(f"{base}/semantic", params={"q": "cart total"}).status_code == 404
+
+
+@pytest.mark.skipif(
+    not os.environ.get("VIRELO_E2E_INDEX_REPO"), reason="set VIRELO_E2E_INDEX_REPO to a repository URL"
+)
+def test_code_index_real_repository(setup):  # noqa: F811
+    """Index and embed a whole real repository through the API, and print how long each step took."""
+    alice, ws = setup["alice"], setup["ws"]
+    url = os.environ["VIRELO_E2E_INDEX_REPO"]
+    t0 = time.time()
+    r = alice.post(
+        f"/api/workspaces/{ws}/code/projects", json={"name": "big", "source": {"type": "git", "url": url}}
+    )
+    assert r.status_code == 201, r.text
+    job = wait_job(alice, r.json()["job"]["id"])
+    assert job["status"] == "succeeded", job
+    pid = r.json()["id"]
+    base = f"/api/code/projects/{pid}/index"
+    clone_s = time.time() - t0
+
+    t0 = time.time()
+    st = alice.post(base).json()
+    while not st["index"]["complete"]:
+        st = alice.post(base).json()
+    index_s = time.time() - t0
+    t0 = time.time()
+    again = alice.post(base).json()
+    noop_s = time.time() - t0
+    assert again["index"]["parsed"] == 0, again
+    t0 = time.time()
+    m = alice.get(f"{base}/map", params={"max_chars": 8000}).json()
+    map_s = time.time() - t0
+    assert m["map"], m
+
+    t0 = time.time()
+    rounds, embedded = 0, 0
+    while True:
+        rounds += 1
+        r = alice.post(f"{base}/semantic")
+        assert r.status_code == 200, (r.status_code, r.text)
+        sync = r.json()
+        embedded += sync["embedded_now"]
+        if sync["complete"] or rounds > 60:
+            break
+    embed_s = time.time() - t0
+    assert sync["complete"], sync
+    t0 = time.time()
+    sem = alice.get(
+        f"{base}/semantic", params={"q": "where are passwords checked at login", "limit": 5}
+    ).json()
+    search_s = time.time() - t0
+    assert sem["semantic"] and sem["results"], sem
+    print(
+        f"\nrepository {url}: {st['index']['files']} files, {st['symbols']} symbols, "
+        f"{st['resolved_imports']} resolved imports, languages {st['languages']}\n"
+        f"clone {clone_s:.1f}s; index {index_s:.1f}s; up-to-date check {noop_s:.2f}s; map {map_s:.2f}s; "
+        f"embedding {embedded} files in {embed_s:.1f}s over {rounds} calls; semantic search {search_s:.2f}s\n"
+        f"top results: {[(x['path'], x.get('name')) for x in sem['results']]}"
+    )
