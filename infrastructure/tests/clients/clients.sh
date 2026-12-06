@@ -31,7 +31,9 @@ CLIENTS=(
   "qwen-code   node @qwen-code/qwen-code@0.29.4"
   "aider       python aider-chat==0.86.2"
   "openhands   python openhands==1.16.0 authlib"  # openhands 1.16.0 imports authlib without requiring it
-  "roo-code    vscode RooVeterinaryInc.roo-cline@3.54.0 sha256:777c0f958dc0c8e83a00bb6b1ce6cd75b804934529712fbee45d819ed2f01763"
+  # Roo Code's repository is archived; 3.54.0 (2026-05-15) is its last release. It does not find the ripgrep that
+  # VS Code 1.149 ships (moved to @vscode/ripgrep-universal), so it runs in the VS Code of its time.
+  "roo-code    vscode RooVeterinaryInc.roo-cline@3.54.0 sha256:777c0f958dc0c8e83a00bb6b1ce6cd75b804934529712fbee45d819ed2f01763 vscode@1.120.0"
 )
 TASK="The tests in test_inventory.py fail. Find and fix the bugs in inventory.py so that they pass. \
 Do not change test_inventory.py. Run the tests with: python3 -m pytest -q"
