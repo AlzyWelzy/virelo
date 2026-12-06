@@ -83,10 +83,16 @@ def test_opencode_merges_json_and_refuses_jsonc(home):
 def test_continue_creates_but_never_edits_yaml(home):
     r = runner.invoke(cli.app, ["setup", "continue"])
     assert r.exit_code == 0, r.output
-    text = (home / ".continue" / "config.yaml").read_text()
+    path = home / ".continue" / "config.yaml"
+    text = path.read_text()
     assert "apiBase: https://virelo.example.org/v1" in text and "vk_" not in text
+    assert "${{ secrets.VIRELO_API_KEY }}" in text  # Continue fills secrets from the environment
+    r = runner.invoke(cli.app, ["setup", "continue", "--env"])  # works with the file in place
+    assert r.output == 'export VIRELO_API_KEY="$(virelo connect --print-key)"\n'
+    path.write_text("name: mine\nmodels: []\n")
     r = runner.invoke(cli.app, ["setup", "continue"])
-    assert r.exit_code == 1 and "models:" in r.output
+    assert r.exit_code == 0 and "Add this to its `models:` list" in r.output
+    assert path.read_text() == "name: mine\nmodels: []\n"
 
 
 def test_env_only_and_print_change_nothing(home):

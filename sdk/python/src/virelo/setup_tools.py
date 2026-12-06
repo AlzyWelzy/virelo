@@ -149,14 +149,16 @@ def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str 
         p.run = f"{exe} -m virelo/{model}"
     elif tool == "continue":
         path = home / ".continue" / "config.yaml"
-        if path.exists():
-            raise SetupError(
-                f"{path} exists and this command does not edit YAML. Add this model to its `models:` list:\n"
-                + _continue_model(v1, model)
+        if path.exists():  # YAML is not edited: show the entry to add instead
+            if f"apiBase: {v1}" not in path.read_text():
+                p.notes.append(
+                    f"{path} exists and is not edited by this command. Add this to its `models:` list:\n"
+                    + _continue_model(v1, model).rstrip("\n")
+                )
+        else:
+            p.files.append(
+                FileChange(path, "name: Virelo\nversion: 1.0.0\nschema: v1\nmodels:\n" + _continue_model(v1, model))
             )
-        p.files.append(
-            FileChange(path, "name: Virelo\nversion: 1.0.0\nschema: v1\nmodels:\n" + _continue_model(v1, model))
-        )
         p.env["VIRELO_API_KEY"] = _key_expr()
         p.run = "cn"
     elif tool == "cline":

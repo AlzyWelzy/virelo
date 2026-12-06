@@ -149,7 +149,8 @@ cn
 ```
 
 The setup creates `~/.continue/config.yaml` when there is none. It does not edit an existing one; it prints the
-model entry to add to its `models:` list instead:
+model entry to add to its `models:` list instead. Continue fills `${{ secrets.VIRELO_API_KEY }}` from the
+environment variable of that name (or from `~/.continue/.env`):
 
 ```yaml
 models:
