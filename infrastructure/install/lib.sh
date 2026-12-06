@@ -122,7 +122,7 @@ kv_get() { # kv_get FILE KEY -> value
 kv_set() { # kv_set FILE KEY VALUE (creates or replaces)
   local file=$1 key=$2 value
   value=$(kv_quote "$3")
-  touch "$file"
+  [[ -e $file ]] || : >"$file"
   # Unchanged: leave the file alone, so its modification time still says when a setting last changed
   # (restart_stale_mounts restarts the services that mount a file changed after they started).
   [[ $(grep -E "^$key=" "$file" | tail -1) == "$key=$value" ]] && return 0
