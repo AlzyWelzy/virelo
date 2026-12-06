@@ -218,13 +218,19 @@ restart_stale_mounts() {
 # Hardware profiles: exactly one is active (VIRELO_PROFILES). Switching between CPU and GPU mode must not
 # leave the other profile's containers running (they hold the `llm`/`embed` aliases and GPU memory).
 HW_PROFILES=(gpu cpu)
+# Every profile, the optional ones included: an inactive profile's containers are removed the same way.
+ALL_PROFILES=(gpu cpu autocomplete)
+
+# The optional autocomplete model (install.sh --autocomplete; settings in gpu.sh).
+coder_env_file() { echo "$VIRELO_DATA_DIR/config/coder.env"; }
+autocomplete_on() { [[ ",$(env_get VIRELO_PROFILES)," == *",autocomplete,"* ]]; }
 
 inactive_profile_services() { # services of hardware profiles that are not active now
   local active p inactive=()
   # comm compares bytes: sort in the C locale too, or a locale's order (sandboxd before sandbox-image) makes comm
   # report active services as inactive, and remove_inactive_profile_containers would remove them.
   active=$(compose config --services 2>/dev/null | LC_ALL=C sort -u)
-  for p in "${HW_PROFILES[@]}"; do
+  for p in "${ALL_PROFILES[@]}"; do
     [[ ",$(env_get VIRELO_PROFILES)," == *",$p,"* ]] || inactive+=("$p")
   done
   (( ${#inactive[@]} )) || return 0
@@ -241,5 +247,6 @@ remove_inactive_profile_containers() {
   done < <(inactive_profile_services)
   (( ${#stale[@]} )) || return 0
   info "Removing containers of the inactive profile: ${stale[*]}"
-  compose_profiles "gpu,cpu" rm --stop --force "${stale[@]}" >/dev/null
+  local all; all=$(IFS=,; echo "${ALL_PROFILES[*]}")
+  compose_profiles "$all" rm --stop --force "${stale[@]}" >/dev/null
 }

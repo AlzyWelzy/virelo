@@ -17,9 +17,10 @@ Response: {id, object: "ide.completion", model, completion, finish_reason, usage
 completion_tokens}}. `completion` is the text to insert at the cursor; it may be empty.
 
 The request runs at priority P0 (scheduler.py) on the `coder` upstream, a vLLM server with a base code model
-trained for fill-in-the-middle. Each model family spells the prompt differently, so the alias's defaults carry
-`fim` (a key of TEMPLATES); the gateway builds the prompt and calls the upstream's /completions. Closing the
-connection (the editor does when the user keeps typing) cancels the generation.
+trained for fill-in-the-middle. Each model family spells the prompt differently: the gateway recognises the
+family from the model the upstream serves (detect_format), or the alias's defaults name it as `fim` (a key of
+TEMPLATES) for a model it does not recognise. It builds the prompt and calls the upstream's /completions.
+Closing the connection (the editor does when the user keeps typing) cancels the generation.
 """
 
 from __future__ import annotations
@@ -93,6 +94,22 @@ TEMPLATES: dict[str, Template] = {
         ("<｜fim▁begin｜>", "<｜fim▁hole｜>", "<｜fim▁end｜>", "<|EOT|>"),
     ),
 }
+
+
+# Model directory or repository name fragments (lower case) -> format, for detect_format.
+FAMILY_HINTS: tuple[tuple[str, str], ...] = (
+    ("qwen2.5-coder", "qwen2.5-coder"),
+    ("mellum", "mellum"),
+    ("granite-", "granite-code"),
+    ("starcoder2", "starcoder2"),
+    ("deepseek-coder", "deepseek-coder"),
+)
+
+
+def detect_format(model: str | None) -> str | None:
+    """The FIM format of a served model, from its path or repository name; None when not recognised."""
+    name = (model or "").lower()
+    return next((fmt for hint, fmt in FAMILY_HINTS if hint in name), None)
 
 
 class FIMError(ValueError):
@@ -170,8 +187,13 @@ def tidy(completion: str, suffix: str, max_lines: int | None) -> str:
 
 def to_completions(body: dict[str, Any], defaults: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Turn an /v1/ide/completions body into the upstream /completions body."""
-    family = str(defaults.get("fim") or "qwen2.5-coder")
-    t = TEMPLATES.get(family)
+    family = defaults.get("fim") or detect_format(defaults.get("_served_root"))
+    if not family:
+        raise FIMError(
+            "The autocomplete model's prompt format is not known: an administrator sets it as the alias's 'fim' "
+            f"default ({', '.join(TEMPLATES)})."
+        )
+    t = TEMPLATES.get(str(family))
     if t is None:
         raise FIMError(f"The autocomplete model's prompt format '{family}' is not known.")
     prefix = body.get("prefix")

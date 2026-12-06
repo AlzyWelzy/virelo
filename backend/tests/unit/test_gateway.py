@@ -242,14 +242,35 @@ def test_fim_transform_clips_and_validates():
         "<|repo_name|>",
     ]  # at most 4 (vLLM's limit)
     assert body["skip_special_tokens"] is False
-    one, _ = fim.to_completions({"model": "m", "prefix": "x", "max_lines": 1, "stop": ["a", "b", "c"]}, {})
+    # The format is recognised from the served model when the alias names none.
+    served = {"_served_root": "/models/Qwen/Qwen2.5-Coder-1.5B"}
+    one, _ = fim.to_completions(
+        {"model": "m", "prefix": "x", "max_lines": 1, "stop": ["a", "b", "c"]}, served
+    )
     assert one["stop"] == ["\n", "a", "<|file_sep|>", "<|fim_pad|>"]
     for bad in ({"model": "m"}, {"model": "m", "prefix": 1}, {"model": "m", "prefix": "", "context": "x"},
                 {"model": "m", "prefix": "", "max_tokens": "many"}):  # fmt: skip
         with pytest.raises(ValueError):
-            fim.to_completions(bad, {})
+            fim.to_completions(bad, served)
     with pytest.raises(ValueError):
         fim.to_completions({"model": "m", "prefix": ""}, {"fim": "unknown-family"})
+    with pytest.raises(ValueError, match="administrator"):  # neither named nor recognised
+        fim.to_completions({"model": "m", "prefix": ""}, {"_served_root": "/models/some/other-model"})
+    # An explicit format wins over the recognised one.
+    mel, _ = fim.to_completions({"model": "m", "prefix": "p", "suffix": "s"}, {**served, "fim": "mellum"})
+    assert mel["prompt"] == "<fim_suffix>s<fim_prefix>p<fim_middle>"
+
+
+def test_fim_detect_format():
+    assert fim.detect_format("/models/Qwen/Qwen2.5-Coder-1.5B") == "qwen2.5-coder"
+    assert fim.detect_format("Qwen/Qwen2.5-Coder-7B-Instruct") == "qwen2.5-coder"
+    assert fim.detect_format("/models/JetBrains/Mellum-4b-base") == "mellum"
+    assert fim.detect_format("/models/ibm-granite/granite-3b-code-base-128k") == "granite-code"
+    assert fim.detect_format("bigcode/starcoder2-3b") == "starcoder2"
+    assert fim.detect_format("deepseek-ai/deepseek-coder-1.3b-base") == "deepseek-coder"
+    assert fim.detect_format("/models/openai/gpt-oss-20b") is None
+    assert fim.detect_format(None) is None
+    assert all(fmt in fim.TEMPLATES for _, fmt in fim.FAMILY_HINTS)
 
 
 def test_fim_tidy():
@@ -318,8 +339,8 @@ def gw(monkeypatch):
     aliases = {
         "virelo-coder": A.Alias("virelo-coder", "llm", "virelo-chat", defaults={"reasoning_effort": "medium"},
                                 available=True),
-        "virelo-autocomplete": A.Alias("virelo-autocomplete", "coder", "coder-model", defaults={"fim": "qwen2.5-coder"},
-                                       available=True),
+        "virelo-autocomplete": A.Alias("virelo-autocomplete", "coder", "coder-model", available=True,
+                                       served_root="/models/Qwen/Qwen2.5-Coder-1.5B"),
         "virelo-down": A.Alias("virelo-down", "llm", "x", available=False),
     }  # fmt: skip
 

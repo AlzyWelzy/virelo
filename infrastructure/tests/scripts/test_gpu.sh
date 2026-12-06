@@ -34,6 +34,9 @@ read -r f _ st <<<"$(vram_plan 26624 1 19.5)"
 t_eq tight "$st" "one 26 GB GPU: fits by squeezing media"
 awk -v f="$f" 'BEGIN{exit !(f*26 >= 19.5 && (1-f)*26 >= 3.5)}'; t_ok "26 GB: LLM and embeddings both fit ($f)" test $? -eq 0
 t_eq "0.64 1 ok" "$(vram_plan 23034 1 0)" "unknown model need: plain budget"
+# With the autocomplete model on GPU 0 (two GPUs): the chat model gets what is left after it and the slack.
+t_eq "0.85 8 ok" "$(vram_plan 23034 2 19.5 3.0)" "two GPUs + autocomplete: (22.49-3.0-0.3)/22.49"
+t_eq "0.90 8 ok" "$(vram_plan 81559 2 19.5 3.0)" "two 80 GB GPUs + autocomplete: capped at 0.90"
 
 # apply_gpu_settings with a fake nvidia-smi
 fake_gpus() { # fake_gpus COUNT CC MIB
@@ -75,6 +78,29 @@ out=$(apply_gpu_settings "$llm" 2>&1)
 t_eq 0.70 "$(kv_get "$llm" VIRELO_LLM_GPU_MEMORY)" "hand-set fraction kept"
 t_eq 0 "$(env_get VIRELO_MEDIA_GPU)" "out-of-range media GPU corrected"
 t_contains "has 1 GPU" "$out" "out-of-range media GPU explained"
+
+# Autocomplete: needs two GPUs; adds the profile, writes coder.env and lowers the chat model's share of GPU 0.
+kv_set "$llm" VIRELO_LLM_GPU_MEMORY 0.90; env_set VIRELO_LLM_GPU_MEMORY_AUTO 0.90
+env_set VIRELO_PROFILES gpu; env_set VIRELO_AUTOCOMPLETE 1
+fake_gpus 1 8.9 23034
+out=$(apply_autocomplete 1 2>&1)
+t_eq gpu "$(env_get VIRELO_PROFILES)" "one GPU: autocomplete not enabled"
+t_contains "two GPUs" "$out" "one GPU: explained"
+fake_gpus 2 8.9 23034
+apply_autocomplete 1 >/dev/null 2>&1
+t_eq gpu,autocomplete "$(env_get VIRELO_PROFILES)" "two GPUs: profile added"
+t_eq 3.0 "$(kv_get "$(coder_env_file)" VIRELO_CODER_VRAM_GB)" "coder.env written"
+t_eq "--quantization fp8" "$(kv_get "$(coder_env_file)" VIRELO_CODER_ARGS)" "coder.env: FP8 weights"
+apply_gpu_settings "$llm" >/dev/null 2>&1
+t_eq 0.85 "$(kv_get "$llm" VIRELO_LLM_GPU_MEMORY)" "chat share lowered for the autocomplete model"
+apply_autocomplete 1 >/dev/null 2>&1
+t_eq gpu,autocomplete "$(env_get VIRELO_PROFILES)" "re-run: profile not duplicated"
+env_set VIRELO_AUTOCOMPLETE 0; apply_autocomplete 1 >/dev/null 2>&1
+t_eq gpu "$(env_get VIRELO_PROFILES)" "turned off: profile removed"
+apply_gpu_settings "$llm" >/dev/null 2>&1
+t_eq 0.90 "$(kv_get "$llm" VIRELO_LLM_GPU_MEMORY)" "turned off: chat share back to 0.90"
+env_set VIRELO_AUTOCOMPLETE 1
+t_contains "GPU mode" "$(apply_autocomplete 0 2>&1)" "CPU mode: not enabled, explained"
 
 apply_cpu_settings >/dev/null
 t_eq yes "$([[ $(env_get TEI_CPU_VERSION) == cpu-*1.10.0 ]] && echo yes)" "CPU mode sets the CPU image"

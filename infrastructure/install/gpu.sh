@@ -47,17 +47,28 @@ VRAM_SPEECH_GB=3
 VRAM_COMFY_MIN_GB=1.5
 VRAM_LLM_MAX_FRACTION=0.90
 
-# vram_plan TOTAL_MIB GPU_COUNT [LLM_NEED_GB]
+# Memory left free on GPU 0 besides the chat model and the autocomplete model (GiB): the CUDA driver's own
+# share, which vLLM's start-up check counts as used.
+VRAM_GPU0_SLACK_GB=0.3
+
+# vram_plan TOTAL_MIB GPU_COUNT [LLM_NEED_GB] [CODER_GB]
 # Prints "LLM_FRACTION COMFYUI_RESERVE_GB STATUS", where STATUS is:
 #   ok       everything fits
 #   tight    the language model fits only by squeezing ComfyUI/speech (media will be slow or fail)
 #   too-small the language model will not fit next to the embedding models
+# CODER_GB > 0: the autocomplete model shares GPU 0 with the language model (two or more GPUs only).
 vram_plan() {
-  awk -v total_mib="$1" -v gpus="$2" -v need="${3:-0}" -v sup="$VRAM_SUPPORT_GB" -v sp="$VRAM_SPEECH_GB" \
-      -v cmin="$VRAM_COMFY_MIN_GB" -v cap="$VRAM_LLM_MAX_FRACTION" '
+  awk -v total_mib="$1" -v gpus="$2" -v need="${3:-0}" -v coder="${4:-0}" -v sup="$VRAM_SUPPORT_GB" \
+      -v sp="$VRAM_SPEECH_GB" -v cmin="$VRAM_COMFY_MIN_GB" -v cap="$VRAM_LLM_MAX_FRACTION" \
+      -v slack="$VRAM_GPU0_SLACK_GB" '
     function floor2(x) { return int(x * 100) / 100 }
     BEGIN {
-      if (gpus + 0 > 1) { printf "%.2f 8 ok\n", cap; exit }   # LLM alone on GPU 0; media GPU unchanged
+      if (gpus + 0 > 1) {   # LLM alone on GPU 0 (with the autocomplete model, if any); media GPU unchanged
+        f = cap
+        t = total_mib / 1024
+        if (coder + 0 > 0 && t > 0) { f = floor2((t - coder - slack) / t); if (f > cap) f = cap }
+        printf "%.2f 8 ok\n", f; exit
+      }
       t = total_mib / 1024
       if (t <= 0) { printf "%.2f 1 ok\n", cap; exit }
       f = (t - sup - sp - cmin) / t
@@ -110,16 +121,64 @@ apply_gpu_settings() { # apply_gpu_settings LLM_ENV
 
   total=$(gpu_total_mib 0)
   need=$(llm_need_gb "$llm_env")
-  plan=$(vram_plan "${total:-0}" "$n" "$need")
+  local coder_gb=0
+  if autocomplete_on; then coder_gb=$(kv_get "$(coder_env_file)" VIRELO_CODER_VRAM_GB); fi
+  plan=$(vram_plan "${total:-0}" "$n" "$need" "${coder_gb:-0}")
   read -r frac reserve status <<<"$plan"
   auto_set "$llm_env" VIRELO_LLM_GPU_MEMORY "$frac" 0.90 0.78
   auto_set "$VIRELO_ENV_FILE" COMFYUI_RESERVE_VRAM "$reserve"
   local gb; gb=$(awk -v t="${total:-0}" 'BEGIN{printf "%.0f", t/1024}')
   case $status in
-    ok) (( n > 1 )) || info "One GPU (${gb} GB) shared by the language model ($frac of it) and the media services" ;;
+    ok)
+      (( n > 1 )) || info "One GPU (${gb} GB) shared by the language model ($frac of it) and the media services"
+      [[ ${coder_gb:-0} == 0 ]] || info "GPU 0: the language model gets $frac of it, the autocomplete model ~${coder_gb} GB" ;;
     tight)
       warn "One ${gb} GB GPU: the language model needs ~${need} GB, so it gets $frac of the GPU and image/video generation and speech share the rest. They will be slow or fail with out-of-memory errors. A second GPU (VIRELO_MEDIA_GPU) or a smaller model in llm.env avoids this." ;;
     too-small)
       warn "One ${gb} GB GPU is too small for the language model (~${need} GB) next to the embedding models. Choose a smaller model or a lower VIRELO_LLM_MAX_LEN in $llm_env, or add a GPU." ;;
   esac
+}
+
+# ------------------------------------------------------------------ autocomplete (optional, GPU mode)
+# A small fill-in-the-middle code model on GPU 0 next to the chat model, for inline completion in editors
+# (docs/AUTOCOMPLETE.md). Turned on with install.sh --autocomplete (VIRELO_AUTOCOMPLETE=1 in virelo.env), which
+# adds the compose profile `autocomplete`; it needs a second GPU for the media services, because GPU 0 then
+# holds both language models.
+AUTOCOMPLETE_REPO=Qwen/Qwen2.5-Coder-1.5B
+
+write_coder_env() { # the default autocomplete model; an existing coder.env is kept
+  local f; f=$(coder_env_file)
+  [[ -f $f ]] && return 0
+  cat >"$f" <<CODER
+# Autocomplete model (fill-in-the-middle), served by vLLM on GPU 0 next to the chat model. docs/AUTOCOMPLETE.md
+# has the benchmark behind this choice and how to switch. After a change: sudo ./install.sh (re-plans GPU 0).
+VIRELO_CODER_REPO=$AUTOCOMPLETE_REPO
+VIRELO_CODER_PATH=/models/$AUTOCOMPLETE_REPO
+VIRELO_CODER_MAX_LEN=8192
+# KV cache in bytes: 512 MiB holds about 18,700 tokens of this model (16 requests at once, 8K each at most).
+VIRELO_CODER_KV_BYTES=536870912
+# What the whole server uses on the GPU (GiB; 2.7 measured with these settings): the chat model gets the rest.
+VIRELO_CODER_VRAM_GB=3.0
+# FP8 weights, quantised when loading: as accurate as BF16 in the benchmark, faster, half the memory.
+VIRELO_CODER_ARGS="--quantization fp8"
+CODER
+  chmod 644 "$f"
+}
+
+# apply_autocomplete GPU_MODE(0/1): add or remove the profile from VIRELO_PROFILES per VIRELO_AUTOCOMPLETE.
+apply_autocomplete() {
+  local gpu_mode=$1 want profiles
+  want=$(env_get VIRELO_AUTOCOMPLETE)
+  profiles=$(env_get VIRELO_PROFILES); profiles=${profiles//,autocomplete/}
+  if [[ $want == 1 ]]; then
+    if (( ! gpu_mode )); then
+      warn "Autocomplete needs GPU mode; not enabled (it stays configured for when the GPUs are used again)"
+    elif (( $(gpu_count) < 2 )); then
+      warn "Autocomplete needs two GPUs (GPU 0 holds both language models, GPU 1 the media services); not enabled"
+    else
+      write_coder_env
+      profiles="$profiles,autocomplete"
+    fi
+  fi
+  env_set VIRELO_PROFILES "$profiles"
 }
