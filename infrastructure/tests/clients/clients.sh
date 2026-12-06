@@ -67,6 +67,7 @@ finish() {
   rm -f "$out/handoff/keys.json" "$out"/*/*/key.env
 }
 trap finish EXIT
+trap 'echo "clients.sh: stopped by a signal" >&2; exit 1' HUP INT TERM
 for _ in $(seq 300); do
   [[ -s $out/handoff/keys.json ]] && break
   kill -0 "$holder" 2>/dev/null || { cat "$out/keys.log" >&2; fail "the key holder stopped"; }
