@@ -44,6 +44,8 @@ class Template:
     suffix: str
     middle: str
     file_sep: str = ""  # repository-level format: other files first, each introduced by file_sep + path
+    # Markers that end a completion, most important first. The end-of-text token stops generation by itself.
+    # vLLM accepts at most four stop strings per request, so only the first ones are sent (see to_completions).
     stop: tuple[str, ...] = ()
     order: str = "psm"  # psm: prefix, suffix, middle; spm: suffix first (the order the model was trained on)
 
@@ -55,15 +57,7 @@ TEMPLATES: dict[str, Template] = {
         "<|fim_suffix|>",
         "<|fim_middle|>",
         "<|file_sep|>",
-        (
-            "<|endoftext|>",
-            "<|fim_prefix|>",
-            "<|fim_suffix|>",
-            "<|fim_middle|>",
-            "<|file_sep|>",
-            "<|repo_name|>",
-            "<|fim_pad|>",
-        ),
+        ("<|file_sep|>", "<|fim_pad|>", "<|repo_name|>", "<|fim_prefix|>"),
     ),
     # StarCoder2 (BigCode OpenRAIL-M)
     "starcoder2": Template(
@@ -71,7 +65,7 @@ TEMPLATES: dict[str, Template] = {
         "<fim_suffix>",
         "<fim_middle>",
         "<file_sep>",
-        ("<|endoftext|>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>", "<file_sep>"),
+        ("<file_sep>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
     ),
     # JetBrains Mellum (Apache-2.0), trained suffix-first with <filename> separators
     "mellum": Template(
@@ -79,7 +73,7 @@ TEMPLATES: dict[str, Template] = {
         "<fim_suffix>",
         "<fim_middle>",
         "<filename>",
-        ("<|endoftext|>", "<filename>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
+        ("<filename>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
         "spm",
     ),
     # DeepSeek-Coder base models
@@ -88,13 +82,20 @@ TEMPLATES: dict[str, Template] = {
         "<｜fim▁hole｜>",
         "<｜fim▁end｜>",
         "",
-        ("<｜end▁of▁sentence｜>", "<｜fim▁begin｜>", "<｜fim▁hole｜>", "<｜fim▁end｜>", "<|EOT|>"),
+        ("<｜fim▁begin｜>", "<｜fim▁hole｜>", "<｜fim▁end｜>", "<|EOT|>"),
     ),
 }
 
 
 class FIMError(ValueError):
     pass
+
+
+MAX_STOP = 4  # vLLM's limit on stop strings per request
+# Every marker of every format: a completion is cut at the first one, whichever stop strings were sent.
+_MARKERS = tuple(
+    dict.fromkeys(m for t in TEMPLATES.values() for m in (t.prefix, t.suffix, t.middle, *t.stop))
+)
 
 
 def _clip_prefix(text: str, limit: int) -> str:
@@ -143,6 +144,9 @@ def tidy(completion: str, suffix: str, max_lines: int | None) -> str:
     """Make the raw generation safe to insert: cut at max_lines, and drop a tail that repeats the start of
     the text after the cursor (models often re-type the closing bracket or line that already follows)."""
     out = completion
+    cut = min((i for i in (out.find(m) for m in _MARKERS) if i >= 0), default=-1)
+    if cut >= 0:
+        out = out[:cut]
     if max_lines and max_lines > 0:
         lines = out.split("\n")
         if len(lines) > max_lines:
@@ -182,6 +186,12 @@ def to_completions(body: dict[str, Any], defaults: dict[str, Any]) -> tuple[dict
         extra = [extra]
     if not isinstance(extra, list) or not all(isinstance(s, str) for s in extra):
         raise FIMError("'stop' must be a string or a list of strings.")
+    extra = [x for x in extra if x][:8]
+    max_lines = body.get("max_lines")
+    if max_lines == 1 and "\n" not in extra:
+        extra.insert(0, "\n")  # single-line completion: stop at the end of the line instead of max_tokens
+    # The caller's stop strings first (at most two), then the format's markers, up to vLLM's limit of four.
+    stop = list(dict.fromkeys([*extra[:2], *t.stop]))[:MAX_STOP]
     prompt = build_prompt(
         t, _clip_prefix(prefix, MAX_PREFIX_CHARS), _clip_suffix(suffix, MAX_SUFFIX_CHARS), path, context
     )
@@ -190,7 +200,9 @@ def to_completions(body: dict[str, Any], defaults: dict[str, Any]) -> tuple[dict
         "prompt": prompt,
         "max_tokens": max_tokens,
         "temperature": temperature,
-        "stop": list(dict.fromkeys([*t.stop, *extra[:8]])),
+        "stop": stop,
+        # Keep special tokens in the text, so that the format's markers can match as stop strings.
+        "skip_special_tokens": False,
         "stream": False,
     }, "/completions"
 

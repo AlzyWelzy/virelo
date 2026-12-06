@@ -233,7 +233,15 @@ def test_fim_transform_clips_and_validates():
     )
     assert path == "/completions" and body["max_tokens"] == fim.MAX_TOKENS and body["stream"] is False
     assert len(body["prompt"]) < fim.MAX_PREFIX_CHARS + 100
-    assert "\n\n" in body["stop"] and "<|endoftext|>" in body["stop"]
+    assert body["stop"] == [
+        "\n\n",
+        "<|file_sep|>",
+        "<|fim_pad|>",
+        "<|repo_name|>",
+    ]  # at most 4 (vLLM's limit)
+    assert body["skip_special_tokens"] is False
+    one, _ = fim.to_completions({"model": "m", "prefix": "x", "max_lines": 1, "stop": ["a", "b", "c"]}, {})
+    assert one["stop"] == ["\n", "a", "<|file_sep|>", "<|fim_pad|>"]
     for bad in ({"model": "m"}, {"model": "m", "prefix": 1}, {"model": "m", "prefix": "", "context": "x"},
                 {"model": "m", "prefix": "", "max_tokens": "many"}):  # fmt: skip
         with pytest.raises(ValueError):
@@ -246,6 +254,7 @@ def test_fim_tidy():
     assert fim.tidy("a, b)", ")\n    return", None) == "a, b"  # drops the bracket that already follows
     assert fim.tidy("one\ntwo\nthree", "", 1) == "one"
     assert fim.tidy("x = 1", "", None) == "x = 1"
+    assert fim.tidy("y = 2<|file_sep|>other.py", "", None) == "y = 2"  # cut at a marker
 
 
 # ---------------------------------------------------------------------------- keys
