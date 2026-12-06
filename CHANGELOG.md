@@ -28,6 +28,15 @@ version they lead to.
   and stdio MCP servers from the editor are supported. The model runs on Virelo through the model gateway.
 - `virelo connect`: saves a models key for the agent in the system keychain (or a user-only file where there is
   none), after checking it against the server.
+- Autocomplete model (`docs/AUTOCOMPLETE.md`): `sudo ./install.sh --autocomplete` runs Qwen2.5-Coder-1.5B
+  (FP8, chosen by benchmark) on GPU 0 next to the chat model, as the `virelo-autocomplete` alias. The chat
+  model keeps its 64K context with a smaller share of GPU 0. It needs two GPUs. The gateway recognises the
+  fill-in-the-middle format from the served model, and the formats include Mellum and Granite Code.
+
+### Fixed
+
+- Autocomplete requests failed with 400 on vLLM, which accepts at most four stop strings; special tokens were
+  dropped from the output, so the format's markers could not stop generation either.
 
 ## [0.2.0] - release candidate
 
