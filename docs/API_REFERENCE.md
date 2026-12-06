@@ -251,6 +251,11 @@ required; viewers are refused), `/conversations/{cid}/project` to attach a proje
 for an optional personal GitHub token stored encrypted. Writes, runs and git changes need the editor role or
 above. See [CODING.md](CODING.md#api) for the full table.
 
+Coding sessions (an agent on its own branch and worktree) are under `/code/projects/{id}/sessions` and
+`/code/sessions/{id}` (`/messages`, `/cancel`, `/pause`, `/resume`, `/changes`, `/checkpoints`, `/fork`,
+`/archive`, `/unarchive`). Project variables are under `/code/projects/{id}/env`. Every project route takes
+`?session=<id>` to work on a session's worktree. See [CODING_SESSIONS.md](CODING_SESSIONS.md#api).
+
 ## Video editor and brand kits
 
 `GET /creative/presets` (platform presets); brand kits at `/workspaces/{ws}/brand-kits` and `/brand-kits/{id}`

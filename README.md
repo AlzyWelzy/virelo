@@ -47,7 +47,7 @@ tested end to end but the web pages were not yet checked in a browser.
 | **Agents**: 7 specialists with hard limits on delegation, custom agents and departments, tool registry with risk levels and approvals, evaluation lab | Verified (API) |
 | **Media**: image generation (FLUX.1-schnell, Qwen-Image), instruction editing (FLUX.2 klein), upscaling, text- and image-to-video (Wan 2.2), speech to text (Whisper large-v3-turbo; Qwen3-ASR optional), text to speech (Kokoro; Qwen3-TTS optional) | Verified on 2x L4 |
 | **Video editor**: timeline, trims, transitions, audio ducking, subtitles, 13 platform presets, brand kits, templates (FFmpeg on the CPU) | Verified (API) |
-| **Coding**: projects in gVisor sandboxes with no network by default, files, git, terminal, optional GitHub, a coding agent | Verified (API) |
+| **Coding**: projects in gVisor sandboxes with no network by default, files, git, terminal, optional GitHub, a coding agent; sessions that give each agent its own branch and worktree, with checkpoints, fork and archive | Verified (API; sessions also in a browser) |
 | **Automations**: visual workflows with triggers, approvals and secrets, on Temporal | Verified (API) |
 | **Social publishing**: Mastodon, Bluesky, LinkedIn, X, Facebook Page, Instagram, YouTube, TikTok; scheduling, approvals, limits | Verified against a fake Mastodon server; other platforms tested with mocked HTTP only |
 | **Community Hub**: signed packages of agents, automations and templates, imported with a preview; static HTTPS indexes, no central server | Verified (API and browser on a test stack); real public indexes not tested |
@@ -181,7 +181,7 @@ API reference: `/docs/api`. More: [docs/operations.md](docs/operations.md).
   GPU assignment and memory planning; CPU-only mode
 - [docs/administration.md](docs/administration.md): users, approvals, quotas, email
 - Features: [AGENT_GUIDE.md](docs/AGENT_GUIDE.md), [CREATIVE.md](docs/CREATIVE.md),
-  [CODING.md](docs/CODING.md), [AUTOMATION.md](docs/AUTOMATION.md),
+  [CODING.md](docs/CODING.md), [CODING_SESSIONS.md](docs/CODING_SESSIONS.md), [AUTOMATION.md](docs/AUTOMATION.md),
   [SOCIAL_INTEGRATIONS.md](docs/SOCIAL_INTEGRATIONS.md), [COMMUNITY_HUB.md](docs/COMMUNITY_HUB.md),
   [COLLABORATION.md](docs/COLLABORATION.md), [IDENTITY.md](docs/IDENTITY.md),
   [EVALUATION.md](docs/EVALUATION.md), [OPERATIONS_AUTOMATION.md](docs/OPERATIONS_AUTOMATION.md)

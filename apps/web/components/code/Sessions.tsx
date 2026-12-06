@@ -468,7 +468,7 @@ export function SessionBar({ session, workspaceId, writable, onChanged, onFilesC
           onChanged();
         }}
       >
-        {working ? "The agent's current turn is stopped. " : ""}A checkpoint is saved and the session&apos;s copy of the files is removed to free space. The branch, the checkpoints and the conversation stay; unarchive it to carry on. Sessions nobody touched for a while are archived the same way automatically.
+        {working ? "Stop the agent first: a session can't be archived while it works. " : ""}A checkpoint is saved and the session&apos;s copy of the files is removed to free space. The branch, the checkpoints and the conversation stay; unarchive it to carry on. Sessions nobody touched for a while are archived the same way automatically.
       </ConfirmDialog>
       <ConfirmDialog
         open={dialog === "delete"}
