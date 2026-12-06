@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TOOLS = ("claude-code", "codex", "opencode", "kilo", "continue", "cline", "qwen-code", "aider", "openhands")
+# `virelo connect TOOL` also knows the editors: Virelo's VS Code extension, and Roo Code (settings by hand).
+CONNECT_TOOLS = (*TOOLS, "vscode", "roo")
+ALIASES = {"claude": "claude-code", "qwen": "qwen-code", "code": "vscode", "roo-code": "roo"}
 KEY_COMMAND = ["virelo", "connect", "--print-key"]
 DEFAULT_CONTEXT_WINDOW = 65536  # used when the server does not say
 
@@ -92,7 +95,7 @@ class SetupError(Exception):
 @dataclass
 class FileChange:
     path: Path
-    content: str
+    content: str | None  # None: remove the file (it is backed up first)
     mode: int = 0o644
 
 
@@ -137,10 +140,19 @@ def _toml_str(s: str) -> str:
     return json.dumps(s)  # a JSON string is a valid TOML basic string
 
 
+def canonical(tool: str) -> str:
+    """The tool's name as `virelo setup` knows it ('claude' -> 'claude-code'); SetupError if unknown."""
+    name = ALIASES.get(tool.strip().lower(), tool.strip().lower())
+    if name not in CONNECT_TOOLS:
+        raise SetupError(f"Unknown tool '{tool}'. Known: {', '.join(CONNECT_TOOLS)} (and claude for claude-code).")
+    return name
+
+
 def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str = "virelo-coder-fast",
          home: Path | None = None, context_window: int = DEFAULT_CONTEXT_WINDOW) -> Plan:  # fmt: skip
     home = home or Path.home()
     v1 = f"{base_url}/v1"
+    tool = canonical(tool)
     p = Plan(tool)
     if tool == "claude-code":
         path = home / ".claude" / "virelo-settings.json"
@@ -252,8 +264,31 @@ def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str 
             }
         )
         p.run = "openhands --override-with-envs"
-    else:
-        raise SetupError(f"Unknown tool '{tool}'. Known: {', '.join(TOOLS)}.")
+    elif tool == "vscode":
+        # The extension reads these when VS Code starts from this shell; "Virelo: Connect to a Virelo server" in
+        # VS Code keeps the key in VS Code's own secret storage instead. Nothing is written to VS Code's files.
+        p.env.update({"VIRELO_BASE_URL": shlex.quote(base_url), "VIRELO_INFERENCE_KEY": _key_expr()})
+        p.run = "code ."
+        p.notes.append(
+            "The Virelo extension (inline completion, docs/VSCODE.md) must be installed: "
+            "code --install-extension virelo-<version>.vsix, with the .vsix from the release. Or, in VS Code, run "
+            '"Virelo: Connect to a Virelo server" and paste the key from `virelo connect --print-key`.'
+        )
+        p.notes.append(
+            "For an agent inside VS Code, use Continue or Cline with Virelo: virelo connect continue, or "
+            "virelo connect cline."
+        )
+    elif tool == "roo":
+        # Roo Code keeps its provider settings in VS Code's extension storage, which no file here can set safely.
+        p.notes.append(
+            "Roo Code is set up in its own settings panel, not by this command. Choose the API provider "
+            f"OpenAI Compatible, base URL {v1}, model {model}, and paste the key from `virelo connect --print-key`."
+        )
+        p.notes.append(
+            "Roo Code's repository was archived after 3.54.0, and 3.54.0 does not work in recent VS Code "
+            "releases (docs/CODING_TOOLS.md). Continue and Cline are maintained: virelo connect continue."
+        )
+        p.run = "Roo Code in VS Code"
     if p.env:
         p.notes.append(
             "These variables are for the shell that starts the tool; the key is read from the keychain each time."
@@ -273,11 +308,89 @@ def _continue_model(v1: str, model: str) -> str:
     )
 
 
+def unplan(tool: str, home: Path | None = None) -> Plan:
+    """What `virelo disconnect TOOL` does: remove the files `plan` made for the tool, and Virelo's entry from the
+    files it shares with your own settings. Your own settings stay; everything is backed up first."""
+    home = home or Path.home()
+    tool = canonical(tool)
+    p = Plan(tool)
+    if tool == "claude-code":
+        p.files.append(FileChange(home / ".claude" / "virelo-settings.json", None))
+    elif tool == "codex":
+        p.files += [
+            FileChange(home / ".codex" / "virelo.config.toml", None),
+            FileChange(home / ".codex" / "virelo-models.json", None),
+        ]
+    elif tool in ("opencode", "kilo"):
+        path = home / ".config" / tool / ("opencode.json" if tool == "opencode" else "kilo.json")
+        try:
+            data = _read_json(path)
+        except SetupError as e:
+            p.notes.append(str(e))
+            data = {}
+        providers = data.get("provider")
+        if isinstance(providers, dict) and "virelo" in providers:
+            del providers["virelo"]
+            if not providers:
+                del data["provider"]
+            p.files.append(FileChange(path, _json(data)))
+    elif tool == "continue":
+        path = home / ".continue" / "config.yaml"
+        if path.exists():
+            text = path.read_text()
+            if text.startswith("name: Virelo\n") and text.count("  - name:") == 1:  # the file `setup` made
+                p.files.append(FileChange(path, None))
+            elif "Virelo (" in text:
+                p.notes.append(f"{path} is yours: remove its `Virelo (...)` model entry by hand.")
+    elif tool == "qwen-code":
+        p.notes.append(
+            "~/.qwen/settings.json is left as it is (its auth type `openai` may be yours too). Stop exporting "
+            "OPENAI_BASE_URL, OPENAI_MODEL and OPENAI_API_KEY."
+        )
+    elif tool == "cline":
+        p.notes.append("Cline keeps its own copy of the key: run `cline auth` with another provider to replace it.")
+    elif tool == "roo":
+        p.notes.append("Remove the OpenAI Compatible provider with Virelo's URL in Roo Code's settings.")
+    if tool in ("opencode", "kilo", "continue", "aider", "openhands", "vscode"):
+        p.notes.append("Remove the `export` lines from `virelo setup " + tool + " --env` where you added them.")
+    return p
+
+
+def configured(home: Path | None = None) -> list[str]:
+    """Tools that have Virelo's files or entries on this computer (for `virelo status`)."""
+    home = home or Path.home()
+    found = []
+    if (home / ".claude" / "virelo-settings.json").exists():
+        found.append("claude-code")
+    if (home / ".codex" / "virelo.config.toml").exists():
+        found.append("codex")
+    for tool, name in (("opencode", "opencode.json"), ("kilo", "kilo.json")):
+        path = home / ".config" / tool / name
+        try:
+            if "virelo" in (_read_json(path).get("provider") or {}):
+                found.append(tool)
+        except (SetupError, AttributeError, OSError):
+            pass
+    cont = home / ".continue" / "config.yaml"
+    try:
+        if cont.exists() and "Virelo (" in cont.read_text():
+            found.append("continue")
+    except OSError:
+        pass
+    return found
+
+
 def apply(p: Plan) -> list[str]:
     """Write the plan's files (backing up the ones that exist); return what was done, one line each."""
     done = []
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for f in p.files:
+        if f.content is None:  # removal: keep it as a backup instead
+            if f.path.exists():
+                backup = f.path.with_name(f"{f.path.name}.virelo-backup-{stamp}")
+                f.path.replace(backup)
+                done.append(f"{f.path}: removed (saved as {backup.name})")
+            continue
         f.path.parent.mkdir(parents=True, exist_ok=True)
         if f.path.exists():
             if f.path.read_text() == f.content:

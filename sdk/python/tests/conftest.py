@@ -82,6 +82,17 @@ RUN = {
 }
 
 
+@pytest.fixture(autouse=True)
+def no_keychain(monkeypatch, tmp_path):
+    """Tests never touch this computer's keychain or CLI config; tests that need a keychain fake one."""
+    from virelo import credentials
+
+    monkeypatch.setattr(credentials, "_keyring", lambda: None)
+    monkeypatch.setenv("VIRELO_CONFIG", str(tmp_path / "config.json"))
+    for v in ("VIRELO_INFERENCE_KEY",):
+        monkeypatch.delenv(v, raising=False)
+
+
 @pytest.fixture
 def api(monkeypatch, tmp_path) -> FakeAPI:
     # Isolate from the developer's environment and config file.

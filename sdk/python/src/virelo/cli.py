@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""`virelo` command line: chat, upload, search and jobs from a terminal.
+"""`virelo` command line: sign in, connect coding tools, chat, coding sessions and teams, jobs.
 
-Configure once with `virelo configure` (stored in ~/.config/virelo/config.json, mode 0600), or pass
---base-url/--api-key, or set VIRELO_BASE_URL / VIRELO_API_KEY.
+Sign in once with `virelo login` (the key goes to the system keychain, or to ~/.config/virelo/config.json, mode
+0600, where there is none), or pass --base-url/--api-key, or set VIRELO_BASE_URL / VIRELO_API_KEY.
 """
 
 from __future__ import annotations
@@ -15,7 +15,17 @@ from typing import Annotated, Any
 
 import typer
 
-from virelo._core import VireloError, config_path, load_config, normalise_base_url, save_config
+from virelo._core import (
+    USER_AGENT,
+    AuthenticationError,
+    NotFoundError,
+    ValidationError,
+    VireloError,
+    config_path,
+    load_config,
+    normalise_base_url,
+    save_config,
+)
 from virelo.client import Client
 from virelo.models import Process, Team
 
@@ -117,7 +127,60 @@ def run(fn: Any) -> Any:
         raise typer.Exit(130) from None
 
 
-# ---------------------------------------------------------------------------- setup
+# ---------------------------------------------------------------------------- signing in and tools
+
+DEFAULT_MODEL = "virelo-coder"
+DEFAULT_FAST_MODEL = "virelo-coder-fast"
+KEYS_PAGE = "/settings#api-keys"
+
+
+def _url(given: str | None, prompt: str = "Virelo URL") -> str:
+    cfg = load_config()
+    url = given or STATE.base_url or typer.prompt(prompt, default=cfg.get("base_url") or cfg.get("gateway_url") or None)
+    try:
+        return normalise_base_url(url)
+    except VireloError as e:
+        fail(str(e))
+        raise  # unreachable: fail() exits
+
+
+def _login(base_url: str | None, key: str | None, workspace: str | None, verify: bool) -> None:
+    from virelo import credentials
+
+    url = _url(base_url)
+    if not key:
+        typer.echo(f'Create a key with access "Full API" at {url}{KEYS_PAGE}, then paste it here.')
+        key = typer.prompt("API key (vk_...)", hide_input=True)
+    key = key.strip()
+    if not key.startswith("vk_"):
+        fail("API keys start with vk_. Create one under Settings → API keys.")
+    if verify:
+        with Client(url, key, workspace_id=workspace) as c:
+            try:
+                me = c.me()
+            except AuthenticationError:
+                fail(
+                    'The server refused the key. `virelo login` needs a "Full API" key; a "Models only" key is '
+                    "for `virelo connect`."
+                )
+            except VireloError as e:
+                fail(str(e))
+        typer.echo(f"Signed in as {me.user.name or me.user.email} at {url} ({len(me.workspaces)} workspace(s)).")
+    where = credentials.store_account(url, key, {"workspace_id": workspace} if workspace else None)
+    typer.echo("Key saved in the system keychain." if where == "keychain" else f"Key saved in {where} (no keychain).")
+
+
+@app.command()
+def login(
+    base_url: Annotated[str | None, typer.Argument(help="Your Virelo URL, e.g. https://virelo.example.org")] = None,
+    key: Annotated[str | None, typer.Option("--key", help='A "Full API" key (vk_...); asked for when omitted.')] = None,
+    workspace: Annotated[str | None, typer.Option("--workspace", "-w", help="Default workspace id.")] = None,
+) -> None:
+    """Sign in: check an API key with the server and keep it in the system keychain.
+
+    Create the key under Settings → API keys, with access "Full API". Where there is no keychain (a server
+    without a desktop session) it is kept in the CLI config file, readable by you only."""
+    _login(base_url, key, workspace, verify=True)
 
 
 @app.command()
@@ -127,42 +190,57 @@ def configure(
     workspace: Annotated[str | None, typer.Option("--workspace", "-w", help="Default workspace id.")] = None,
     verify: Annotated[bool, typer.Option(help="Check the key against the server before saving.")] = True,
 ) -> None:
-    """Save the server URL and API key for later commands."""
-    cfg = load_config()
-    url = base_url or STATE.base_url or typer.prompt("Virelo URL", default=cfg.get("base_url") or None)
-    key = api_key or STATE.api_key or typer.prompt("API key (vk_...)", hide_input=True)
-    try:
-        url = normalise_base_url(url)
-    except VireloError as e:
-        fail(str(e))
+    """Save the server URL and API key for later commands (the same as `virelo login`)."""
+    _login(base_url, api_key or STATE.api_key, workspace, verify)
+
+
+def _connect_models(base_url: str | None, key: str | None) -> tuple[str, str]:
+    """Check a models key with the gateway and keep it; returns (url, key)."""
+    from virelo import credentials
+
+    url = _url(base_url)
+    if not key:
+        typer.echo(f'Create a key with access "Models only" at {url}{KEYS_PAGE}, then paste it here.')
+        key = typer.prompt("Key (vk_...)", hide_input=True)
+    key = key.strip()
     if not key.startswith("vk_"):
-        fail("API keys start with vk_. Create one under Settings → API keys.")
-    values = {**cfg, "base_url": url, "api_key": key}
-    if workspace:
-        values["workspace_id"] = workspace
-    if verify:
-        with Client(url, key, workspace_id=workspace) as c:
-            me = run(c.me)
-        typer.echo(f"Signed in as {me.user.email} ({len(me.workspaces)} workspace(s)).")
-    path = save_config(values)
-    typer.echo(f"Saved to {path}")
+        fail("Keys start with vk_.")
+    models = _gateway_models(url, key)
+    where = credentials.store(url, key)
+    typer.echo(f"Connected to {url}: {len(models)} model(s) available ({', '.join(m['id'] for m in models)}).")
+    typer.echo("Key saved in the system keychain." if where == "keychain" else f"Key saved in {where} (no keychain).")
+    return url, key
 
 
 @app.command()
 def connect(
-    base_url: Annotated[str | None, typer.Argument(help="Your Virelo URL, e.g. https://virelo.example.org")] = None,
+    target: Annotated[
+        str | None,
+        typer.Argument(
+            help="Your Virelo URL, or a tool to set up: claude, codex, vscode, continue, aider, cline, roo, "
+            "opencode, kilo, qwen-code, openhands."
+        ),
+    ] = None,
     key: Annotated[str | None, typer.Option("--key", help="A models key (vk_...); asked for when omitted.")] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m", help="Model alias for the tool.")] = None,
+    fast_model: Annotated[
+        str, typer.Option("--fast-model", help="Alias for the tool's quick background tasks, where it has them.")
+    ] = DEFAULT_FAST_MODEL,
+    dry_run: Annotated[bool, typer.Option("--print", help="With a tool: show what would be written.")] = False,
     status: Annotated[bool, typer.Option("--status", help="Show the saved connection and test it.")] = False,
     forget: Annotated[bool, typer.Option("--forget", help="Remove the saved key.")] = False,
     print_key: Annotated[
         bool, typer.Option("--print-key", help="Print the saved key (for tools that ask a command for it).")
     ] = False,
 ) -> None:
-    """Connect editors and coding agents on this computer to Virelo's models (`virelo acp`, docs/ACP.md).
+    """Connect coding tools and editors on this computer to Virelo's models.
 
-    Create a "Models only" key under Settings → API keys first. It is kept in the system keychain where there
-    is one, otherwise in the CLI config file (readable by you only)."""
+    `virelo connect URL` keeps a "Models only" key (Settings → API keys) in the system keychain.
+    `virelo connect TOOL` then configures that tool (docs/CODING_TOOLS.md): files that exist are backed up first,
+    and only Virelo's parts of them are added or replaced. Tools read the key with `virelo connect --print-key`;
+    it is not written into their files."""
     from virelo import credentials
+    from virelo import setup_tools as S
 
     saved_url, saved_key = credentials.load(None)
     if print_key:
@@ -176,30 +254,67 @@ def connect(
         assert saved_url and saved_key
         if forget:
             credentials.forget(saved_url)
-            typer.echo(f"Removed the key for {saved_url}.")
+            typer.echo(f"Removed the models key for {saved_url}.")
             return
         models = _gateway_models(saved_url, saved_key)
-        typer.echo(f"Connected to {saved_url}: {len(models)} model(s): {', '.join(models)}")
+        typer.echo(f"Connected to {saved_url}: {len(models)} model(s): {', '.join(m['id'] for m in models)}")
         return
-    url = base_url or typer.prompt("Virelo URL", default=saved_url or None)
-    try:
-        url = normalise_base_url(url)
-    except VireloError as e:
-        fail(str(e))
-    if not key:
-        typer.echo(f'Create a "Models only" key at {url}/settings#api-keys, then paste it here.')
-        key = typer.prompt("Key (vk_...)", hide_input=True)
-    key = key.strip()
-    if not key.startswith("vk_"):
-        fail("Keys start with vk_.")
-    models = _gateway_models(url, key)
-    where = credentials.store(url, key)
-    typer.echo(f"Connected to {url}: {len(models)} model(s) available ({', '.join(models)}).")
-    typer.echo("Key saved in the system keychain." if where == "keychain" else f"Key saved in {where} (no keychain).")
-    typer.echo("Editors that speak ACP can now start the agent with: virelo acp")
+    tool = None
+    if target and not target.startswith(("http://", "https://")):
+        try:
+            tool = S.canonical(target)
+        except S.SetupError as e:
+            fail(f"{e} Or give your Virelo URL, starting with https://.")
+    if tool is None:
+        _connect_models(target, key)
+        typer.echo("Next: virelo connect TOOL (claude, codex, vscode, ...), or start `virelo acp` from an editor.")
+        return
+    if key or not (saved_url and saved_key):
+        if not sys.stdin.isatty() and not key:
+            fail("Not connected. Run `virelo connect https://your-virelo` first.")
+        _connect_models(STATE.base_url or saved_url, key)
+    _setup(tool, model, fast_model, dry_run, env_only=False)
 
 
-def _gateway_models(url: str, key: str) -> list[str]:
+@app.command()
+def disconnect(
+    tool: Annotated[
+        str | None, typer.Argument(help="Only undo this tool's setup (claude, codex, opencode, ...).")
+    ] = None,
+) -> None:
+    """Sign out of this computer, or undo one tool's setup.
+
+    Without a tool: remove the account key and the models key from the keychain and the CLI config file. Tools
+    set up with `virelo connect TOOL` then stop working until you connect again. With a tool: remove the files
+    `virelo connect TOOL` made, and Virelo's entry from files it shares with your own settings (backed up)."""
+    from virelo import credentials
+    from virelo import setup_tools as S
+
+    if tool:
+        try:
+            p = S.unplan(tool)
+        except S.SetupError as e:
+            fail(str(e))
+        for line in S.apply(p) or ["Nothing to remove."]:
+            typer.echo(line)
+        for note in p.notes:
+            typer.echo(note)
+        return
+    cfg = load_config()
+    urls = {u for u in (cfg.get("base_url"), cfg.get("gateway_url"), STATE.base_url) if u}
+    if not urls and not (cfg.get("api_key") or cfg.get("inference_key")):
+        typer.echo("Nothing to remove: not signed in or connected.")
+        return
+    for url in sorted(urls):
+        credentials.forget(url)
+        credentials.forget_account(url)
+    typer.echo(f"Removed the saved keys for {', '.join(sorted(urls)) or 'this computer'}.")
+    left = S.configured()
+    if left:
+        typer.echo(f"Tools still set up for Virelo: {', '.join(left)}. Undo one with: virelo disconnect TOOL")
+
+
+def _gateway_models(url: str, key: str) -> list[dict[str, Any]]:
     import httpx
 
     try:
@@ -210,7 +325,7 @@ def _gateway_models(url: str, key: str) -> list[str]:
         fail("The server refused the key (revoked, expired or mistyped).")
     if r.status_code >= 400:
         fail(f"The server answered {r.status_code}: {r.text[:200]}")
-    return [m["id"] for m in r.json().get("data", [])]
+    return [m for m in r.json().get("data", []) if isinstance(m, dict) and m.get("id")]
 
 
 def _context_length(url: str, key: str, model: str) -> int | None:
@@ -228,24 +343,11 @@ def _context_length(url: str, key: str, model: str) -> int | None:
     return None
 
 
-@app.command()
-def setup(
-    tool: Annotated[
-        str, typer.Argument(help="claude-code, codex, opencode, kilo, continue, cline, qwen-code, aider or openhands.")
-    ],
-    model: Annotated[str, typer.Option("--model", "-m", help="Model alias for the tool.")] = "virelo-coder",
-    fast_model: Annotated[
-        str, typer.Option("--fast-model", help="Alias for the tool's quick background tasks, where it has them.")
-    ] = "virelo-coder-fast",
-    dry_run: Annotated[bool, typer.Option("--print", help="Show what would be written; change nothing.")] = False,
-    env_only: Annotated[
-        bool, typer.Option("--env", help='Print only the shell lines (for: eval "$(virelo setup TOOL --env)").')
-    ] = False,
-) -> None:
-    """Configure a coding tool on this computer to use Virelo's models (docs/CODING_TOOLS.md).
+def _default_model() -> str:
+    return load_config().get("default_model") or DEFAULT_MODEL
 
-    Run `virelo connect` first. Files that exist are backed up before they change, and only Virelo's parts of
-    them are added or replaced. The key stays in the keychain: tools ask `virelo connect --print-key` for it."""
+
+def _setup(tool: str, model: str | None, fast_model: str, dry_run: bool, env_only: bool) -> None:
     from virelo import credentials
     from virelo import setup_tools as S
 
@@ -253,10 +355,11 @@ def setup(
     if not url or not key:
         fail("Not connected. Run `virelo connect https://your-virelo` first.")
     assert url
+    model = model or _default_model()
     try:
         base = normalise_base_url(url)
         extra = {}
-        if tool == "codex":  # Codex is told the model's context window, for its own context management
+        if S.canonical(tool) == "codex":  # Codex is told the model's context window, for its own context management
             extra["context_window"] = _context_length(base, key, model) or S.DEFAULT_CONTEXT_WINDOW
         p = S.plan(tool, base, model, fast_model, **extra)
     except (S.SetupError, VireloError) as e:
@@ -274,7 +377,7 @@ def setup(
         except OSError as e:
             fail(f"Could not write the configuration: {e}")
     if p.env:
-        typer.echo('\nIn the shell that starts it (or: eval "$(virelo setup ' + tool + ' --env)"):')
+        typer.echo('\nIn the shell that starts it (or: eval "$(virelo setup ' + p.tool + ' --env)"):')
         typer.echo(S.shell_lines(p), nl=False)
     for note in p.notes:
         typer.echo(note)
@@ -282,8 +385,36 @@ def setup(
 
 
 @app.command()
+def setup(
+    tool: Annotated[
+        str,
+        typer.Argument(
+            help="claude-code, codex, opencode, kilo, continue, cline, qwen-code, aider, openhands, vscode or roo."
+        ),
+    ],
+    model: Annotated[
+        str | None, typer.Option("--model", "-m", help="Model alias for the tool (default: `virelo model`).")
+    ] = None,
+    fast_model: Annotated[
+        str, typer.Option("--fast-model", help="Alias for the tool's quick background tasks, where it has them.")
+    ] = DEFAULT_FAST_MODEL,
+    dry_run: Annotated[bool, typer.Option("--print", help="Show what would be written; change nothing.")] = False,
+    env_only: Annotated[
+        bool, typer.Option("--env", help='Print only the shell lines (for: eval "$(virelo setup TOOL --env)").')
+    ] = False,
+) -> None:
+    """Configure a coding tool on this computer to use Virelo's models (docs/CODING_TOOLS.md).
+
+    Run `virelo connect` first. Files that exist are backed up before they change, and only Virelo's parts of
+    them are added or replaced. The key stays in the keychain: tools ask `virelo connect --print-key` for it."""
+    _setup(tool, model, fast_model, dry_run, env_only)
+
+
+@app.command()
 def acp(
-    model: Annotated[str, typer.Option("--model", "-m", help="Model alias the agent uses.")] = "virelo-coder",
+    model: Annotated[
+        str | None, typer.Option("--model", "-m", help="Model alias the agent uses (default: `virelo model`).")
+    ] = None,
 ) -> None:
     """Run the coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains, Neovim, Emacs).
 
@@ -293,7 +424,235 @@ def acp(
     from virelo.acp import serve
 
     url, key = credentials.load(STATE.base_url)
-    serve(url and normalise_base_url(url), STATE.api_key or key, model)
+    serve(url and normalise_base_url(url), STATE.api_key or key, model or _default_model())
+
+
+# ---------------------------------------------------------------------------- models
+
+
+def _models_conn() -> tuple[str, str]:
+    from virelo import credentials
+
+    url, key = credentials.load(STATE.base_url)
+    if not url or not key:
+        fail("Not connected. Run `virelo connect https://your-virelo` (or `virelo login`) first.")
+    assert url and key
+    return normalise_base_url(url), key
+
+
+@app.command()
+def models(as_json: JsonOpt = False) -> None:
+    """List the model aliases your key can use, with their kind and context window."""
+    url, key = _models_conn()
+    rows = _gateway_models(url, key)
+    if as_json:
+        print_json(rows)
+        return
+    default = _default_model()
+    table(
+        [
+            [
+                m["id"] + (" *" if m["id"] == default else ""),
+                (m.get("virelo") or {}).get("kind", ""),
+                (m.get("virelo") or {}).get("context_length") or "",
+                "yes" if (m.get("virelo") or {}).get("available", True) else "no",
+                ((m.get("virelo") or {}).get("description") or "")[:60],
+            ]
+            for m in rows
+        ],
+        ["ALIAS", "KIND", "CONTEXT", "AVAILABLE", "DESCRIPTION"],
+    )
+    info("* the default for `virelo connect TOOL`, `setup` and `acp` (change it with: virelo model use ALIAS)")
+
+
+model_app = typer.Typer(
+    no_args_is_help=False, invoke_without_command=True, help="The default model alias for tools and `acp`."
+)
+app.add_typer(model_app, name="model")
+
+
+@model_app.callback()
+def model_show(ctx: typer.Context) -> None:
+    """Show the default model alias."""
+    if ctx.invoked_subcommand is None:
+        cfg = load_config()
+        typer.echo(_default_model() + ("" if cfg.get("default_model") else " (built-in default)"))
+
+
+@model_app.command("use")
+def model_use(alias: Annotated[str, typer.Argument(help="A model alias from `virelo models`.")]) -> None:
+    """Make ALIAS the default model for `virelo connect TOOL`, `setup` and `acp`.
+
+    Tools set up before keep their model until you run `virelo connect TOOL` again."""
+    url, key = _models_conn()
+    found = {m["id"]: m for m in _gateway_models(url, key)}
+    if alias not in found:
+        fail(f"{url} has no model '{alias}' for this key. Run `virelo models` to see them.")
+    kind = (found[alias].get("virelo") or {}).get("kind")
+    if kind and kind != "chat":
+        fail(f"{alias} is a {kind} model; coding tools need a chat model.")
+    save_config({**load_config(), "default_model": alias})
+    typer.echo(f"Default model: {alias}. Run `virelo connect TOOL` again for tools you set up before.")
+
+
+# ---------------------------------------------------------------------------- status and checks
+
+
+def _health(url: str) -> tuple[bool, str]:
+    import httpx
+
+    try:
+        r = httpx.get(f"{url}/api/health/ready", timeout=15)
+    except httpx.HTTPError as e:
+        return False, f"not reachable ({type(e).__name__})"
+    if r.status_code == 200:
+        return True, "ready"
+    try:
+        detail = r.json()
+    except ValueError:
+        detail = r.text[:120]
+    if isinstance(detail, dict):
+        bad = [k for k, v in (detail.get("checks") or {}).items() if v not in (True, "ok")]
+        detail = ", ".join(bad) or detail.get("status") or r.status_code
+    return False, f"not ready (HTTP {r.status_code}: {detail})"
+
+
+@app.command()
+def status(as_json: JsonOpt = False) -> None:
+    """Show the server, your account, the models key, the default model and the tools set up for Virelo.
+
+    Keys are never shown, only where they are kept and whether the server accepts them."""
+    from virelo import credentials
+    from virelo import setup_tools as S
+
+    cfg = load_config()
+    out: dict[str, Any] = {}
+    url = STATE.base_url or cfg.get("base_url") or cfg.get("gateway_url")
+    if not url:
+        fail("Not signed in. Run `virelo login https://your-virelo`.")
+    url = normalise_base_url(url)
+    ok, health = _health(url)
+    out["server"] = {"url": url, "ready": ok, "state": health}
+    acc_src = credentials.account_source()
+    out["account"] = {"key_in": acc_src}
+    if acc_src:
+        try:
+            me = client().me()
+            out["account"].update(
+                signed_in=True, user=me.user.name or me.user.email, workspaces=[w.name for w in me.workspaces]
+            )
+        except VireloError as e:
+            out["account"].update(signed_in=False, error=str(e))
+    m_url, m_key = credentials.load(STATE.base_url)
+    out["models"] = {"key_in": credentials.models_source(), "default_model": _default_model()}
+    if m_url and m_key:
+        import httpx
+
+        try:
+            r = httpx.get(f"{normalise_base_url(m_url)}/v1/models", headers={"Authorization": f"Bearer {m_key}"},
+                          timeout=20)  # fmt: skip
+            out["models"]["accepted"] = r.status_code == 200
+            if r.status_code == 200:
+                out["models"]["aliases"] = [m.get("id") for m in r.json().get("data", [])]
+            else:
+                out["models"]["error"] = f"HTTP {r.status_code}"
+        except httpx.HTTPError as e:
+            out["models"].update(accepted=False, error=type(e).__name__)
+    out["workspace"] = STATE.workspace or cfg.get("workspace_id")
+    out["tools"] = S.configured()
+    if as_json:
+        print_json(out)
+        return
+    a, m = out["account"], out["models"]
+    typer.echo(f"Server     {url}: {health}")
+    if not acc_src:
+        typer.echo("Account    not signed in (virelo login)")
+    elif a.get("signed_in"):
+        typer.echo(f"Account    {a['user']}, {len(a['workspaces'])} workspace(s); key in {acc_src}")
+    else:
+        typer.echo(f"Account    key in {acc_src} was not accepted: {a.get('error')}")
+    if not m["key_in"]:
+        typer.echo("Models     not connected (virelo connect)")
+    elif m.get("accepted"):
+        typer.echo(f"Models     {len(m.get('aliases', []))} alias(es); key in {m['key_in']}")
+    else:
+        typer.echo(f"Models     key in {m['key_in']} was not accepted: {m.get('error')}")
+    typer.echo(f"Model      {m['default_model']}")
+    if out["workspace"]:
+        typer.echo(f"Workspace  {out['workspace']}")
+    typer.echo(f"Tools      {', '.join(out['tools']) or 'none set up with virelo connect TOOL'}")
+
+
+@app.command("test")
+def test_connection(
+    model: Annotated[str | None, typer.Option("--model", "-m", help="Alias to ask (default: `virelo model`).")] = None,
+) -> None:
+    """Check the connection end to end: the server, your keys, and a short answer from the model.
+
+    Exits 1 if a check fails. Keys are never shown."""
+    import time
+
+    import httpx
+
+    from virelo import credentials
+
+    cfg = load_config()
+    url = STATE.base_url or cfg.get("base_url") or cfg.get("gateway_url")
+    if not url:
+        fail("Not signed in or connected. Run `virelo login` or `virelo connect`.")
+    url = normalise_base_url(url)
+    failed = False
+
+    def check(ok: bool, text: str) -> None:
+        nonlocal failed
+        failed = failed or not ok
+        typer.secho(("ok    " if ok else "FAIL  ") + text, fg=None if ok else typer.colors.RED)
+
+    ok, health = _health(url)
+    check(ok, f"server {url}: {health}")
+    if credentials.account_source():
+        try:
+            me = client().me()
+            check(True, f"account key accepted ({me.user.name or me.user.email})")
+        except VireloError as e:
+            check(False, f"account key: {e}")
+    m_url, m_key = credentials.load(STATE.base_url)
+    if not m_key:
+        check(False, "no models key: run `virelo connect`")
+        raise typer.Exit(1)
+    base = normalise_base_url(m_url or url)
+    alias = model or _default_model()
+    headers = {"Authorization": f"Bearer {m_key}"}
+    try:
+        r = httpx.get(f"{base}/v1/models", headers=headers, timeout=20)
+        ids = [m.get("id") for m in r.json().get("data", [])] if r.status_code == 200 else []
+        check(r.status_code == 200, f"models key {'accepted' if r.status_code == 200 else f'HTTP {r.status_code}'}")
+        if r.status_code == 200:
+            check(alias in ids, f"model {alias} {'is available' if alias in ids else 'is not available for this key'}")
+        if r.status_code != 200 or alias not in ids:
+            raise typer.Exit(1)
+        t0 = time.monotonic()
+        r = httpx.post(
+            f"{base}/v1/chat/completions",
+            headers={**headers, "User-Agent": f"{USER_AGENT} (virelo test)"},
+            json={"model": alias, "messages": [{"role": "user", "content": "Reply with one word: ready"}],
+                  "max_tokens": 256},
+            timeout=180,
+        )  # fmt: skip
+        took = time.monotonic() - t0
+        if r.status_code == 200:
+            choice = (r.json().get("choices") or [{}])[0]
+            text = ((choice.get("message") or {}).get("content") or "").strip()
+            check(True, f"{alias} answered in {took:.1f} s" + (f": {text[:60]!r}" if text else ""))
+        else:
+            check(False, f"{alias}: HTTP {r.status_code} {r.text[:200]}")
+    except httpx.HTTPError as e:
+        check(False, f"model gateway: {type(e).__name__}: {e}")
+    if failed:
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------- account and workspaces
 
 
 @app.command()
@@ -309,12 +668,49 @@ def whoami(as_json: JsonOpt = False) -> None:
 
 @app.command()
 def workspaces(as_json: JsonOpt = False) -> None:
-    """List your workspaces."""
+    """List your workspaces (the same as `virelo workspace list`)."""
     ws = run(client().workspaces.list)
     if as_json:
         print_json(ws)
     else:
-        table([[w.id, w.name, w.role] for w in ws], ["ID", "NAME", "ROLE"])
+        default = STATE.workspace or load_config().get("workspace_id")
+        table([[w.id + (" *" if w.id == default else ""), w.name, w.role] for w in ws], ["ID", "NAME", "ROLE"])
+
+
+workspace_app = typer.Typer(no_args_is_help=True, help="Your workspaces.")
+app.add_typer(workspace_app, name="workspace")
+
+
+@workspace_app.command("list")
+def workspace_list(as_json: JsonOpt = False) -> None:
+    """List your workspaces; * marks the default."""
+    workspaces(as_json)
+
+
+@workspace_app.command("create")
+def workspace_create(
+    name: Annotated[str, typer.Argument(help="The new workspace's name.")],
+    use: Annotated[bool, typer.Option("--use", help="Make it the default workspace.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Create a workspace; you are its owner."""
+    w = run(lambda: client().workspaces.create(name))
+    if use:
+        save_config({**load_config(), "workspace_id": w.id})
+    if as_json:
+        print_json(w)
+    else:
+        typer.echo(f"Created workspace {w.name} ({w.id})" + (", now the default." if use else "."))
+
+
+@workspace_app.command("use")
+def workspace_use(
+    workspace_id: Annotated[str, typer.Argument(help="A workspace id from `virelo workspace list`.")],
+) -> None:
+    """Make a workspace the default for commands that take --workspace."""
+    w = run(lambda: client().workspaces.get(workspace_id))
+    save_config({**load_config(), "workspace_id": w.id})
+    typer.echo(f"Default workspace: {w.name} ({w.id}).")
 
 
 # ---------------------------------------------------------------------------- chat
@@ -1238,6 +1634,100 @@ def team_delete(team: TeamArg) -> None:
     """Delete a team that is not at work (its sessions and branches stay)."""
     run(lambda: client().coding.delete_team(team))
     typer.echo("Deleted.")
+
+
+# ---------------------------------------------------------------------------- across projects
+
+
+@app.command()
+def sessions(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Only this project's sessions.")] = None,
+    workspace: WsOpt = None,
+    status_: Annotated[str, typer.Option("--status", help="active, archived or all")] = "active",
+    limit: int = 50,
+    as_json: JsonOpt = False,
+) -> None:
+    """List coding sessions across the workspace's projects, most recently active first."""
+    c = client()
+    projs = run(lambda: c.coding.projects(workspace))
+    if project:
+        projs = [p for p in projs if project in (p.id, p.name)]
+        if not projs:
+            fail(f"No project '{project}' in the workspace.")
+    names = {p.id: p.name for p in projs}
+    rows = []
+    for p in projs:
+        rows += run(lambda p=p: c.coding.sessions(p.id, status=status_, limit=limit))
+    rows.sort(key=lambda s: s.updated_at or "", reverse=True)
+    rows = rows[:limit]
+    if as_json:
+        print_json(rows)
+        return
+
+    def state(s: Any) -> str:
+        r = s.latest_run
+        return s.status if s.status != "active" or r is None else f"active, {r.status}"
+
+    table(
+        [[s.id, names.get(s.project_id, "")[:20], s.title[:36], s.branch, state(s), (s.updated_at or "")[:19]]
+         for s in rows],
+        ["ID", "PROJECT", "TITLE", "BRANCH", "STATE", "UPDATED"],
+    )  # fmt: skip
+
+
+@app.command()
+def resume(
+    session: SessionArg,
+    message: Annotated[
+        list[str] | None, typer.Argument(help="Instruction (default: continue where it left off).")
+    ] = None,
+    watch: Annotated[bool, typer.Option(help="Stream the agent's answer.")] = True,
+    thinking: ThinkingOpt = False,
+    tools: ToolsOpt = True,
+) -> None:
+    """Continue a coding session: start its agent's next turn (the same as `virelo session resume`)."""
+    session_resume(session, message, watch, thinking, tools)
+
+
+CANCEL_KINDS = ("session", "team", "job", "run")
+
+
+@app.command()
+def cancel(
+    item: Annotated[str, typer.Argument(help="The id of a coding session, team, job or chat turn (run).")],
+    kind: Annotated[
+        str | None, typer.Option("--kind", help="session, team, job or run (default: found from the id).")
+    ] = None,
+) -> None:
+    """Stop work in progress: a coding session's turn, a coding team, a background job or a chat turn.
+
+    Files and results stay as they are."""
+    if kind and kind not in CANCEL_KINDS:
+        fail(f"--kind is one of {', '.join(CANCEL_KINDS)}.")
+    c = client()
+    for k in [kind] if kind else CANCEL_KINDS:
+        try:
+            if k == "session":
+                c.coding.session(item)
+                stopped = c.coding.cancel(item)
+                typer.echo("Stopped the session's turn." if stopped else "The session had no turn running.")
+            elif k == "team":
+                t = c.coding.cancel_team(item)
+                typer.echo(f"Team {t.title}: {t.status}.")
+            elif k == "job":
+                c.jobs.get(item)
+                c.jobs.cancel(item)
+                typer.echo("Cancelled the job.")
+            else:
+                c.runs.get(item)
+                c.runs.cancel(item)
+                typer.echo("Stopped the turn.")
+            return
+        except (NotFoundError, ValidationError):  # not this kind (or not an id at all)
+            continue
+        except VireloError as e:
+            fail(str(e))
+    fail(f"No {kind or 'session, team, job or turn'} with id {item} that you can see.")
 
 
 @app.command("config-path", hidden=True)

@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Where `virelo connect` keeps the model key: the operating system's keychain (macOS Keychain, Windows
-Credential Manager, the Secret Service on Linux desktops), or, where there is none (a server without a
-desktop session), the CLI config file, readable by the current user only.
+"""Where the CLI keeps its keys: the operating system's keychain (macOS Keychain, Windows Credential Manager,
+the Secret Service on Linux desktops), or, where there is none (a server without a desktop session), the CLI
+config file, readable by the current user only.
 
-The key is looked up in this order: VIRELO_INFERENCE_KEY, the keychain, the config file's `inference_key`,
-then the general `api_key` (`virelo configure`), which the model gateway accepts as well.
+Two keys, each per server URL:
+
+- the **models key** (`virelo connect`), for coding tools and editors: looked up in VIRELO_INFERENCE_KEY (or
+  VIRELO_API_KEY), the keychain, the config file's `inference_key`, then the account key, which the model
+  gateway accepts as well;
+- the **account key** (`virelo login`), for everything else the CLI does: looked up in VIRELO_API_KEY, the
+  keychain (entry "<url> account"), then the config file's `api_key`.
+
+Keys are never printed, except by `virelo connect --print-key`, which tools call to read the models key.
 """
 
 from __future__ import annotations
@@ -59,7 +66,23 @@ def load(base_url: str | None = None) -> tuple[str | None, str | None]:
                 return url, key
         except Exception:
             pass
-    return url, cfg.get("inference_key") or cfg.get("api_key")
+    return url, cfg.get("inference_key") or account_key(url)
+
+
+def models_source() -> str | None:
+    """Where the models key comes from (for `virelo status`), or None when there is none. Never the key."""
+    cfg = load_config()
+    if os.environ.get("VIRELO_INFERENCE_KEY"):
+        return "the VIRELO_INFERENCE_KEY variable"
+    if os.environ.get("VIRELO_API_KEY"):
+        return "the VIRELO_API_KEY variable"
+    if cfg.get("inference_key_store") == "keychain":
+        return "the system keychain"
+    if cfg.get("inference_key"):
+        return "the CLI config file"
+    if account_source():
+        return "the account key (virelo login)"
+    return None
 
 
 def forget(base_url: str) -> None:
@@ -70,5 +93,62 @@ def forget(base_url: str) -> None:
         except Exception:
             pass
     for k in ("inference_key", "inference_key_store", "gateway_url"):
+        cfg.pop(k, None)
+    save_config(cfg)
+
+
+# ---------------------------------------------------------------------------- the account key
+
+
+def _account_entry(base_url: str) -> str:
+    return f"{base_url} account"
+
+
+def store_account(base_url: str, key: str, extra: dict[str, Any] | None = None) -> str:
+    """Save the account key for base_url (it becomes the CLI's server). Returns 'keychain' or the config path."""
+    cfg = {**load_config(), **(extra or {}), "base_url": base_url}
+    kr = _keyring()
+    if kr is not None:
+        try:
+            kr.set_password(SERVICE, _account_entry(base_url), key)
+            cfg.pop("api_key", None)
+            save_config({**cfg, "api_key_store": "keychain"})
+            return "keychain"
+        except Exception:
+            pass
+    return str(save_config({**cfg, "api_key": key, "api_key_store": "file"}))
+
+
+def account_key(base_url: str | None) -> str | None:
+    """The saved account key for base_url (keychain, then config file); not the environment."""
+    cfg = load_config()
+    if base_url and cfg.get("api_key_store") == "keychain" and (kr := _keyring()) is not None:
+        try:
+            if key := kr.get_password(SERVICE, _account_entry(base_url)):
+                return key
+        except Exception:
+            pass
+    return cfg.get("api_key")
+
+
+def account_source() -> str | None:
+    cfg = load_config()
+    if os.environ.get("VIRELO_API_KEY"):
+        return "the VIRELO_API_KEY variable"
+    if cfg.get("api_key_store") == "keychain":
+        return "the system keychain"
+    if cfg.get("api_key"):
+        return "the CLI config file"
+    return None
+
+
+def forget_account(base_url: str) -> None:
+    cfg = load_config()
+    if (kr := _keyring()) is not None:
+        try:
+            kr.delete_password(SERVICE, _account_entry(base_url))
+        except Exception:
+            pass
+    for k in ("api_key", "api_key_store"):
         cfg.pop(k, None)
     save_config(cfg)
