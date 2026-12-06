@@ -70,6 +70,8 @@ version they lead to.
 
 ### Fixed
 
+- `infrastructure/tests/e2e.sh` passes `E2E_SKIP_LLM` into the test container, so `E2E_SKIP_LLM=1` skips the
+  tests that need the language model as documented.
 - Sandboxes without internet access had no loopback device under gVisor, so nothing in them could listen on or
   connect to `127.0.0.1` (dev servers, and tests that start a local server). They now keep a private loopback
   and are still off every network. Sandboxes made by an older sandbox daemon are recreated on their next use.
