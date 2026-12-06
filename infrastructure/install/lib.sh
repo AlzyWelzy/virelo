@@ -215,10 +215,9 @@ restart_stale_mounts() {
   compose restart "${stale[@]}" >/dev/null || warn "restarting ${stale[*]} failed: ./infrastructure/install/stack.sh restart ${stale[*]}"
 }
 
-# Hardware profiles: exactly one is active (VIRELO_PROFILES). Switching between CPU and GPU mode must not
-# leave the other profile's containers running (they hold the `llm`/`embed` aliases and GPU memory).
-HW_PROFILES=(gpu cpu)
-# Every profile, the optional ones included: an inactive profile's containers are removed the same way.
+# Compose profiles. Of the hardware profiles (gpu, cpu) exactly one is active (VIRELO_PROFILES); autocomplete
+# is optional. Switching between CPU and GPU mode, or turning autocomplete off, must not leave an inactive
+# profile's containers running (they hold the `llm`/`embed`/`coder` aliases and GPU memory).
 ALL_PROFILES=(gpu cpu autocomplete)
 
 # The optional autocomplete model (install.sh --autocomplete; settings in gpu.sh).
