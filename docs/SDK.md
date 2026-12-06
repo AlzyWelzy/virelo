@@ -67,7 +67,7 @@ virelo search "fog signal code" -k 3
 virelo jobs list --status running
 virelo jobs wait <job-id>                    # exit code 0 only if the job succeeded
 virelo connect https://virelo.example.org    # a models key for editors, kept in the system keychain
-virelo connect claude                        # set up a coding tool or editor (docs/CLI.md, docs/CODING_TOOLS.md)
+virelo connect claude                        # set up a coding tool or editor (docs/VIRELO_CLI.md, docs/CODING_TOOLS.md)
 virelo status                                # server, account, keys (never shown), default model, tools
 virelo test                                  # end-to-end check with a short answer from the model
 virelo acp                                   # the coding agent editors start (docs/ACP.md)
@@ -80,7 +80,7 @@ virelo team new PROJECT "Items" --goal "..." --wait   # several agents on one go
 ```
 
 `--json` gives machine-readable output. Signing in, connecting tools, models, workspaces, `sessions`, `resume`
-and `cancel` are described in [CLI.md](CLI.md). See [the SDK README](../sdk/python/README.md) for every method
+and `cancel` are described in [VIRELO_CLI.md](VIRELO_CLI.md). See [the SDK README](../sdk/python/README.md) for every method
 and option.
 
 ## TypeScript SDK

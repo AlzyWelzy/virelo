@@ -180,7 +180,7 @@ virelo team new PROJECT "Items" --goal "..." --wait          # several agents on
 
 `--json` prints machine-readable output. Global options: `--base-url`, `--api-key`, `--workspace` (or the
 `VIRELO_*` environment variables). The config file location can be changed with `VIRELO_CONFIG`. Signing in
-and connecting tools are described in [docs/CLI.md](../../docs/CLI.md). `virelo configure` still works and does
+and connecting tools are described in [docs/VIRELO_CLI.md](../../docs/VIRELO_CLI.md). `virelo configure` still works and does
 the same as `virelo login`.
 
 ## Development

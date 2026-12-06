@@ -16,7 +16,7 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 | Hand a task to an agent that works on the server on its own branch, several at once, and pick it up from any device | Coding sessions (IDE, `virelo session`, API) | [CODING_SESSIONS.md](CODING_SESSIONS.md) |
 | Run a project's dev server in its sandbox and open it in your browser | Background processes and `virelo preview` | [PREVIEWS.md](PREVIEWS.md) |
 | Split a goal between several agents, with each task's changes checked, reviewed and merged, then QA'd | Coding teams (IDE, `virelo team`, API) | [CODING_TEAMS.md](CODING_TEAMS.md) |
-| Sign in from a terminal, connect tools, pick the default model, check the connection | `virelo login`, `connect`, `status`, `test` | [CLI.md](CLI.md) |
+| Sign in from a terminal, connect tools, pick the default model, check the connection | `virelo login`, `connect`, `status`, `test` | [VIRELO_CLI.md](VIRELO_CLI.md) |
 | Script Virelo itself (chat, files, search, jobs) | The Python SDK and `virelo` command line | [SDK.md](SDK.md) |
 
 ## How the pieces fit

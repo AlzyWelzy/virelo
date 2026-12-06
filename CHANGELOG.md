@@ -12,7 +12,7 @@ version they lead to.
 ### Added
 
 - `virelo login`, `connect TOOL`, `disconnect`, `models`, `model use`, `status`, `test`, `workspace list|create|use`,
-  `sessions`, `resume` and `cancel` (`docs/CLI.md`). The account key is kept in the system keychain like the
+  `sessions`, `resume` and `cancel` (`docs/VIRELO_CLI.md`). The account key is kept in the system keychain like the
   models key, with the private config file as the fallback, and no command prints a key. `connect TOOL` also
   knows `claude`, `vscode` (the variables the Virelo extension reads) and `roo` (the values for its settings
   panel). `disconnect TOOL` undoes a tool's setup and keeps backups. The SDK client reads a key that
