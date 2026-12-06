@@ -21,6 +21,8 @@ def test_built_specs_pass(cfg):
         assert hc["Binds"] == [f"/srv/virelo/projects/{PID}:/workspace:rw"]
         assert hc["ReadonlyRootfs"] and hc["CapDrop"] == ["ALL"] and not hc["Privileged"]
         assert s["User"] == "10001:10001"
+        # NetworkMode alone keeps it off the network; NetworkDisabled would also take away loopback under gVisor.
+        assert "NetworkDisabled" not in s and s["Labels"]["virelo.sandbox.spec"]
     assert sandbox_spec(cfg, PID, WID, network=False)["Cmd"] == ["sleep", "infinity"]
     assert "dnsfwd.py" in " ".join(sandbox_spec(cfg, PID, WID, network=True)["Cmd"])
     g = git_spec(cfg, PID, WID, read_only_project=True)

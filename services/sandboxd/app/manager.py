@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from app.config import Config
 from app.docker import Docker, DockerError, ExecStream
-from app.spec import LABEL, PolicyError, check_uuid, git_spec, sandbox_spec, validate_spec
+from app.spec import LABEL, SPEC_VERSION, PolicyError, check_uuid, git_spec, sandbox_spec, validate_spec
 
 log = logging.getLogger("sandboxd")
 
@@ -274,7 +274,11 @@ class Manager:
                 labels = info["Config"].get("Labels") or {}
                 if labels.get("virelo.workspace") != wid:
                     raise PolicyError("the project belongs to another workspace")
-                same = labels.get(f"{LABEL}.network") == want_net and labels.get(f"{LABEL}.image") == key
+                same = (
+                    labels.get(f"{LABEL}.network") == want_net
+                    and labels.get(f"{LABEL}.image") == key
+                    and labels.get(f"{LABEL}.spec") == SPEC_VERSION
+                )
                 if info["State"].get("Running") and same:
                     self.touch(name)
                     return self._status(info)  # type: ignore[return-value]

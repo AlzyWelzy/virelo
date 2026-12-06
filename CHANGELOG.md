@@ -45,6 +45,12 @@ version they lead to.
 
 - The sandbox daemon's terminal takes a working directory and extra environment variables.
 - The sandbox daemon has a relay endpoint for previews, limited by `SANDBOX_MAX_RELAYS` (default 64).
+
+### Fixed
+
+- Sandboxes without internet access had no loopback device under gVisor, so nothing in them could listen on or
+  connect to `127.0.0.1` (dev servers, and tests that start a local server). They now keep a private loopback
+  and are still off every network. Sandboxes made by an older sandbox daemon are recreated on their next use.
 - The Python SDK depends on `websockets` (for `virelo preview`).
 - Project variables can't be named `PROCS_ROOT`, `PROCS_DIR` or `PROCS_LOG_MAX`; the process helper uses them.
 - CI runs the sandbox daemon's tests.

@@ -48,6 +48,10 @@ def test_ensure_creates_locked_down_sandbox(client, docker, cfg):
     # Turning the network on recreates the container.
     r = client.post(f"/v1/projects/{PID}/sandbox", json={"workspace_id": WID, "network": True}, headers=H)
     assert r.json()["network"] == "egress" and len(docker.created) == 2
+    # So does a sandbox made by an older sandboxd (another spec version), on its next use.
+    docker.containers[name]["spec"]["Labels"]["virelo.sandbox.spec"] = "1"
+    client.post(f"/v1/projects/{PID}/sandbox", json={"workspace_id": WID, "network": True}, headers=H)
+    assert len(docker.created) == 3
 
 
 @pytest.mark.parametrize(
