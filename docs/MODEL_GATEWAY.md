@@ -39,6 +39,10 @@ accept (below).
   passed to the model as ordinary functions. When the model calls one, the reply carries the call's `namespace`
   again, so the client can route it. A name that clashes with another tool's is sent as
   `<namespace>__<name>`.
+- **Freeform tools** (`{"type": "custom", ...}`, such as Codex's `apply_patch`, whose argument is raw text that
+  may have to match a grammar) are passed to the model as functions with one string argument, `input`, and the
+  grammar in the description. The model's call comes back as a `custom_tool_call` with that text as `input`;
+  earlier calls and their outputs in the request are converted the same way.
 - **Tools that OpenAI runs on its own servers** (web search, file search, code interpreter, image generation,
   computer use, remote MCP) cannot run here. They are left out of the request instead of failing it, and a
   `tool_choice` that names one becomes `auto`. Client-side tools (functions) are unaffected.

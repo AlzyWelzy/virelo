@@ -56,6 +56,10 @@ version they lead to.
   that only OpenAI's servers can run are left out (`docs/MODEL_GATEWAY.md`, Responses API differences).
 - A Responses request that set `reasoning` without an effort (Codex sends `{"summary": "auto"}`) ran without
   the alias's default effort.
+- Codex's file-editing tool (`apply_patch`, a freeform tool) could not be used: the gateway now passes freeform
+  tools to the model as functions with one text argument and returns the call as a `custom_tool_call`, and
+  `virelo setup codex` gives Codex a catalog entry for the model, so Codex offers the tool and knows the
+  context window. Codex passed 3 of 3 test runs instead of 1 of 3.
 
 ## [0.2.0] - 2026-12-06
 

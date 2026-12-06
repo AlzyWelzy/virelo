@@ -8,7 +8,7 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 | --- | --- | --- |
 | Call the models from any OpenAI- or Anthropic-compatible client or SDK | The model gateway: `/v1` and `/anthropic` | [MODEL_GATEWAY.md](MODEL_GATEWAY.md) |
 | Give a person or a tool a key that can only use models | A **Models only** key, with model, endpoint, rate and token limits | [API_KEY_SECURITY.md](API_KEY_SECURITY.md) |
-| Use Claude Code, Codex, OpenCode, Kilo Code, Continue, Cline, Qwen Code, Aider, OpenHands or Roo Code | `virelo setup TOOL` | [CODING_TOOLS.md](CODING_TOOLS.md) |
+| Use Claude Code, Codex, OpenCode, Kilo Code, Continue, Cline, Qwen Code, Aider, OpenHands or Roo Code | `virelo setup TOOL` (Roo Code: its settings) | [CODING_TOOLS.md](CODING_TOOLS.md) |
 | Run an agent inside Zed, a JetBrains IDE, Neovim or Emacs | `virelo acp` (Agent Client Protocol) | [ACP.md](ACP.md) |
 | Get inline completion in VS Code | The Virelo extension (`.vsix` on each release) | [VSCODE.md](VSCODE.md) |
 | Serve a fast completion model next to the chat model | `sudo ./install.sh --autocomplete` (two GPUs) | [AUTOCOMPLETE.md](AUTOCOMPLETE.md) |

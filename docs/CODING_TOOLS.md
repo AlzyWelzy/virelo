@@ -76,6 +76,7 @@ in its own file); your own configuration is not changed:
 ```toml
 model = "virelo-coder"
 model_provider = "virelo"
+model_catalog_json = "/home/you/.codex/virelo-models.json"
 
 [model_providers.virelo]
 name = "Virelo"
@@ -88,7 +89,11 @@ args = ["connect", "--print-key"]
 ```
 
 (`auth` runs the command for the key; `env_key = "SOME_VARIABLE"` in the provider table is the alternative.)
-Codex warns that it has no metadata for `virelo-coder`; that is expected. Codex's web search is a tool that
+`virelo-models.json` is a one-model catalog for Codex: without it Codex treats `virelo-coder` as an unknown
+model, leaves out its file-editing tool (`apply_patch`) while still telling the model to use it, and assumes a
+much larger context window. The entry carries the context window the server reports for the alias and short
+instructions of Virelo's own (Codex requires some). With it, Codex passed 3 of 3 test runs instead of 1 of 3.
+Codex's web search is a tool that
 OpenAI runs on its own servers, so it is not available here: the gateway leaves it out of the request (see
 [MODEL_GATEWAY.md](MODEL_GATEWAY.md#responses-api-differences)).
 
@@ -198,6 +203,24 @@ openhands --override-with-envs
 OpenHands 1.16.0 from PyPI needs `authlib` installed next to it (`pip install openhands==1.16.0 authlib`); it
 imports it without declaring it.
 
+## Roo Code (VS Code)
+
+Roo Code is a VS Code extension with no command line, so `virelo setup` does not configure it. Set its API
+provider in Roo Code's settings:
+
+| Setting | Value |
+| --- | --- |
+| API Provider | OpenAI Compatible |
+| Base URL | `https://virelo.example.org/v1` |
+| API Key | `vk_...` (or the output of `virelo connect --print-key`) |
+| Model | `virelo-coder` |
+
+(The tests pass the same values through Roo Code's extension API: `apiProvider: "openai"`, `openAiBaseUrl`,
+`openAiApiKey`, `openAiModelId`.) Roo Code's repository was archived after 3.54.0 (May 2026), so it
+gets no more fixes, and 3.54.0 does not work in recent VS Code releases: in VS Code 1.149 it stops with "Could
+not find ripgrep binary", because VS Code moved the ripgrep binary it ships. The tests used VS Code 1.120.0,
+where it works.
+
 ## Editors with the Agent Client Protocol
 
 Zed, JetBrains IDEs, Neovim and Emacs can run Virelo's own agent instead: see [ACP.md](ACP.md). For inline
@@ -205,8 +228,6 @@ completion in VS Code, see [VSCODE.md](VSCODE.md).
 
 ## Tools not covered here
 
-- **Roo Code** has no command line to test it with, so it has not been tested; its OpenAI-compatible provider
-  takes the same base URL, key and model as Cline's.
 - **Cursor** and **Windsurf** are closed-source editors whose own agent and completion features run through
   their vendors' servers; see [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md#cursor-and-windsurf).
 
