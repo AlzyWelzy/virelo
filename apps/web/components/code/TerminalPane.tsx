@@ -11,7 +11,7 @@ import { IconRefresh } from "../icons";
 
 type State = "connecting" | "open" | "closed";
 
-export function TerminalPane({ projectId, visible }: { projectId: string; visible: boolean }) {
+export function TerminalPane({ projectId, session = null, visible }: { projectId: string; session?: string | null; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -63,7 +63,8 @@ export function TerminalPane({ projectId, visible }: { projectId: string; visibl
     setState("connecting");
     setMessage(null);
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${window.location.host}/api/code/projects/${projectId}/terminal?cols=${t.cols}&rows=${t.rows}`);
+    const sq = session ? `&session=${encodeURIComponent(session)}` : "";
+    const ws = new WebSocket(`${proto}://${window.location.host}/api/code/projects/${projectId}/terminal?cols=${t.cols}&rows=${t.rows}${sq}`);
     ws.binaryType = "arraybuffer";
     sock.current = ws;
     const enc = new TextEncoder();
@@ -100,7 +101,7 @@ export function TerminalPane({ projectId, visible }: { projectId: string; visibl
       ws.onclose = null;
       ws.close();
     };
-  }, [projectId, attempt]);
+  }, [projectId, session, attempt]);
 
   useEffect(() => {
     if (visible) {

@@ -48,7 +48,7 @@ status=0
 docker run --rm --user "$(id -u):$(id -g)" --env-file "$out/key.env" -e VIRELO_LIVE_BASE_URL="$url" \
   -e VIRELO_LIVE_CHAT="${VIRELO_LIVE_CHAT:-1}" -e VIRELO_LIVE_SEARCH="${VIRELO_LIVE_SEARCH:-1}" \
   -v "$sdk/tests:/tests:ro" -w /tmp "$tag" \
-  python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto -rs /tests/test_live.py /tests/test_coding_live.py "$@" \
+  python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function -rs /tests/test_live.py /tests/test_coding_live.py "$@" \
   2>&1 | sed "s/$key/[key]/g" | tee "$out/run.log"
 status=${PIPESTATUS[0]}
 rm -f "$out/key.env"

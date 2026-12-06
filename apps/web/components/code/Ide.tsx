@@ -4,14 +4,16 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useApp, useRouteWorkspace } from "@/lib/app-context";
 import {
   changeLabel,
   encodePath,
+  inSession,
   languageFor,
   type CodeProject,
+  type CodeSession,
   type CommandResult,
   type FileContent,
   type GitBranches,
@@ -23,7 +25,7 @@ import {
 } from "@/lib/coding";
 import { relativeTime } from "@/lib/format";
 import { useJobStream } from "@/lib/jobs";
-import { canManage, canWrite, type Conversation, type Workspace } from "@/lib/types";
+import { canManage, canWrite, isActiveRun, type Conversation, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import {
   IconChat,
@@ -45,6 +47,7 @@ import {
 import { Alert, ConfirmDialog, Dialog, DropdownMenu, EmptyState, ErrorState, Field, LoadingState, SubmitButton, Tabs } from "../ui";
 import { GitHubDialog } from "./GitHubDialog";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
+import { ArchivedSession, ideUrl, NewSessionDialog, SessionBar, SessionsPanel } from "./Sessions";
 
 // Monaco and xterm touch the DOM when loaded: client only.
 const CodeEditor = dynamic(() => import("./Editor").then((m) => m.CodeEditor), { ssr: false, loading: () => <LoadingState label="Loading editor…" /> });
@@ -213,8 +216,10 @@ function PathDialog({ open, title, label, initial, submitLabel, onClose, onSubmi
 
 /* ------------------------------------------------------------------ side panels */
 
-function ChangesPanel({ project, status, branches, writable, onRefresh, onOpenDiff }: {
+function ChangesPanel({ project, session, status, branches, writable, onRefresh, onOpenDiff }: {
   project: CodeProject;
+  /** In a session the branch is the session's own: switching or making branches is refused. */
+  session: string | null;
   status: GitStatus | null;
   branches: GitBranches | null;
   writable: boolean;
@@ -231,7 +236,7 @@ function ChangesPanel({ project, status, branches, writable, onRefresh, onOpenDi
     setBusy(true);
     setError(null);
     try {
-      await api(`/code/projects/${project.id}/git/commit`, { body: { message } });
+      await api(inSession(`/code/projects/${project.id}/git/commit`, session), { body: { message } });
       setMessage("");
       onRefresh();
     } catch (err) {
@@ -256,7 +261,7 @@ function ChangesPanel({ project, status, branches, writable, onRefresh, onOpenDi
     <div className="flex flex-col gap-3 p-2">
       <div className="flex items-center gap-2">
         <IconGitBranch size={14} className="text-muted" />
-        {writable && branches ? (
+        {writable && branches && !session ? (
           <select className="select select-sm min-w-0 flex-1" aria-label="Current branch" value={branches.current} onChange={(e) => switchTo(e.target.value)}>
             {branches.branches.map((b) => (
               <option key={b} value={b}>
@@ -267,7 +272,7 @@ function ChangesPanel({ project, status, branches, writable, onRefresh, onOpenDi
         ) : (
           <span className="truncate text-sm font-medium">{status.branch}</span>
         )}
-        {writable ? (
+        {writable && !session ? (
           <button type="button" className="icon-btn size-7" onClick={() => setNewBranch(true)} aria-label="New branch" title="New branch">
             <IconPlus size={14} />
           </button>
@@ -318,7 +323,7 @@ function ChangesPanel({ project, status, branches, writable, onRefresh, onOpenDi
   );
 }
 
-function SearchPanel({ projectId, onOpen }: { projectId: string; onOpen: (path: string, line: number) => void }) {
+function SearchPanel({ projectId, session, onOpen }: { projectId: string; session: string | null; onOpen: (path: string, line: number) => void }) {
   const [q, setQ] = useState("");
   const [res, setRes] = useState<SearchResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -329,7 +334,7 @@ function SearchPanel({ projectId, onOpen }: { projectId: string; onOpen: (path: 
     setBusy(true);
     setError(null);
     try {
-      setRes(await api<SearchResult>(`/code/projects/${projectId}/search`, { body: { query: q, ignore_case: true } }));
+      setRes(await api<SearchResult>(inSession(`/code/projects/${projectId}/search`, session), { body: { query: q, ignore_case: true } }));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -373,7 +378,7 @@ function SearchPanel({ projectId, onOpen }: { projectId: string; onOpen: (path: 
 
 /* ------------------------------------------------------------------ bottom panels */
 
-function RunPanel({ project, writable }: { project: CodeProject; writable: boolean }) {
+function RunPanel({ project, session, writable }: { project: CodeProject; session: string | null; writable: boolean }) {
   const [command, setCommand] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -383,7 +388,7 @@ function RunPanel({ project, writable }: { project: CodeProject; writable: boole
     setBusy(true);
     setError(null);
     try {
-      const r = await api<CommandResult>(`/code/projects/${project.id}/run`, { body: { command, timeout_s: 300 } });
+      const r = await api<CommandResult>(inSession(`/code/projects/${project.id}/run`, session), { body: { command, timeout_s: 300 } });
       setResult({ ...r, command });
     } catch (err) {
       setError(errorMessage(err));
@@ -419,18 +424,18 @@ function RunPanel({ project, writable }: { project: CodeProject; writable: boole
   );
 }
 
-function HistoryPanel({ projectId, version }: { projectId: string; version: number }) {
+function HistoryPanel({ projectId, session, version }: { projectId: string; session: string | null; version: number }) {
   const [log, setLog] = useState<GitCommit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    api<GitCommit[]>(`/code/projects/${projectId}/git/log?limit=50`)
+    api<GitCommit[]>(inSession(`/code/projects/${projectId}/git/log?limit=50`, session))
       .then((l) => live && setLog(l))
       .catch((e) => live && setError(errorMessage(e)));
     return () => {
       live = false;
     };
-  }, [projectId, version]);
+  }, [projectId, session, version]);
   if (error) return <Alert kind="danger" className="m-2">{error}</Alert>;
   if (!log) return <LoadingState label="Loading history…" />;
   if (!log.length) return <p className="p-3 text-sm text-muted">No commits yet.</p>;
@@ -451,7 +456,7 @@ function HistoryPanel({ projectId, version }: { projectId: string; version: numb
 
 /* ------------------------------------------------------------------ the IDE */
 
-function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
+function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: string; sessionId: string | null }) {
   const app = useApp();
   const router = useRouter();
   const [project, setProject] = useState<CodeProject | null>(null);
@@ -461,7 +466,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   const [openDirs, setOpenDirs] = useState<Set<string>>(new Set());
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [side, setSide] = useState<"files" | "changes" | "search">("files");
+  const [side, setSide] = useState<"files" | "changes" | "search" | "sessions">("files");
   const [bottom, setBottom] = useState<"terminal" | "run" | "history" | null>(null);
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [status, setStatus] = useState<GitStatus | null>(null);
@@ -473,10 +478,14 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   const [deleting, setDeleting] = useState<Node | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
+  const [session, setSession] = useState<CodeSession | null>(null);
+  const [sessionError, setSessionError] = useState<{ message: string; status: number } | null>(null);
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const S = useCallback((path: string) => inSession(path, sessionId), [sessionId]);
 
   const role = project?.role ?? ws.role;
   const writable = canWrite(role);
-  const ready = project?.status === "ready";
+  const ready = project?.status === "ready" && (!sessionId || session?.status === "active");
 
   const loadProject = useCallback(async () => {
     try {
@@ -490,24 +499,24 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   const loadTree = useCallback(async () => {
     setTreeError(null);
     try {
-      setTree(await api<Tree>(`/code/projects/${projectId}/tree?depth=8`));
+      setTree(await api<Tree>(S(`/code/projects/${projectId}/tree?depth=8`)));
     } catch (e) {
       setTreeError(errorMessage(e));
     }
-  }, [projectId]);
+  }, [projectId, S]);
 
   const loadGit = useCallback(async () => {
     try {
       const [s, b] = await Promise.all([
-        api<GitStatus>(`/code/projects/${projectId}/git/status`),
-        api<GitBranches>(`/code/projects/${projectId}/git/branches`).catch(() => null),
+        api<GitStatus>(S(`/code/projects/${projectId}/git/status`)),
+        api<GitBranches>(S(`/code/projects/${projectId}/git/branches`)).catch(() => null),
       ]);
       setStatus(s);
       setBranches(b);
     } catch (e) {
       setNotice({ kind: "danger", text: errorMessage(e) });
     }
-  }, [projectId]);
+  }, [projectId, S]);
 
   const refreshAll = useCallback(() => {
     loadTree();
@@ -518,6 +527,40 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   useEffect(() => {
     loadProject();
   }, [loadProject]);
+
+  const loadSession = useCallback(
+    async (fresh?: CodeSession) => {
+      if (!sessionId) return;
+      if (fresh) {
+        setSession((s) => (s ? { ...s, ...fresh } : fresh));
+        return;
+      }
+      try {
+        setSession(await api<CodeSession>(`/code/sessions/${sessionId}`));
+        setSessionError(null);
+      } catch (e) {
+        setSessionError({ message: errorMessage(e), status: e instanceof ApiError ? e.status : 0 });
+      }
+    },
+    [sessionId],
+  );
+  useEffect(() => {
+    loadSession();
+  }, [loadSession]);
+  // While the agent works, follow its state; when a turn ends, show the files it left.
+  const agentWorking = !!session?.latest_run && isActiveRun(session.latest_run.status);
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (wasWorking.current && !agentWorking) {
+      loadTree();
+      loadGit();
+      setVersion((v) => v + 1);
+    }
+    wasWorking.current = agentWorking;
+    if (!agentWorking) return;
+    const t = window.setInterval(() => loadSession(), 4000);
+    return () => window.clearInterval(t);
+  }, [agentWorking, loadSession, loadTree, loadGit]);
   useEffect(() => {
     if (ready) refreshAll();
   }, [ready, refreshAll]);
@@ -539,7 +582,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         return;
       }
       try {
-        const f = await api<FileContent>(`/code/projects/${projectId}/file?path=${encodePath(path)}`);
+        const f = await api<FileContent>(S(`/code/projects/${projectId}/file?path=${encodePath(path)}`));
         const content = f.content ?? "";
         setTabs((ts) => [...ts, { kind: "file", path, content, saved: content, sha256: f.sha256, binary: f.binary, truncated: f.truncated, line }]);
         setActiveKey(key);
@@ -547,15 +590,15 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         setNotice({ kind: "danger", text: errorMessage(e) });
       }
     },
-    [tabs, projectId],
+    [tabs, projectId, S],
   );
 
   const openDiff = useCallback(
     async (path: string) => {
       try {
         const [head, cur] = await Promise.all([
-          api<{ exists: boolean; content: string }>(`/code/projects/${projectId}/git/show?path=${encodePath(path)}`),
-          api<FileContent>(`/code/projects/${projectId}/file?path=${encodePath(path)}`).catch(() => null),
+          api<{ exists: boolean; content: string }>(S(`/code/projects/${projectId}/git/show?path=${encodePath(path)}`)),
+          api<FileContent>(S(`/code/projects/${projectId}/file?path=${encodePath(path)}`)).catch(() => null),
         ]);
         const tab: DiffTab = { kind: "diff", path, original: head.exists ? head.content : "", modified: cur?.content ?? "" };
         setTabs((ts) => [...ts.filter((t) => tabKey(t) !== tabKey(tab)), tab]);
@@ -564,7 +607,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         setNotice({ kind: "danger", text: errorMessage(e) });
       }
     },
-    [projectId],
+    [projectId, S],
   );
 
   const closeTab = (key: string) => {
@@ -582,7 +625,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
       if (!t || t.kind !== "file" || !writable || t.binary || t.truncated) return;
       setSaving(true);
       try {
-        const res = await api<{ sha256: string }>(`/code/projects/${projectId}/file`, {
+        const res = await api<{ sha256: string }>(S(`/code/projects/${projectId}/file`), {
           method: "PUT",
           body: { path: t.path, content: t.content, expect_sha256: overwrite ? "" : (t.sha256 ?? "") },
         });
@@ -609,7 +652,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         setSaving(false);
       }
     },
-    [active, writable, projectId, loadGit],
+    [active, writable, projectId, loadGit, S],
   );
 
   const onTreeAction = (a: "rename" | "delete" | "newfile" | "newfolder", n: Node) => {
@@ -621,14 +664,14 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   const submitPath = async (value: string) => {
     if (!pathDialog) return;
     if (pathDialog.mode === "newfile") {
-      await api(`/code/projects/${projectId}/file`, { method: "PUT", body: { path: value, content: "", create_only: true } });
+      await api(S(`/code/projects/${projectId}/file`), { method: "PUT", body: { path: value, content: "", create_only: true } });
       await loadTree();
       openFile(value);
     } else if (pathDialog.mode === "newfolder") {
-      await api(`/code/projects/${projectId}/mkdir`, { body: { path: value } });
+      await api(S(`/code/projects/${projectId}/mkdir`), { body: { path: value } });
       await loadTree();
     } else if (pathDialog.from) {
-      await api(`/code/projects/${projectId}/move`, { body: { src: pathDialog.from, dst: value } });
+      await api(S(`/code/projects/${projectId}/move`), { body: { src: pathDialog.from, dst: value } });
       const from = pathDialog.from;
       setTabs((ts) => ts.filter((t) => t.path !== from && !t.path.startsWith(`${from}/`)));
       await loadTree();
@@ -675,11 +718,34 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
     );
   }
   if (!project) return <LoadingState label="Opening project…" className="flex-1" />;
+  if (sessionId && sessionError) {
+    return sessionError.status === 404 ? (
+      <EmptyState className="flex-1" icon={<IconCode size={22} />} title="Session not found" action={<Link href={ideUrl(ws.id, projectId)} className="btn btn-primary">Back to {project.name}</Link>}>
+        It may have been deleted.
+      </EmptyState>
+    ) : (
+      <ErrorState title="Couldn't open the session" message={sessionError.message} onRetry={() => loadSession()} className="m-6" />
+    );
+  }
+  if (sessionId && !session) return <LoadingState label="Opening session…" className="flex-1" />;
 
   const header = (
-    <TopBar title={<span className="flex items-center gap-2"><Link href={`/w/${ws.id}/code`} className="text-muted no-underline hover:underline">Code</Link><span className="text-muted">/</span>{project.name}</span>}>
+    <TopBar
+      title={
+        <span className="flex items-center gap-2">
+          <Link href={`/w/${ws.id}/code`} className="text-muted no-underline hover:underline">Code</Link>
+          <span className="text-muted">/</span>
+          {session ? <Link href={ideUrl(ws.id, projectId)} className="no-underline hover:underline">{project.name}</Link> : project.name}
+        </span>
+      }
+    >
       {!writable ? <span className="badge">View only</span> : null}
-      {ready && writable ? (
+      {ready && writable && !session ? (
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setNewSessionOpen(true)} title="Give an agent its own branch and copy of the files">
+          <IconPlus size={15} /> <span className="hidden sm:inline">New session</span>
+        </button>
+      ) : null}
+      {ready && writable && !session ? (
         <button type="button" className="btn btn-secondary btn-sm" onClick={askCoder} title="Start a conversation with this project attached">
           <IconChat size={15} /> <span className="hidden sm:inline">Ask the coder</span>
         </button>
@@ -717,9 +783,42 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         onSaved={setProject}
         onDeleted={() => router.push(`/w/${ws.id}/code`)}
       />
+      <NewSessionDialog
+        open={newSessionOpen}
+        projectId={projectId}
+        branches={session ? null : branches}
+        onClose={() => setNewSessionOpen(false)}
+        onCreated={(s) => router.push(ideUrl(ws.id, projectId, s.id))}
+      />
       <GitHubDialog open={githubOpen} project={project} writable={writable} branch={branches?.current ?? status?.branch ?? ""} onClose={() => setGithubOpen(false)} onProjectChange={setProject} />
     </>
   );
+
+  const sessionBar = session ? (
+    <SessionBar
+      session={session}
+      workspaceId={ws.id}
+      writable={writable}
+      onChanged={(s) => loadSession(s)}
+      onFilesChanged={() => {
+        setTabs([]);
+        setActiveKey(null);
+        refreshAll();
+        loadSession();
+      }}
+      onGone={(to) => router.push(to)}
+    />
+  ) : null;
+
+  if (session && session.status !== "active") {
+    return (
+      <>
+        {header}
+        <ArchivedSession session={session} workspaceId={ws.id} writable={writable} onChanged={() => loadSession()} />
+        {dialogs}
+      </>
+    );
+  }
 
   if (!ready) {
     return (
@@ -744,6 +843,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   return (
     <>
       {header}
+      {sessionBar}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="flex max-h-72 w-full shrink-0 flex-col border-b border-border md:max-h-none md:w-64 md:border-b-0 md:border-r" aria-label="Project explorer">
           <div className="flex items-center gap-1 border-b border-border px-2 py-1">
@@ -756,6 +856,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
                 { value: "files", label: "Files" },
                 { value: "changes", label: <>Changes{status?.files.length ? ` (${status.files.length})` : ""}</> },
                 { value: "search", label: "Search" },
+                { value: "sessions", label: "Sessions" },
               ]}
             />
           </div>
@@ -805,9 +906,11 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
                 {tree?.truncated ? <p className="p-2 text-xs text-muted">Large project: not every file is listed.</p> : null}
               </div>
             ) : side === "changes" ? (
-              <ChangesPanel project={project} status={status} branches={branches} writable={writable} onRefresh={refreshAll} onOpenDiff={openDiff} />
+              <ChangesPanel project={project} session={sessionId} status={status} branches={branches} writable={writable} onRefresh={refreshAll} onOpenDiff={openDiff} />
+            ) : side === "search" ? (
+              <SearchPanel projectId={projectId} session={sessionId} onOpen={(p, l) => openFile(p, l)} />
             ) : (
-              <SearchPanel projectId={projectId} onOpen={(p, l) => openFile(p, l)} />
+              <SessionsPanel workspaceId={ws.id} projectId={projectId} current={sessionId} writable={writable} onNew={() => setNewSessionOpen(true)} />
             )}
           </div>
         </aside>
@@ -900,11 +1003,11 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
           <div className={bottom ? "h-64 shrink-0 border-t border-border" : "hidden"}>
             {terminalOpened && writable ? (
               <div className={bottom === "terminal" ? "h-full" : "hidden"}>
-                <TerminalPane projectId={projectId} visible={bottom === "terminal"} />
+                <TerminalPane projectId={projectId} session={sessionId} visible={bottom === "terminal"} />
               </div>
             ) : null}
-            {bottom === "run" ? <RunPanel project={project} writable={writable} /> : null}
-            {bottom === "history" ? <HistoryPanel projectId={projectId} version={version} /> : null}
+            {bottom === "run" ? <RunPanel project={project} session={sessionId} writable={writable} /> : null}
+            {bottom === "history" ? <HistoryPanel projectId={projectId} session={sessionId} version={version} /> : null}
           </div>
         </section>
       </div>
@@ -926,7 +1029,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
         confirmLabel="Delete"
         onConfirm={async () => {
           if (!deleting) return;
-          await api(`/code/projects/${projectId}/file?path=${encodePath(deleting.path)}&recursive=${deleting.type === "dir"}`, { method: "DELETE" });
+          await api(S(`/code/projects/${projectId}/file?path=${encodePath(deleting.path)}&recursive=${deleting.type === "dir"}`), { method: "DELETE" });
           const p = deleting.path;
           setTabs((ts) => ts.filter((t) => t.path !== p && !t.path.startsWith(`${p}/`)));
           refreshAll();
@@ -939,7 +1042,7 @@ function IdeView({ ws, projectId }: { ws: Workspace; projectId: string }) {
   );
 }
 
-export function Ide({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+export function Ide({ workspaceId, projectId, sessionId = null }: { workspaceId: string; projectId: string; sessionId?: string | null }) {
   const ws = useRouteWorkspace(workspaceId);
   if (!ws) {
     return (
@@ -951,5 +1054,5 @@ export function Ide({ workspaceId, projectId }: { workspaceId: string; projectId
       </>
     );
   }
-  return <IdeView key={`${ws.id}:${projectId}`} ws={ws} projectId={projectId} />;
+  return <IdeView key={`${ws.id}:${projectId}:${sessionId ?? ""}`} ws={ws} projectId={projectId} sessionId={sessionId} />;
 }

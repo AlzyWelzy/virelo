@@ -5,20 +5,29 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "@/lib/api";
 import type { CodeProject } from "@/lib/coding";
-import { IconCode } from "../icons";
+import { IconCode, IconGitBranch } from "../icons";
 import { DropdownMenu } from "../ui";
 
-/** Chat header control: attach a code project to the conversation, so the coder specialist works on it. */
+type SessionRef = { id: string; title: string; branch: string; status: "active" | "archived" };
+
+/** Chat header control: attach a code project to the conversation, so the coder specialist works on it. A coding
+ * session's conversation stays on its project: it shows the session and links to it in the IDE instead. */
 export function ProjectAttach({ conversationId, workspaceId, writable }: { conversationId: string; workspaceId: string; writable: boolean }) {
   const [project, setProject] = useState<CodeProject | null>(null);
+  const [session, setSession] = useState<SessionRef | null>(null);
   const [projects, setProjects] = useState<CodeProject[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
     setProject(null);
-    api<{ project: CodeProject | null }>(`/conversations/${conversationId}/project`)
-      .then((r) => live && setProject(r.project))
+    setSession(null);
+    api<{ project: CodeProject | null; session: SessionRef | null }>(`/conversations/${conversationId}/project`)
+      .then((r) => {
+        if (!live) return;
+        setProject(r.project);
+        setSession(r.session);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -43,6 +52,17 @@ export function ProjectAttach({ conversationId, workspaceId, writable }: { conve
     }
   };
 
+  if (project && session) {
+    return (
+      <Link
+        href={`/w/${workspaceId}/code/${project.id}?session=${encodeURIComponent(session.id)}`}
+        className="btn btn-sm btn-secondary max-w-56 no-underline"
+        title={`Coding session on ${project.name}, branch ${session.branch}${session.status === "archived" ? " (archived)" : ""}. Open it in the IDE.`}
+      >
+        <IconGitBranch size={14} /> <span className="hidden truncate sm:inline">{project.name}: {session.branch}</span>
+      </Link>
+    );
+  }
   if (!writable && !project) return null;
   const label = project ? project.name : "Attach project";
   return (
