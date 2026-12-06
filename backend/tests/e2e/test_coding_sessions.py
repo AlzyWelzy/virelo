@@ -128,7 +128,7 @@ def test_sessions(setup):  # noqa: F811
         alice, pid, sid, 'echo "token=$API_TOKEN greeting=$GREETING"; test "$API_TOKEN" = s3cret-v4lue'
     )
     assert res["exit_code"] == 0 and "token=**** greeting=hello-there" in res["stdout"], res
-    out = asyncio.run(terminal(alice, pid, sid, 'echo "$((6*7))-$GREETING"; pwd\n', "worktrees"))
+    out = asyncio.run(terminal(alice, pid, sid, 'echo "$((6*7))-$GREETING"\n', "42-hello-there"))
     assert "42-hello-there" in out and f"/workspace/.git/virelo/worktrees/{sid}" in out, out
 
     # Changes since the session started, and a checkpoint to come back to.
