@@ -7,6 +7,7 @@ No model server or database: FunctionModel scripts the model, and the database a
 from __future__ import annotations
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -290,3 +291,44 @@ def test_usage_limits_are_fixed():
     # The sub-agent budget is code, not configuration a prompt could change.
     assert UsageLimits(request_limit=specialists.SPECIALIST_REQUESTS).request_limit == 12
     assert specialists.delegate.durable is False
+    # The coder gets more steps only when it works on a code project.
+    plain, project = SimpleNamespace(project_id=None), SimpleNamespace(project_id=uuid.uuid4())
+    assert (
+        specialists.budget("coder", project).request_limit,
+        specialists.budget("coder", project).tool_calls_limit,
+    ) == (24, 32)
+    assert specialists.budget("coder", plain).request_limit == 12
+    assert specialists.budget("researcher", project).tool_calls_limit == 16
+
+
+def test_compact_history_leaves_out_old_tool_outputs():
+    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
+
+    msgs = [ModelRequest(parts=[UserPromptPart(content="task")])]
+    for i in range(10):
+        msgs.append(
+            ModelResponse(
+                parts=[ToolCallPart(tool_name="read_file", args={"path": f"f{i}"}, tool_call_id=f"c{i}")]
+            )
+        )
+        msgs.append(
+            ModelRequest(
+                parts=[ToolReturnPart(tool_name="read_file", content="x" * 20_000, tool_call_id=f"c{i}")]
+            )
+        )
+    out = specialists.compact_history(msgs)
+    returns = [
+        p for m in out if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)
+    ]
+    assert [p.tool_call_id for p in returns] == [f"c{i}" for i in range(10)]  # still paired with their calls
+    left_out = [
+        p for p in returns if str(p.content).startswith("[Earlier output of read_file (20000 characters)")
+    ]
+    assert 0 < len(left_out) <= 6 and returns[0] in left_out
+    assert all(p.content == "x" * 20_000 for p in returns[-specialists.KEEP_RECENT_OUTPUTS :])
+    total = sum(len(str(p.content)) for p in returns)
+    assert total <= specialists.MAX_HISTORY_CHARS
+    # A short history is not touched.
+    short = msgs[:3]
+    short[2].parts[0].content = "small"
+    assert specialists.compact_history(short) is short and short[2].parts[0].content == "small"

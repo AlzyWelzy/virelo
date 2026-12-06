@@ -51,6 +51,11 @@ version they lead to.
 
 ### Changed
 
+- The `coder` specialist gets 24 model requests and 32 tool calls per delegation when it works on a code
+  project (other delegations keep 12 and 16), and the supervisor is told to delegate again when the coder stops
+  before the task is done. A team's task agent could run out of steps while applying review notes.
+- A delegated run whose history grows past about 120,000 characters leaves out the oldest large tool outputs
+  (the latest 4 are kept whole), so long runs stay within the model's context.
 - `code_sessions (id, workspace_id)` is unique, so a team's sessions can be required to be in the team's
   workspace (composite foreign keys).
 - Job hooks that run when a job ends can tell which job ended (`ending_job_id()`).
