@@ -56,6 +56,13 @@ version they lead to.
 - `restore.sh` installs `restic` when it is missing, so restoring onto a new machine needs no extra step
   (`install.sh` installs it too). `docs/DISASTER_RECOVERY.md` now says that an SFTP off-site repository also
   needs root's SSH key on the new machine.
+- An update that changed a mounted configuration file (Prometheus's scrape list, alert rules, the SearXNG,
+  Loki, Tempo or Traefik-side settings) left the running service on the old file, because Docker Compose
+  recreates containers only when their compose definition changes. `stack.sh up` (so `update.sh`,
+  `restore.sh` and the boot service) and `install.sh` now restart every service with a mounted file newer
+  than its container's start. The installer no longer rewrites settings files whose values did not change.
+- Temporal's server metrics were never exposed, so the `temporal` Prometheus target was always down. The
+  server now serves them on the internal network.
 
 ## [0.1.0] - 2026-12-05
 

@@ -30,6 +30,11 @@ for v in '"quoted"' "'single'" '"' "it's" 'plain'; do
   kv_set "$f" RT "$v"; t_eq "$v" "$(kv_get "$f" RT)" "kv_set/kv_get round-trip of $v"
 done
 t_eq 'c d' "$(kv_unquote "'c d'")" "kv_unquote"
+# Setting a value it already has leaves the file untouched (its mtime tells restart_stale_mounts it changed).
+kv_set "$f" SAME 'x y'; touch -d '2001-01-01' "$f"; kv_set "$f" SAME 'x y'
+t_eq 2001 "$(date -r "$f" +%Y)" "kv_set leaves an unchanged file alone"
+kv_set "$f" SAME 'z'
+t_not "kv_set writes a changed value" test "$(date -r "$f" +%Y)" = 2001
 # The backup manifest's version: git refuses a checkout owned by someone else when run as root; the release
 # tag or the package version stand in when git cannot tell.
 git() { return 128; }

@@ -247,6 +247,8 @@ services:
       DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig/virelo.yaml
       BIND_ON_IP: 0.0.0.0
       TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
+      # Server metrics for Prometheus (job temporal), on the internal network only.
+      PROMETHEUS_ENDPOINT: 0.0.0.0:9090
     volumes: ["./infrastructure/temporal/dynamicconfig:/etc/temporal/dynamicconfig:ro"]
     networks: [backend]
     healthcheck:
