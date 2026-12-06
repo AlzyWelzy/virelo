@@ -45,5 +45,54 @@ with the inline-suggestion commit command (what Tab runs), including a name only
 
 ## Coding tools and IDE clients
 
-Not yet tested. Each tool will be added here with its version, the configuration used, and what worked and what
-did not, after it has been run in a throwaway container against a real server.
+Each tool ran in a throwaway container on the reference server (gpt-oss-20b behind `virelo-coder`), through
+the public route, with the configuration `virelo setup` writes ([CODING_TOOLS.md](CODING_TOOLS.md)); Roo Code
+ran inside VS Code with the settings in its section there. The task, the same for every tool: fix the two bugs
+in a small Python file so that its tests pass, without changing the tests. A run passes when, after the tool
+exits, the tests pass and the test file is unchanged. Command: `VIRELO_CLIENTS_RUNS=3
+infrastructure/tests/clients/clients.sh` ([CODING_TOOLS.md](CODING_TOOLS.md#testing-them-yourself)), 2026-12-06.
+
+| Tool | Version | Protocol | Passed | Gateway log over all runs (requests, tool calls, tokens in + out) |
+| --- | --- | --- | --- | --- |
+| Claude Code | 2.1.337 | Anthropic Messages | 3 of 3 | 28 requests, 24 tool calls, 308,682 + 3,179 |
+| Codex CLI | 0.174.0 | OpenAI Responses | 3 of 3 | 25 requests, 22 tool calls, 118,067 + 2,007 |
+| OpenCode | 1.19.6 | OpenAI Chat Completions | 2 of 3 | 21 requests, 15 tool calls, 122,456 + 1,305 |
+| Kilo Code CLI | 7.8.40 | OpenAI Chat Completions | 3 of 3 | 20 requests, 17 tool calls, 270,627 + 1,006 |
+| Continue CLI | 1.5.47 | OpenAI Chat Completions | 3 of 3 | 21 requests, 18 tool calls, 41,305 + 1,876 |
+| Cline CLI | 3.0.76 | OpenAI Chat Completions | 3 of 3 | 31 requests, 27 tool calls, 107,780 + 2,510 |
+| Qwen Code | 0.29.4 | OpenAI Chat Completions | 3 of 3 | 35 requests, 29 tool calls, 392,551 + 3,186 |
+| Aider | 0.86.2 | OpenAI Chat Completions | 3 of 3 | 6 requests, 0 tool calls (Aider edits by text blocks), 5,688 + 19,224 |
+| OpenHands CLI | 1.16.0 | OpenAI Chat Completions | 3 of 3 | 34 requests, 27 tool calls, 496,058 + 5,710 |
+| Roo Code (VS Code 1.120.0) | 3.54.0 | OpenAI Chat Completions | 2 of 2 | 24 requests, 22 tool calls, 225,219 + 3,316 |
+
+Every request was answered with status 200 and recorded with the tool's own client name. Notes:
+
+- **Codex**: the first full run passed 1 of 3. The model called `apply_patch`, which Codex had not offered,
+  because Codex has no metadata for an unknown model and leaves the tool out while its instructions still
+  mention it. Since then, `virelo setup codex` gives Codex a one-model catalog entry (so it offers
+  `apply_patch` and knows the context window), and the gateway sends Codex's freeform tools to the model as
+  functions ([MODEL_GATEWAY.md](MODEL_GATEWAY.md#responses-api-differences)). The row above is the run after
+  that change.
+- **OpenCode**: in the failed run the model read the test file and ended its turn without changing anything.
+  That is the model, not the configuration; the other two runs passed.
+- **Aider** and **Qwen Code** commit their change themselves (Aider every time, Qwen Code in one run).
+- **Continue**: with `--verbose`, Continue 1.5.47 writes the API key into its log file
+  (`~/.continue/logs/cn.log`), so the test harness does not use that flag.
+- **Roo Code**: tested through its extension API in VS Code 1.120.0, headless. In the first full run Roo Code
+  finished the task in each run, but the harness waited for an event that Roo Code does not send without a
+  person at the window; the row above is the run after the harness was fixed. Roo Code 3.54.0 is the last
+  release (the project is archived) and does not start tasks in VS Code 1.149 ("Could not find ripgrep binary").
+
+Results depend on the model as much as on the tool: these are for gpt-oss-20b on a small task, not a measure of
+the tools in general.
+
+## Cursor and Windsurf
+
+Not supported, and not tested:
+
+- **Cursor** is closed source. Its documentation for custom OpenAI-compatible endpoints could not be checked
+  (the pages redirected elsewhere when this was written), so nothing is claimed about it.
+- **Windsurf** is now Devin Desktop. Its documentation describes custom model endpoints only for air-gapped
+  federal deployments, not for individual users.
+
+Both editors' own agent and completion features run through their vendors' servers.

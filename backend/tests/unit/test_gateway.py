@@ -15,6 +15,7 @@ import pytest
 from virelo.gateway import aliases as A
 from virelo.gateway import app as G
 from virelo.gateway import fim
+from virelo.gateway import responses_compat as RC
 from virelo.gateway.keys import AuthError, KeyContext, key_from_headers
 from virelo.gateway.metering import Meter, SSESplitter, observe_json, process_event, rename_model
 from virelo.gateway.scheduler import Busy, PriorityLimiter
@@ -319,6 +320,20 @@ def gw(monkeypatch):
     def upstream(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content)
         seen.append({"path": req.url.path, "body": body, "auth": req.headers.get("authorization")})
+        if req.url.path.endswith("/responses"):  # the model calls the last tool it was given
+            call = {
+                "type": "function_call",
+                "call_id": "c1",
+                "name": body["tools"][-1]["name"],
+                "arguments": "{}",
+            }
+            done = {"id": "resp_1", "model": body["model"], "status": "completed", "output": [call],
+                    "usage": {"input_tokens": 9, "output_tokens": 2}}  # fmt: skip
+            if body.get("stream"):
+                raw = sse({"type": "response.output_item.added", "item": call},
+                          {"type": "response.completed", "response": done}, event="typed")  # fmt: skip
+                return httpx.Response(200, stream=Chunks(raw), headers={"content-type": "text/event-stream"})
+            return httpx.Response(200, json=done)
         if req.url.path.endswith("/completions") and "prompt" in body:
             return httpx.Response(200, json={"model": body["model"], "choices": [{"text": "a, b)", "finish_reason": "stop"}],
                                              "usage": {"prompt_tokens": 20, "completion_tokens": 3}})  # fmt: skip
@@ -444,3 +459,145 @@ async def test_priority_header_only_lowers(gw):
                       json={"model": "virelo-coder", "messages": []})  # fmt: skip
     await asyncio.sleep(0)
     assert [x["priority"] for x in recorded[-2:]] == [1, 3]
+
+
+# ---------------------------------------------------------------------------- Responses features vLLM lacks
+
+NAMESPACED = {
+    "type": "namespace",
+    "name": "multi_agent_v1",
+    "description": "Sub-agents",
+    "tools": [
+        {"type": "function", "name": "spawn_agent", "parameters": {"type": "object", "properties": {}}},
+        {"type": "function", "name": "exec_command", "parameters": {"type": "object", "properties": {}}},
+    ],
+}
+EXEC = {"type": "function", "name": "exec_command", "parameters": {"type": "object", "properties": {}}}
+
+
+def test_responses_namespaces_flattened_and_hosted_tools_dropped():
+    body = {
+        "tools": [EXEC, NAMESPACED, {"type": "web_search", "external_web_access": True}],
+        "tool_choice": {"type": "web_search"},
+        "input": [
+            {"type": "function_call", "call_id": "a", "name": "spawn_agent", "namespace": "multi_agent_v1",
+             "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "exec_command", "namespace": "multi_agent_v1",
+             "arguments": "{}"},
+            {"type": "function_call", "call_id": "c", "name": "exec_command", "arguments": "{}"},
+        ],
+    }  # fmt: skip
+    ns = RC.prepare(body)
+    assert [t["name"] for t in body["tools"]] == [
+        "exec_command",
+        "spawn_agent",
+        "multi_agent_v1__exec_command",
+    ]
+    assert all(t["type"] == "function" for t in body["tools"]) and body["tool_choice"] == "auto"
+    assert [(i["name"], "namespace" in i) for i in body["input"]] == [
+        ("spawn_agent", False), ("multi_agent_v1__exec_command", False), ("exec_command", False)
+    ]  # fmt: skip
+    out = {"output": [{"type": "function_call", "name": "multi_agent_v1__exec_command"},
+                      {"type": "function_call", "name": "exec_command"}, {"type": "message"}]}  # fmt: skip
+    RC.restore_response(out, ns)
+    assert out["output"][0] == {
+        "type": "function_call",
+        "name": "exec_command",
+        "namespace": "multi_agent_v1",
+    }
+    assert "namespace" not in out["output"][1]
+
+
+def test_responses_only_hosted_tools_leaves_no_tools():
+    body = {
+        "tools": [{"type": "web_search"}],
+        "tool_choice": "auto",
+        "parallel_tool_calls": True,
+        "input": "hi",
+    }
+    assert not RC.prepare(body)
+    assert body == {"input": "hi"}
+
+
+PATCH_TOOL = {
+    "type": "custom",
+    "name": "apply_patch",
+    "description": "Edit files.",
+    "format": {"type": "grammar", "syntax": "lark", "definition": "start: begin_patch hunk+ end_patch"},
+}
+
+
+def test_responses_custom_tools_become_functions_and_back():
+    body = {
+        "tools": [EXEC, PATCH_TOOL],
+        "tool_choice": {"type": "custom", "name": "apply_patch"},
+        "input": [
+            {"type": "custom_tool_call", "id": "ctc_1", "call_id": "a", "name": "apply_patch",
+             "input": "*** Begin Patch\n*** End Patch\n"},
+            {"type": "custom_tool_call_output", "call_id": "a", "output": "Done"},
+        ],
+    }  # fmt: skip
+    ns = RC.prepare(body)
+    fn = body["tools"][1]
+    assert fn["type"] == "function" and fn["name"] == "apply_patch"
+    assert fn["parameters"]["required"] == ["input"] and "start: begin_patch" in fn["description"]
+    assert body["tool_choice"] == {"type": "function", "name": "apply_patch"}
+    assert body["input"] == [
+        {"type": "function_call", "call_id": "a", "name": "apply_patch",
+         "arguments": json.dumps({"input": "*** Begin Patch\n*** End Patch\n"})},
+        {"type": "function_call_output", "call_id": "a", "output": "Done"},
+    ]  # fmt: skip
+    out = {"output": [
+        {"type": "function_call", "id": "fc_1", "call_id": "b", "name": "apply_patch",
+         "arguments": json.dumps({"input": "*** Begin Patch\n"}), "status": "completed"},
+        {"type": "function_call", "call_id": "c", "name": "apply_patch", "arguments": "*** Begin Patch\n"},
+        {"type": "function_call", "call_id": "d", "name": "exec_command", "arguments": "{}"},
+    ]}  # fmt: skip
+    RC.restore_response(out, ns)
+    assert out["output"][0] == {"type": "custom_tool_call", "id": "fc_1", "call_id": "b", "name": "apply_patch",
+                                "input": "*** Begin Patch\n", "status": "completed"}  # fmt: skip
+    assert out["output"][1]["type"] == "custom_tool_call" and out["output"][1]["input"] == "*** Begin Patch\n"
+    assert out["output"][2]["type"] == "function_call"
+
+
+async def test_proxy_responses_restores_namespace(gw):
+    client, seen, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    req = {"model": "virelo-coder", "input": "hi", "tools": [EXEC, NAMESPACED, {"type": "web_search"}]}
+    r = await client.post("/v1/responses", headers=h, json=req)
+    assert r.status_code == 200, r.text
+    assert [t["type"] for t in seen[-1]["body"]["tools"]] == ["function"] * 3
+    assert r.json()["output"][0] == {"type": "function_call", "call_id": "c1", "name": "exec_command",
+                                     "arguments": "{}", "namespace": "multi_agent_v1"}  # fmt: skip
+    r = await client.post("/v1/responses", headers=h, json={**req, "stream": True})
+    events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    assert events[0]["item"]["namespace"] == "multi_agent_v1" and events[0]["item"]["name"] == "exec_command"
+    assert events[1]["response"]["output"][0]["namespace"] == "multi_agent_v1"
+    assert events[1]["response"]["model"] == "virelo-coder"
+
+
+async def test_proxy_responses_restores_custom_tool(gw):
+    client, seen, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    req = {"model": "virelo-coder", "input": "hi", "tools": [EXEC, PATCH_TOOL]}
+    r = await client.post("/v1/responses", headers=h, json=req)
+    assert r.status_code == 200, r.text
+    assert [t["type"] for t in seen[-1]["body"]["tools"]] == ["function", "function"]
+    item = r.json()["output"][0]
+    assert item["type"] == "custom_tool_call" and item["name"] == "apply_patch" and "arguments" not in item
+    r = await client.post("/v1/responses", headers=h, json={**req, "stream": True})
+    events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    assert events[0]["item"]["type"] == "custom_tool_call"
+    assert events[1]["response"]["output"][0]["type"] == "custom_tool_call"
+
+
+async def test_proxy_responses_fills_reasoning_effort(gw):
+    client, seen, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    base = {"model": "virelo-coder", "input": "hi", "tools": [EXEC]}
+    await client.post("/v1/responses", headers=h, json={**base, "reasoning": {"summary": "auto"}})
+    assert seen[-1]["body"]["reasoning"] == {"summary": "auto", "effort": "medium"}
+    await client.post("/v1/responses", headers=h, json={**base, "reasoning": {"effort": "low"}})
+    assert seen[-1]["body"]["reasoning"] == {"effort": "low"}
+    await client.post("/v1/responses", headers=h, json=base)
+    assert seen[-1]["body"]["reasoning"] == {"effort": "medium"}

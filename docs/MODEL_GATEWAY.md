@@ -30,7 +30,22 @@ The protocols themselves are implemented by the model servers: vLLM on GPU insta
 installations. Both serve all of the chat endpoints above natively; text-embeddings-inference serves embeddings
 and reranking. The gateway adds authentication, per-key permissions and limits, stable model names, priority
 admission, cancellation and metering. It does not translate one protocol into another, so a feature behaves
-as the model server implements it.
+as the model server implements it. The one exception is a few Responses API tool types the model servers do not
+accept (below).
+
+### Responses API differences
+
+- **Namespaced tools** (`{"type": "namespace", "tools": [...]}`, which Codex sends for groups of tools) are
+  passed to the model as ordinary functions. When the model calls one, the reply carries the call's `namespace`
+  again, so the client can route it. A name that clashes with another tool's is sent as
+  `<namespace>__<name>`.
+- **Freeform tools** (`{"type": "custom", ...}`, such as Codex's `apply_patch`, whose argument is raw text that
+  may have to match a grammar) are passed to the model as functions with one string argument, `input`, and the
+  grammar in the description. The model's call comes back as a `custom_tool_call` with that text as `input`;
+  earlier calls and their outputs in the request are converted the same way.
+- **Tools that OpenAI runs on its own servers** (web search, file search, code interpreter, image generation,
+  computer use, remote MCP) cannot run here. They are left out of the request instead of failing it, and a
+  `tool_choice` that names one becomes `auto`. Client-side tools (functions) are unaffected.
 
 ## Model aliases
 
@@ -176,9 +191,10 @@ print(client.chat.completions.create(model="virelo-coder", messages=[{"role": "u
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim, Emacs) can run Virelo's own coding
 agent, `virelo acp`, which uses the gateway: see [ACP.md](ACP.md).
 
-Which third-party coding tools have been tested against the gateway, with what results, is recorded in
-[CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md). A tool is listed there only after it has been run against a
-real server.
+Settings for Claude Code, Codex, OpenCode, Kilo Code, Cline, Continue, Qwen Code, Aider and OpenHands are in
+[CODING_TOOLS.md](CODING_TOOLS.md). Which tools have been tested against the gateway, with what results, is
+recorded in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md); a tool is listed there only after it has been
+run against a real server.
 
 ## Troubleshooting
 

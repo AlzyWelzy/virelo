@@ -37,6 +37,7 @@ from virelo.db import db_session
 from virelo.db.models_gateway import GatewayRequest
 from virelo.gateway import aliases as A
 from virelo.gateway import fim
+from virelo.gateway import responses_compat as RC
 from virelo.gateway.keys import AuthError, KeyContext, authenticate
 from virelo.gateway.metering import Meter, SSESplitter, observe_json, process_event, rename_model
 from virelo.gateway.scheduler import Busy, PriorityLimiter
@@ -324,8 +325,12 @@ def _apply_defaults(protocol: str, alias: A.Alias, body: dict[str, Any]) -> None
     if effort:
         if protocol == "openai_chat":
             body.setdefault("reasoning_effort", effort)
-        elif protocol == "openai_responses" and "reasoning" not in body:
-            body["reasoning"] = {"effort": effort}
+        elif protocol == "openai_responses":
+            r = body.get("reasoning")
+            if r is None:
+                body["reasoning"] = {"effort": effort}
+            elif isinstance(r, dict) and not r.get("effort"):  # e.g. Codex: {"summary": "auto"}
+                body["reasoning"] = {**r, "effort": effort}
     for k, v in alias.defaults.items():
         if k != "reasoning_effort":
             body.setdefault(k, v)
@@ -347,12 +352,14 @@ async def proxy(
     post=None,
     default_model: str | None = None,
     allow_stream: bool = True,
+    rewrite_event=None,
 ) -> Response:
     """Authenticate, check limits, admit by priority and forward one request to the model server.
 
     transform(body, alias_defaults) -> (upstream_body, upstream_path) rewrites a request for the upstream
     (raising ValueError for a bad request); post(data, request_body, trace, alias) -> dict rewrites a
-    non-streamed reply. default_model is used when the body names none."""
+    non-streamed reply and rewrite_event(obj) each streamed JSON event in place. default_model is used when
+    the body names none."""
     trace = request.headers.get("x-request-id") or uuid.uuid4().hex
     session = (
         request.headers.get("x-virelo-session-id") or request.headers.get("x-claude-code-session-id") or ""
@@ -443,6 +450,7 @@ async def proxy(
             trace,
             session,
             alias.upstream,
+            rewrite_event,
         )
     except GatewayError as e:
         asyncio.create_task(
@@ -556,6 +564,7 @@ async def _stream(
     trace: str,
     session: str,
     upstream: str,
+    rewrite_event=None,
 ) -> Response:
     client = http()
     user = str(key.user_id)
@@ -582,12 +591,12 @@ async def _stream(
         try:
             async for chunk in resp.aiter_raw():
                 for raw in split.feed(chunk):
-                    out = process_event(m, raw, keep_usage_chunk=keep_usage)
+                    out = process_event(m, raw, keep_usage_chunk=keep_usage, rewrite=rewrite_event)
                     if out is not None:
                         yield out
             tail = split.rest()
             if tail.strip():
-                out = process_event(m, tail, keep_usage_chunk=keep_usage)
+                out = process_event(m, tail, keep_usage_chunk=keep_usage, rewrite=rewrite_event)
                 if out is not None:
                     yield out
         except asyncio.CancelledError:
@@ -745,7 +754,22 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/responses")
     async def responses(request: Request):
-        return await proxy(request, "openai_responses", "/responses", ("llm",))
+        ns = RC.Namespaces()
+
+        def transform(body: dict[str, Any], _defaults: dict[str, Any]) -> tuple[dict[str, Any], str]:
+            prepared = RC.prepare(body)
+            ns.by_flat, ns.by_pair, ns.custom = prepared.by_flat, prepared.by_pair, prepared.custom
+            return body, "/responses"
+
+        return await proxy(
+            request,
+            "openai_responses",
+            "/responses",
+            ("llm",),
+            transform=transform,
+            post=lambda data, *_: RC.restore_response(data, ns),
+            rewrite_event=lambda obj: RC.restore_event(obj, ns),
+        )
 
     async def _owned_response(request: Request, response_id: str, method: str, suffix: str = ""):
         trace = uuid.uuid4().hex

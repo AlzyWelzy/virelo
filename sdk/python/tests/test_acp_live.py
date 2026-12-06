@@ -44,7 +44,8 @@ class Editor:
 
     async def request_permission(self, session_id: str, tool_call: Any, options: list[Any], **kw: Any) -> Any:
         self.permissions.append(str(tool_call.title))
-        return schema.RequestPermissionResponse(outcome=schema.AllowedOutcome(outcome="selected", option_id="allow_once"))
+        allow = schema.AllowedOutcome(outcome="selected", option_id="allow_once")
+        return schema.RequestPermissionResponse(outcome=allow)
 
     async def session_update(self, session_id: str, update: Any, **kw: Any) -> None:
         self.updates.append(update)
