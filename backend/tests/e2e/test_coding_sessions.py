@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import os
 import time
+import uuid
 
 import pytest
 
@@ -201,6 +202,19 @@ def test_sessions(setup):  # noqa: F811
     assert [x["id"] for x in archived] == [sid]
     r = alice.post(f"/api/code/sessions/{sid}/unarchive")
     assert r.status_code == 200 and r.json()["status"] == "active", r.text
+    assert file(alice, pid, "WIP.txt", sid).json()["content"] == "unsaved work\n"
+
+    # Sessions idle for longer than VIRELO_CODING_SESSION_IDLE_DAYS are archived by the nightly maintenance
+    # (only this test's project here, as if a month had passed).
+    from datetime import UTC, datetime, timedelta
+
+    from virelo.services.coding_sessions import archive_idle
+
+    later = datetime.now(UTC) + timedelta(days=get_settings().coding_session_idle_days + 1)
+    res = asyncio.run(archive_idle(now=later, project_id=uuid.UUID(pid)))
+    assert res == {"archived": 2, "failed": 0}, res
+    assert alice.get(f"/api/code/sessions/{sid}").json()["status"] == "archived"
+    assert alice.post(f"/api/code/sessions/{sid}/unarchive").json()["status"] == "active"
     assert file(alice, pid, "WIP.txt", sid).json()["content"] == "unsaved work\n"
 
     # Deleting removes the worktree, branch and conversation; keep_branch keeps the branch.

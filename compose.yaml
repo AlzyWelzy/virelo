@@ -29,6 +29,7 @@ x-backend: &backend
     VIRELO_SECRETS_DIR: /run/virelo-secrets
     VIRELO_SANDBOXD_URL: http://sandboxd:8000
     VIRELO_CODING_ALLOW_NETWORK: ${VIRELO_CODING_ALLOW_NETWORK:-false}
+    VIRELO_CODING_SESSION_IDLE_DAYS: ${VIRELO_CODING_SESSION_IDLE_DAYS:-30}
     VIRELO_GITHUB_ENABLED: ${VIRELO_GITHUB_ENABLED:-false}
     VIRELO_GITHUB_API_URL: ${VIRELO_GITHUB_API_URL:-https://api.github.com}
     # Every SSRF-guarded outbound connection (fetch_url, webhooks, Hub, social, OIDC, external AI) leaves

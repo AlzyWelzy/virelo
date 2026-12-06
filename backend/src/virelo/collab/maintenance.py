@@ -27,6 +27,7 @@ from virelo.db.models import (
     WorkspaceMember,
     WorkspaceRole,
 )
+from virelo.db.models_coding import CodeSession
 from virelo.db.models_collab import AccountDeletion, DataExport
 from virelo.services.audit import audit
 
@@ -247,6 +248,9 @@ async def apply_retention(now: datetime | None = None) -> dict[str, int]:
                         Conversation.workspace_id == ws_id,
                         Conversation.updated_at < cutoff,
                         Conversation.id.not_in(busy.where(Run.conversation_id.is_not(None))),
+                        # A coding session's conversation goes with the session (its worktree and branch too);
+                        # idle sessions are archived instead (services/coding_sessions.archive_idle).
+                        Conversation.id.not_in(select(CodeSession.conversation_id)),
                     )
                     .limit(RETENTION_BATCH)
                 )

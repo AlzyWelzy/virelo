@@ -340,3 +340,78 @@ async def auto_checkpoint(user_id: uuid.UUID, conversation_id: uuid.UUID | None,
         await asyncio.wait_for(checkpoint(SandboxClient(), t, cs.id, message, git_identity(user)), 25)
     except Exception as e:
         logging.getLogger(__name__).warning("session checkpoint skipped (%s): %s", conversation_id, e)
+
+
+async def archive_idle(*, heartbeat=None, now=None, project_id: uuid.UUID | None = None) -> dict[str, int]:
+    """Archive active sessions untouched for `coding_session_idle_days` (0: never) and not running a turn: a
+    checkpoint keeps their uncommitted work, the worktree is removed, the branch and checkpoints stay."""
+    import logging
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import func, select
+
+    from virelo.config import get_settings
+    from virelo.db import db_session
+    from virelo.db.models import Run, RunStatus
+    from virelo.db.models_coding import CodeProject, CodeSession
+    from virelo.services.audit import audit
+    from virelo.services.sandbox import target_for
+
+    days = get_settings().coding_session_idle_days
+    if days <= 0:
+        return {"archived": 0, "failed": 0}
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    identity = {
+        "GIT_AUTHOR_NAME": "Virelo",
+        "GIT_AUTHOR_EMAIL": "virelo@localhost",
+        "GIT_COMMITTER_NAME": "Virelo",
+        "GIT_COMMITTER_EMAIL": "virelo@localhost",
+    }
+    async with db_session(is_admin=True) as s:
+        busy = select(Run.conversation_id).where(
+            Run.status.in_([RunStatus.queued, RunStatus.running]), Run.conversation_id.is_not(None)
+        )
+        rows = (
+            await s.execute(
+                select(CodeSession, CodeProject)
+                .join(CodeProject, CodeProject.id == CodeSession.project_id)
+                .where(
+                    CodeSession.status == "active",
+                    CodeSession.updated_at < cutoff,
+                    CodeProject.status == "ready",
+                    CodeSession.conversation_id.not_in(busy),
+                    *([CodeSession.project_id == project_id] if project_id else []),
+                )
+                .limit(500)
+            )
+        ).all()
+    done = failed = 0
+    sb = SandboxClient()
+    for cs, proj in rows:
+        main = target_for(proj)
+        t = session_target(main, cs.id)
+        try:
+            if (await head(sb, t)).get("present"):
+                await checkpoint(sb, t, cs.id, f"Archived after {days} idle days", identity)
+            await remove_worktree(sb, main, cs.id)
+        except SandboxError as e:
+            logging.getLogger(__name__).warning("could not archive idle session %s: %s", cs.id, e.message)
+            failed += 1
+            continue
+        async with db_session(is_admin=True) as s:
+            row = await s.get(CodeSession, cs.id)
+            if row is not None and row.status == "active":
+                row.status, row.archived_at = "archived", func.now()
+                await audit(
+                    s,
+                    "coding.session.archive_idle",
+                    actor=None,
+                    target_type="code_session",
+                    target_id=cs.id,
+                    workspace_id=cs.workspace_id,
+                    days=days,
+                )
+        done += 1
+        if heartbeat:
+            heartbeat(done)
+    return {"archived": done, "failed": failed}

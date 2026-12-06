@@ -15,6 +15,7 @@ with workflow.unsafe.imports_passed_through():
         ExportFailure,
         PurgeInput,
         apply_retention,
+        archive_idle_sessions,
         clean_storage,
         expire_exports,
         fail_export,
@@ -82,6 +83,8 @@ class CollabDailyWorkflow:
         if workflow.patched("harden-content-r2-maintenance"):
             out["history"] = await workflow.execute_activity(prune_history, **MAINTENANCE)
             out["storage"] = await workflow.execute_activity(clean_storage, **MAINTENANCE)
+        if workflow.patched("coding-sessions-idle-archive"):
+            out["sessions"] = await workflow.execute_activity(archive_idle_sessions, **MAINTENANCE)
         return out
 
 
