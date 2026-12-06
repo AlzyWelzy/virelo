@@ -45,10 +45,11 @@ class Template:
     middle: str
     file_sep: str = ""  # repository-level format: other files first, each introduced by file_sep + path
     stop: tuple[str, ...] = ()
+    order: str = "psm"  # psm: prefix, suffix, middle; spm: suffix first (the order the model was trained on)
 
 
 TEMPLATES: dict[str, Template] = {
-    # Qwen2.5-Coder base models (Apache-2.0 for 0.5B, 1.5B, 7B, 14B, 32B)
+    # Qwen2.5-Coder base models (Apache-2.0 for 0.5B, 1.5B, 7B, 14B, 32B; 3B is research-only)
     "qwen2.5-coder": Template(
         "<|fim_prefix|>",
         "<|fim_suffix|>",
@@ -71,6 +72,15 @@ TEMPLATES: dict[str, Template] = {
         "<fim_middle>",
         "<file_sep>",
         ("<|endoftext|>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>", "<file_sep>"),
+    ),
+    # JetBrains Mellum (Apache-2.0), trained suffix-first with <filename> separators
+    "mellum": Template(
+        "<fim_prefix>",
+        "<fim_suffix>",
+        "<fim_middle>",
+        "<filename>",
+        ("<|endoftext|>", "<filename>", "<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
+        "spm",
     ),
     # DeepSeek-Coder base models
     "deepseek-coder": Template(
@@ -107,8 +117,8 @@ def _clip_suffix(text: str, limit: int) -> str:
 def build_prompt(
     t: Template, prefix: str, suffix: str, path: str = "", context: list[dict[str, Any]] | None = None
 ) -> str:
-    """The prompt for one completion: optional context files, then prefix, suffix and the middle marker
-    (prefix-suffix-middle order, which every template here was trained on)."""
+    """The prompt for one completion: optional context files, then prefix, suffix and the middle marker, in the
+    order the model family was trained on."""
     parts: list[str] = []
     if t.file_sep and (context or path):
         budget = MAX_CONTEXT_CHARS
@@ -122,7 +132,10 @@ def build_prompt(
                 break
         if path:
             parts.append(f"{t.file_sep}{path}\n")
-    parts.append(f"{t.prefix}{prefix}{t.suffix}{suffix}{t.middle}")
+    if t.order == "spm":
+        parts.append(f"{t.suffix}{suffix}{t.prefix}{prefix}{t.middle}")
+    else:
+        parts.append(f"{t.prefix}{prefix}{t.suffix}{suffix}{t.middle}")
     return "".join(parts)
 
 

@@ -217,6 +217,11 @@ def test_fim_prompt_formats():
         p
         == "<|file_sep|>src/b.py\nX = 1\n<|file_sep|>src/a.py\n<|fim_prefix|>def f(<|fim_suffix|>):\n<|fim_middle|>"
     )
+    m = fim.TEMPLATES["mellum"]
+    assert (
+        fim.build_prompt(m, "def f(", "):\n", "a.py", [{"path": "b.py", "text": "X = 1"}])
+        == "<filename>b.py\nX = 1\n<filename>a.py\n<fim_suffix>):\n<fim_prefix>def f(<fim_middle>"
+    )
     d = fim.TEMPLATES["deepseek-coder"]
     assert fim.build_prompt(d, "a", "b", "x.py") == "<｜fim▁begin｜>a<｜fim▁hole｜>b<｜fim▁end｜>"
 
