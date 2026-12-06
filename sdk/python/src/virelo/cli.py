@@ -21,6 +21,12 @@ from virelo.client import Client
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virelo from the command line.")
 jobs_app = typer.Typer(no_args_is_help=True, help="Background jobs.")
 app.add_typer(jobs_app, name="jobs")
+session_app = typer.Typer(
+    no_args_is_help=True, help="Coding sessions: agents that each work on their own branch (docs/CODING_SESSIONS.md)."
+)
+app.add_typer(session_app, name="session")
+env_app = typer.Typer(no_args_is_help=True, help="A coding project's variables (values are never shown).")
+app.add_typer(env_app, name="env")
 
 JsonOpt = Annotated[bool, typer.Option("--json", help="Print JSON instead of a table.")]
 WsOpt = Annotated[str | None, typer.Option("--workspace", "-w", help="Workspace id (default: your first).")]
@@ -304,10 +310,13 @@ def workspaces(as_json: JsonOpt = False) -> None:
 # ---------------------------------------------------------------------------- chat
 
 
-def _chat_once(c: Client, message: str, ws: str | None, conv: str | None, thinking: bool, tools: bool) -> str:
-    stream = c.chat.stream(message, conversation_id=conv, workspace_id=ws)
-    wrote_text = False
-    for ev in stream:
+def _print_events(events: Any, thinking: bool, tools: bool) -> tuple[bool, Any]:
+    """Print a run's events as they arrive (the answer on stdout, the rest on stderr). Returns whether text was
+    written and the final run from the `done` event (None if the stream ended without one)."""
+    wrote_text, final = False, None
+    for ev in events:
+        if ev.type == "done":
+            final = ev.run
         if ev.type == "text":
             typer.echo(ev.delta, nl=False)
             sys.stdout.flush()
@@ -318,6 +327,12 @@ def _chat_once(c: Client, message: str, ws: str | None, conv: str | None, thinki
             typer.secho(f"\n[tool] {ev.name}({json.dumps(ev.args)[:200]})", fg=typer.colors.CYAN, err=True)
         elif ev.type == "notice":
             info(f"\n{ev.message}")
+    return wrote_text, final
+
+
+def _chat_once(c: Client, message: str, ws: str | None, conv: str | None, thinking: bool, tools: bool) -> str:
+    stream = c.chat.stream(message, conversation_id=conv, workspace_id=ws)
+    wrote_text, _ = _print_events(stream, thinking, tools)
     run_ = stream.run
     if run_.status != "succeeded":
         if wrote_text:
@@ -515,6 +530,323 @@ def jobs_cancel(job_id: str) -> None:
     """Cancel a queued or running job."""
     run(lambda: client().jobs.cancel(job_id))
     typer.echo("Cancel requested.")
+
+
+# ---------------------------------------------------------------------------- coding sessions
+
+ProjectArg = Annotated[str, typer.Argument(help="Coding project id (see `virelo projects`).")]
+SessionArg = Annotated[str, typer.Argument(help="Session id (see `virelo session list PROJECT`).")]
+ThinkingOpt = Annotated[bool, typer.Option(help="Show the model's reasoning (stderr).")]
+ToolsOpt = Annotated[bool, typer.Option(help="Show tool calls (stderr).")]
+
+
+@app.command()
+def projects(workspace: WsOpt = None, as_json: JsonOpt = False) -> None:
+    """List the workspace's coding projects."""
+    rows = run(lambda: client().coding.projects(workspace))
+    if as_json:
+        print_json(rows)
+    else:
+        table([[p.id, p.name, p.status, p.default_branch or ""] for p in rows], ["ID", "NAME", "STATUS", "BRANCH"])
+
+
+def _session_rows(rows: list[Any]) -> None:
+    def state(s: Any) -> str:
+        r = s.latest_run
+        return s.status if s.status != "active" or r is None else f"active, {r.status}"
+
+    table(
+        [[s.id, s.title[:40], s.branch, state(s), (s.updated_at or "")[:19]] for s in rows],
+        ["ID", "TITLE", "BRANCH", "STATE", "UPDATED"],
+    )
+
+
+def _follow(c: Client, run_id: str, thinking: bool, tools: bool) -> None:
+    """Stream a turn until it ends (the stream resumes after a dropped connection); exit 1 unless it succeeded."""
+    wrote_text, final = _print_events(c.runs.events(run_id), thinking, tools)
+    if final is None or not final.done:  # the stream gave up before the end: wait for the outcome
+        final = c.runs.wait(run_id, timeout=24 * 3600, poll_interval=3)
+    if not wrote_text and final.conversation_id:  # a finished turn streams no text: show the saved answer
+        detail = c.conversations.get(final.conversation_id)
+        saved = [m.content for m in detail.messages if m.run_id == run_id and m.role == "assistant"]
+        typer.echo(saved[-1] if saved else "", nl=False)
+    typer.echo()
+    if final.status != "succeeded":
+        fail(f"The turn ended {final.status}: {final.error or 'no details'}")
+
+
+@session_app.command("new")
+def session_new(
+    project: ProjectArg,
+    title: Annotated[str, typer.Argument(help="What the session is for.")],
+    prompt: Annotated[str | None, typer.Option("--prompt", "-p", help="Start the agent with this instruction.")] = None,
+    base: Annotated[str | None, typer.Option("--base", help="Branch to start from (default: the checkout's).")] = None,
+    branch: Annotated[
+        str | None, typer.Option("--branch", help="New branch name (default: virelo/<title>-<id>).")
+    ] = None,
+    watch: Annotated[bool, typer.Option(help="With --prompt: stream the agent's answer.")] = True,
+    thinking: ThinkingOpt = False,
+    tools: ToolsOpt = True,
+    as_json: JsonOpt = False,
+) -> None:
+    """Start a session on a new branch."""
+    c = client()
+    sess, started = run(lambda: c.coding.create_session(project, title, base_branch=base, branch=branch, prompt=prompt))
+    if as_json:
+        print_json(sess)
+    else:
+        info(f"session {sess.id} on branch {sess.branch} (from {sess.base_branch})")
+    if started and watch and not as_json:
+        run(lambda: _follow(c, started.id, thinking, tools))
+
+
+@session_app.command("list")
+def session_list(
+    project: ProjectArg,
+    status: Annotated[str, typer.Option(help="active, archived or all")] = "active",
+    query: Annotated[str | None, typer.Option("--query", "-q", help="Search titles, branches and messages.")] = None,
+    limit: int = 50,
+    as_json: JsonOpt = False,
+) -> None:
+    """List a project's sessions, most recently active first."""
+    rows = run(lambda: client().coding.sessions(project, status=status, query=query, limit=limit))
+    print_json(rows) if as_json else _session_rows(rows)
+
+
+@session_app.command("show")
+def session_show(session: SessionArg, as_json: JsonOpt = False) -> None:
+    """Show a session: branch, state of its worktree and latest turn."""
+    s = run(lambda: client().coding.session(session))
+    if as_json:
+        print_json(s)
+        return
+    r = s.latest_run
+    wt = s.worktree or {}
+    typer.secho(s.title, bold=True)
+    typer.echo(f"id            {s.id}\nproject       {s.project_id}\nconversation  {s.conversation_id}")
+    typer.echo(f"branch        {s.branch} (from {s.base_branch} at {s.base_commit[:12]})")
+    typer.echo(f"status        {s.status}" + (f", forked from {s.forked_from}" if s.forked_from else ""))
+    if wt.get("present"):
+        typer.echo(
+            f"worktree      at {str(wt.get('head', ''))[:12]}" + (", uncommitted changes" if wt.get("dirty") else "")
+        )
+    elif wt.get("error"):
+        typer.echo(f"worktree      unavailable: {wt['error']}")
+    if r:
+        typer.echo(f"latest turn   {r.id} {r.status}" + (f": {r.error}" if r.error else ""))
+
+
+@session_app.command("send")
+def session_send(
+    session: SessionArg,
+    message: Annotated[list[str] | None, typer.Argument(help="The instruction (or on stdin).")] = None,
+    watch: Annotated[bool, typer.Option(help="Stream the agent's answer.")] = True,
+    thinking: ThinkingOpt = False,
+    tools: ToolsOpt = True,
+) -> None:
+    """Give the session's agent an instruction."""
+    text = " ".join(message or []).strip() or ("" if sys.stdin.isatty() else sys.stdin.read().strip())
+    if not text:
+        fail("Nothing to send.")
+    c = client()
+    _, started = run(lambda: c.coding.send(session, text))
+    info(f"turn {started.id}")
+    if watch:
+        run(lambda: _follow(c, started.id, thinking, tools))
+
+
+@session_app.command("watch")
+def session_watch(session: SessionArg, thinking: ThinkingOpt = False, tools: ToolsOpt = True) -> None:
+    """Follow the session's latest turn from its start (reconnects after a dropped connection)."""
+    c = client()
+    s = run(lambda: c.coding.session(session))
+    if s.latest_run is None:
+        fail("The session has no turns yet.")
+    assert s.latest_run
+    rid = s.latest_run.id
+    run(lambda: _follow(c, rid, thinking, tools))
+
+
+@session_app.command("stop")
+def session_stop(session: SessionArg) -> None:
+    """Stop the agent's current turn (the files stay as they are)."""
+    stopped = run(lambda: client().coding.cancel(session))
+    typer.echo("Stopped." if stopped else "Nothing was running.")
+
+
+@session_app.command("pause")
+def session_pause(session: SessionArg) -> None:
+    """Stop the current turn and save a checkpoint; `resume` continues, from any device."""
+    cp = run(lambda: client().coding.pause(session))
+    typer.echo(f"Paused. Checkpoint {cp.id}" + (" (nothing new since the last one)" if cp.unchanged else ""))
+
+
+@session_app.command("resume")
+def session_resume(
+    session: SessionArg,
+    message: Annotated[
+        list[str] | None, typer.Argument(help="Instruction (default: continue where it left off).")
+    ] = None,
+    watch: Annotated[bool, typer.Option(help="Stream the agent's answer.")] = True,
+    thinking: ThinkingOpt = False,
+    tools: ToolsOpt = True,
+) -> None:
+    """Start the agent's next turn."""
+    c = client()
+    _, started = run(lambda: c.coding.resume(session, " ".join(message or []).strip() or None))
+    info(f"turn {started.id}")
+    if watch:
+        run(lambda: _follow(c, started.id, thinking, tools))
+
+
+@session_app.command("diff")
+def session_diff(
+    session: SessionArg,
+    stat: Annotated[bool, typer.Option("--stat", help="Only the changed files and the summary.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """What the session changed since it started (commits and uncommitted work), and merge conflicts."""
+    ch = run(lambda: client().coding.changes(session, patch=not stat))
+    if as_json:
+        print_json(ch)
+        return
+    if stat or not ch.get("patch"):
+        for f in ch.get("files", []):
+            typer.echo(f"{f['status']}  {f.get('from', '') + ' -> ' if f.get('from') else ''}{f['path']}")
+    else:
+        typer.echo(ch["patch"], nl=not ch["patch"].endswith("\n"))
+        if ch.get("patch_truncated"):
+            info("(the diff was cut short: it is too long to send at once)")
+    info(f"{ch.get('summary') or 'No changes.'} {ch.get('commits', 0)} commit(s) on {ch.get('branch')}.")
+    conflicts = ch.get("conflicts")
+    if conflicts is None:
+        info(f"The base branch {ch.get('base_branch')} no longer exists.")
+    elif conflicts:
+        typer.secho(
+            f"Would conflict with {ch.get('base_branch')}: {', '.join(conflicts)}", fg=typer.colors.YELLOW, err=True
+        )
+
+
+@session_app.command("checkpoints")
+def session_checkpoints(session: SessionArg, as_json: JsonOpt = False) -> None:
+    """List the session's checkpoints, newest first."""
+    cps = run(lambda: client().coding.checkpoints(session))
+    if as_json:
+        print_json(cps)
+    else:
+        table(
+            [[cp.id, (cp.at or "")[:19], cp.sha[:12], cp.message] for cp in cps], ["ID", "SAVED", "COMMIT", "MESSAGE"]
+        )
+
+
+@session_app.command("checkpoint")
+def session_checkpoint(
+    session: SessionArg, message: Annotated[str, typer.Option("--message", "-m")] = "Checkpoint"
+) -> None:
+    """Save the session's files as a checkpoint."""
+    cp = run(lambda: client().coding.checkpoint(session, message))
+    typer.echo(cp.id + ("  (nothing changed since this one)" if cp.unchanged else ""))
+
+
+@session_app.command("restore")
+def session_restore(
+    session: SessionArg, checkpoint: Annotated[str, typer.Argument(help="Checkpoint id (see `checkpoints`).")]
+) -> None:
+    """Put the files back as they were at a checkpoint (the current state is saved first)."""
+    res = run(lambda: client().coding.restore(session, checkpoint))
+    typer.echo(f"Restored {res.get('restored')}. To undo: virelo session restore {session} {res.get('saved_before')}")
+
+
+@session_app.command("fork")
+def session_fork(
+    session: SessionArg,
+    title: Annotated[str | None, typer.Option("--title", help="Title of the new session.")] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Start a new session from this one's files and conversation, on a new branch."""
+    s = run(lambda: client().coding.fork(session, title))
+    print_json(s) if as_json else typer.echo(f"{s.id}  {s.branch}")
+
+
+@session_app.command("rename")
+def session_rename(session: SessionArg, title: Annotated[list[str], typer.Argument()]) -> None:
+    """Change the session's title."""
+    s = run(lambda: client().coding.rename_session(session, " ".join(title)))
+    typer.echo(s.title)
+
+
+@session_app.command("archive")
+def session_archive(session: SessionArg) -> None:
+    """Save a checkpoint and remove the worktree; the branch and checkpoints stay."""
+    run(lambda: client().coding.archive(session))
+    typer.echo("Archived.")
+
+
+@session_app.command("unarchive")
+def session_unarchive(session: SessionArg) -> None:
+    """Bring an archived session's worktree back."""
+    run(lambda: client().coding.unarchive(session))
+    typer.echo("Active again.")
+
+
+@session_app.command("delete")
+def session_delete(
+    session: SessionArg,
+    keep_branch: Annotated[
+        bool, typer.Option("--keep-branch", help="Keep the git branch (merged or pushed work).")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask.")] = False,
+) -> None:
+    """Delete the session: worktree, checkpoints, conversation and (unless --keep-branch) its branch."""
+    c = client()
+    if not yes:
+        s = run(lambda: c.coding.session(session))
+        what = "" if keep_branch else f" and branch {s.branch}"
+        if not typer.confirm(f"Delete session {s.title!r}{what}? This cannot be undone."):
+            raise typer.Exit(1)
+    run(lambda: c.coding.delete_session(session, keep_branch=keep_branch))
+    typer.echo("Deleted.")
+
+
+@env_app.command("list")
+def env_list(project: ProjectArg, as_json: JsonOpt = False) -> None:
+    """List the project's variables (names only)."""
+    rows = run(lambda: client().coding.env(project))
+    if as_json:
+        print_json(rows)
+    else:
+        table(
+            [[e.name, "secret" if e.secret else "plain", (e.updated_at or "")[:19]] for e in rows],
+            ["NAME", "KIND", "UPDATED"],
+        )
+
+
+@env_app.command("set")
+def env_set(
+    project: ProjectArg,
+    name: Annotated[str, typer.Argument(help="e.g. DATABASE_URL")],
+    value: Annotated[
+        str | None, typer.Argument(help="Omit to type it hidden, or pipe it on stdin (keeps it out of shell history).")
+    ] = None,
+    plain: Annotated[bool, typer.Option("--plain", help="Not a secret: do not mask it in command output.")] = False,
+) -> None:
+    """Set a variable for the project's commands, terminals and agent (masked in output unless --plain)."""
+    if value is None:
+        if sys.stdin.isatty():
+            value = typer.prompt(f"{name}", hide_input=not plain)
+        else:
+            value = sys.stdin.read()
+            value = value[:-1] if value.endswith("\n") else value
+    assert value is not None
+    run(lambda: client().coding.set_env(project, name, value, secret=not plain))
+    typer.echo(f"Set {name}.")
+
+
+@env_app.command("unset")
+def env_unset(project: ProjectArg, name: str) -> None:
+    """Remove a variable."""
+    run(lambda: client().coding.delete_env(project, name))
+    typer.echo(f"Removed {name}.")
 
 
 @app.command("config-path", hidden=True)

@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.parse import quote
 
 import httpx
 
@@ -29,11 +30,15 @@ from virelo._core import (
 from virelo.models import (
     Asset,
     ChatResult,
+    Checkpoint,
     Chunk,
+    CodeProject,
+    CodeSession,
     Collection,
     Conversation,
     ConversationDetail,
     Document,
+    EnvVar,
     Event,
     EventType,
     Job,
@@ -123,6 +128,7 @@ class Client:
         self.knowledge = Knowledge(self)
         self.webhooks = Webhooks(self)
         self.events = Events(self)
+        self.coding = Coding(self)
 
     # -------------------------------------------------------------- plumbing
 
@@ -658,3 +664,134 @@ class Events(_Resource):
         ws = self._c.workspace_id(workspace_id)
         params = {k: v for k, v in {"type": type, "after": after, "limit": limit}.items() if v}
         return Event.from_list(self._c._json("GET", f"/api/workspaces/{ws}/events", params=params))
+
+
+class Coding(_Resource):
+    """Coding projects, their sessions (each an agent with its own branch and worktree) and project variables.
+
+    See docs/CODING_SESSIONS.md. Follow a session's turn with `runs.events(run.id)`."""
+
+    def projects(self, workspace_id: str | None = None) -> list[CodeProject]:
+        ws = self._c.workspace_id(workspace_id)
+        return CodeProject.from_list(self._c._json("GET", f"/api/workspaces/{ws}/code/projects"))
+
+    def project(self, project_id: str) -> CodeProject:
+        return CodeProject.from_dict(self._c._json("GET", f"/api/code/projects/{path_id(project_id)}"))
+
+    def sessions(
+        self, project_id: str, *, status: str = "active", query: str | None = None, limit: int = 50
+    ) -> list[CodeSession]:
+        """The project's sessions, most recently active first. `status` is active, archived or all."""
+        params = {k: v for k, v in {"status": status, "q": query, "limit": limit}.items() if v}
+        return CodeSession.from_list(
+            self._c._json("GET", f"/api/code/projects/{path_id(project_id)}/sessions", params=params)
+        )
+
+    def create_session(
+        self,
+        project_id: str,
+        title: str,
+        *,
+        base_branch: str | None = None,
+        branch: str | None = None,
+        prompt: str | None = None,
+    ) -> tuple[CodeSession, Run | None]:
+        """Start a session on a new branch from `base_branch` (default: the checkout's branch). With `prompt`
+        the agent starts at once and the run is returned."""
+        body = {
+            k: v
+            for k, v in {"title": title, "base_branch": base_branch, "branch": branch, "prompt": prompt}.items()
+            if v
+        }
+        d = self._c._json("POST", f"/api/code/projects/{path_id(project_id)}/sessions", json=body)
+        return CodeSession.from_dict(d["session"]), Run.from_dict(d["run"]) if d.get("run") else None
+
+    def session(self, session_id: str) -> CodeSession:
+        return CodeSession.from_dict(self._c._json("GET", f"/api/code/sessions/{path_id(session_id)}"))
+
+    def rename_session(self, session_id: str, title: str) -> CodeSession:
+        return CodeSession.from_dict(
+            self._c._json("PATCH", f"/api/code/sessions/{path_id(session_id)}", json={"title": title})
+        )
+
+    def send(self, session_id: str, content: str) -> tuple[Message, Run]:
+        """Give the session's agent an instruction; returns your message and the started run."""
+        d = self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/messages", json={"content": content})
+        return Message.from_dict(d["message"]), Run.from_dict(d["run"])
+
+    def cancel(self, session_id: str) -> bool:
+        """Stop the current turn; True if one was running."""
+        return bool(self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/cancel")["stopped"])
+
+    def pause(self, session_id: str) -> Checkpoint:
+        """Stop the current turn and save a checkpoint."""
+        d = self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/pause")
+        return Checkpoint.from_dict(d["checkpoint"])
+
+    def resume(self, session_id: str, content: str | None = None) -> tuple[Message, Run]:
+        """Start the next turn: `content`, or "continue where you left off"."""
+        d = self._c._json(
+            "POST", f"/api/code/sessions/{path_id(session_id)}/resume", json={"content": content} if content else {}
+        )
+        return Message.from_dict(d["message"]), Run.from_dict(d["run"])
+
+    def changes(self, session_id: str, *, patch: bool = False) -> dict[str, Any]:
+        """Files changed since the session started, the commit count, a summary, conflicts with the base branch
+        (None when it is gone) and, with `patch`, the diff."""
+        return self._c._json(
+            "GET", f"/api/code/sessions/{path_id(session_id)}/changes", params={"patch": "true" if patch else "false"}
+        )
+
+    def checkpoints(self, session_id: str) -> list[Checkpoint]:
+        return Checkpoint.from_list(self._c._json("GET", f"/api/code/sessions/{path_id(session_id)}/checkpoints"))
+
+    def checkpoint(self, session_id: str, message: str = "Checkpoint") -> Checkpoint:
+        return Checkpoint.from_dict(
+            self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/checkpoints", json={"message": message})
+        )
+
+    def restore(self, session_id: str, checkpoint_id: str) -> dict[str, Any]:
+        """Put the files back as they were at a checkpoint. The current state is saved first (`saved_before`)."""
+        return self._c._json(
+            "POST",
+            f"/api/code/sessions/{path_id(session_id)}/checkpoints/{quote(path_id(checkpoint_id), safe='')}/restore",
+        )
+
+    def fork(self, session_id: str, title: str | None = None) -> CodeSession:
+        """A new session from this one's files as they are now, with a copy of its conversation."""
+        return CodeSession.from_dict(
+            self._c._json(
+                "POST", f"/api/code/sessions/{path_id(session_id)}/fork", json={"title": title} if title else {}
+            )
+        )
+
+    def archive(self, session_id: str) -> CodeSession:
+        return CodeSession.from_dict(self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/archive"))
+
+    def unarchive(self, session_id: str) -> CodeSession:
+        return CodeSession.from_dict(self._c._json("POST", f"/api/code/sessions/{path_id(session_id)}/unarchive"))
+
+    def delete_session(self, session_id: str, *, keep_branch: bool = False) -> None:
+        """Delete the session, its worktree, checkpoints and conversation, and its branch unless `keep_branch`."""
+        self._c._json(
+            "DELETE",
+            f"/api/code/sessions/{path_id(session_id)}",
+            params={"keep_branch": "true"} if keep_branch else None,
+        )
+
+    def env(self, project_id: str) -> list[EnvVar]:
+        """The project's variable names (values are never returned)."""
+        return EnvVar.from_list(self._c._json("GET", f"/api/code/projects/{path_id(project_id)}/env"))
+
+    def set_env(self, project_id: str, name: str, value: str, *, secret: bool = True) -> EnvVar:
+        """Set a variable for the project's commands and terminals; `secret` values are masked in output."""
+        return EnvVar.from_dict(
+            self._c._json(
+                "PUT",
+                f"/api/code/projects/{path_id(project_id)}/env/{quote(name, safe='')}",
+                json={"value": value, "secret": secret},
+            )
+        )
+
+    def delete_env(self, project_id: str, name: str) -> None:
+        self._c._json("DELETE", f"/api/code/projects/{path_id(project_id)}/env/{quote(name, safe='')}")
