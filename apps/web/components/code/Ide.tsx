@@ -48,6 +48,7 @@ import {
 import { Alert, ConfirmDialog, Dialog, DropdownMenu, EmptyState, ErrorState, Field, LoadingState, SubmitButton, Tabs } from "../ui";
 import { GitHubDialog } from "./GitHubDialog";
 import { ProcessesPanel } from "./Processes";
+import { TeamsPanel } from "./Teams";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { ArchivedSession, ideUrl, NewSessionDialog, SessionBar, SessionsPanel } from "./Sessions";
 
@@ -468,7 +469,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
   const [openDirs, setOpenDirs] = useState<Set<string>>(new Set());
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [side, setSide] = useState<"files" | "changes" | "search" | "sessions">("files");
+  const [side, setSide] = useState<"files" | "changes" | "search" | "sessions" | "teams">("files");
   const [bottom, setBottom] = useState<"terminal" | "run" | "processes" | "history" | null>(null);
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [status, setStatus] = useState<GitStatus | null>(null);
@@ -859,6 +860,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
                 { value: "changes", label: <>Changes{status?.files.length ? ` (${status.files.length})` : ""}</> },
                 { value: "search", label: "Search" },
                 { value: "sessions", label: "Sessions" },
+                { value: "teams", label: "Teams" },
               ]}
             />
           </div>
@@ -911,8 +913,10 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
               <ChangesPanel project={project} session={sessionId} status={status} branches={branches} writable={writable} onRefresh={refreshAll} onOpenDiff={openDiff} />
             ) : side === "search" ? (
               <SearchPanel projectId={projectId} session={sessionId} onOpen={(p, l) => openFile(p, l)} />
-            ) : (
+            ) : side === "sessions" ? (
               <SessionsPanel workspaceId={ws.id} projectId={projectId} current={sessionId} writable={writable} onNew={() => setNewSessionOpen(true)} />
+            ) : (
+              <TeamsPanel workspaceId={ws.id} projectId={projectId} writable={writable} branches={branches} />
             )}
           </div>
         </aside>

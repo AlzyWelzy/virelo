@@ -242,3 +242,150 @@ export function processState(p: Process): string {
 export function previewCommand(projectId: string, port: number, session: string | null): string {
   return `virelo preview ${projectId} ${port}${session ? ` --session ${session}` : ""}`;
 }
+
+/* ------------------------------------------------------------------ coding teams (docs/CODING_TEAMS.md) */
+
+export type TeamStatus = "planning" | "planned" | "running" | "needs_attention" | "done" | "failed" | "cancelled";
+export type TeamTaskStatus =
+  | "pending"
+  | "running"
+  | "reviewing"
+  | "approved"
+  | "merging"
+  | "merged"
+  | "blocked"
+  | "failed"
+  | "cancelled";
+
+export const TEAM_ROLES = ["backend", "frontend", "database", "testing", "security", "docs", "devops", "general"] as const;
+
+/** A task as given to the API (the plan). */
+export type TeamTaskIn = {
+  key: string;
+  role: string;
+  title: string;
+  instructions: string;
+  acceptance?: string;
+  owns: string[];
+  depends_on?: string[];
+};
+
+export type TeamTask = TeamTaskIn & {
+  id: string;
+  position: number;
+  acceptance: string;
+  depends_on: string[];
+  status: TeamTaskStatus;
+  session_id: string | null;
+  branch?: string | null;
+  run_id: string | null;
+  latest_run: Run | null;
+  rounds: number;
+  retries: number;
+  changed: string[];
+  violations: string[];
+  review: { approve?: boolean; notes?: string; round?: number; conflicts?: string[]; skipped?: string; approved_by?: string };
+  result: string;
+  merged_commit: string;
+  error: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+export type TeamQa = {
+  status?: "running" | "done";
+  run_id?: string;
+  verdict?: "PASS" | "FAIL" | "NONE";
+  run_status?: string;
+  summary?: string;
+  passed?: boolean;
+  command?: { command: string; exit_code: number; refused: string; output: string; timed_out?: boolean };
+};
+
+export type Team = {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  title: string;
+  goal: string;
+  base_branch: string;
+  branch: string;
+  base_commit: string;
+  status: TeamStatus;
+  max_parallel: number;
+  review: boolean;
+  qa_command: string;
+  integration_session_id: string | null;
+  job_id: string | null;
+  warnings: string[];
+  qa: TeamQa;
+  note: string;
+  error: string;
+  task_counts?: Partial<Record<TeamTaskStatus, number>>;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  finished_at: string | null;
+  /** Only on GET /code/teams/{id}. */
+  tasks?: TeamTask[];
+  integration_run?: Run | null;
+};
+
+/** The team is at work: its state changes on its own. */
+export const teamLive = (s: TeamStatus) => s === "planning" || s === "running";
+
+export const TEAM_STATUS_LABEL: Record<TeamStatus, string> = {
+  planning: "Planning",
+  planned: "Planned",
+  running: "Working",
+  needs_attention: "Needs attention",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+export const TASK_STATUS_LABEL: Record<TeamTaskStatus, string> = {
+  pending: "Waiting",
+  running: "Working",
+  reviewing: "In review",
+  approved: "Approved",
+  merging: "Merging",
+  merged: "Merged",
+  blocked: "Blocked",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+export function teamBadge(s: TeamStatus | TeamTaskStatus): string {
+  if (s === "done" || s === "merged") return "badge badge-success";
+  if (s === "failed" || s === "blocked") return "badge badge-danger";
+  if (s === "needs_attention") return "badge badge-warning";
+  if (s === "cancelled" || s === "pending" || s === "planned") return "badge";
+  return "badge badge-info";
+}
+
+/** Read a plan pasted as JSON: a list of tasks, or an object with a "tasks" list. Throws a readable error. */
+export function parsePlan(text: string): TeamTaskIn[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("The tasks are not valid JSON.");
+  }
+  const tasks = Array.isArray(data) ? data : (data as { tasks?: unknown })?.tasks;
+  if (!Array.isArray(tasks) || tasks.length === 0) throw new Error("Give a list of tasks, or an object with a \"tasks\" list.");
+  return tasks.map((t, i) => {
+    const x = t as Partial<TeamTaskIn>;
+    if (!x || typeof x.key !== "string" || typeof x.title !== "string" || typeof x.instructions !== "string" || !Array.isArray(x.owns))
+      throw new Error(`Task ${i + 1}: give key, role, title, instructions and owns.`);
+    return { ...x, role: x.role ?? "general" } as TeamTaskIn;
+  });
+}
+
+/** The plan as editable JSON. */
+export const planText = (tasks: TeamTask[]): string =>
+  JSON.stringify(
+    tasks.map(({ key, role, title, instructions, acceptance, owns, depends_on }) => ({ key, role, title, instructions, acceptance, owns, depends_on })),
+    null,
+    2,
+  );

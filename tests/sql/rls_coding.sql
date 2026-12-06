@@ -36,6 +36,12 @@ INSERT INTO code_sessions (id, workspace_id, project_id, conversation_id, title,
 INSERT INTO code_project_env (id, workspace_id, project_id, name, value_enc)
   VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
           'API_TOKEN', '\x00');
+INSERT INTO code_teams (id, workspace_id, project_id, title, goal, base_branch, branch, integration_session_id)
+  VALUES ('abababab-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001',
+          'dddddddd-0000-0000-0000-000000000001', 't', 'g', 'main', 'virelo/team', 'ffffffff-0000-0000-0000-000000000001');
+INSERT INTO code_team_tasks (id, workspace_id, team_id, position, key, role, title, instructions, session_id)
+  VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'abababab-0000-0000-0000-000000000001', 0,
+          'api', 'backend', 'x', 'y', 'ffffffff-0000-0000-0000-000000000001');
 
 -- B owns workspace WB with its own conversation.
 SELECT set_config('virelo.user_id', '22222222-2222-2222-2222-222222222222', true);
@@ -96,6 +102,37 @@ BEGIN
     RAISE EXCEPTION 'FAIL: B started a session on A project';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
+  -- Teams and their tasks of A are invisible and untouchable for B.
+  IF (SELECT count(*) FROM code_teams) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A teams'; END IF;
+  IF (SELECT count(*) FROM code_team_tasks) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A team tasks'; END IF;
+  UPDATE code_teams SET status = 'cancelled'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B cancelled A team'; END IF;
+  UPDATE code_team_tasks SET status = 'approved'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B approved A task'; END IF;
+  DELETE FROM code_teams; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B deleted A team'; END IF;
+  BEGIN
+    INSERT INTO code_team_tasks (id, workspace_id, team_id, position, key, role, title, instructions)
+      VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'abababab-0000-0000-0000-000000000001', 1,
+              'evil', 'backend', 'x', 'y');
+    RAISE EXCEPTION 'FAIL: B added a task to A team';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- A team in B's own workspace on A's project, or a task of B's on A's team: the composite keys refuse them.
+  BEGIN
+    INSERT INTO code_teams (id, workspace_id, project_id, title, goal, base_branch, branch)
+      VALUES (gen_random_uuid(), 'bbbbbbbb-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              't', 'g', 'main', 'virelo/x');
+    RAISE EXCEPTION 'FAIL: B made a team on A project';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO code_team_tasks (id, workspace_id, team_id, position, key, role, title, instructions)
+      VALUES (gen_random_uuid(), 'bbbbbbbb-0000-0000-0000-000000000001', 'abababab-0000-0000-0000-000000000001', 1,
+              'evil', 'backend', 'x', 'y');
+    RAISE EXCEPTION 'FAIL: B attached a task to A team';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
   UPDATE code_projects SET name = 'pwned'; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B updated A project'; END IF;
   DELETE FROM code_projects; GET DIAGNOSTICS n = ROW_COUNT;
@@ -144,6 +181,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: A made a session of a workspace B conversation';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
+  -- A task or a team of A cannot point at a session of another workspace.
+  BEGIN
+    UPDATE code_team_tasks SET session_id = gen_random_uuid();
+    RAISE EXCEPTION 'FAIL: a task points at a session that does not exist in its workspace';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
   DELETE FROM code_conversation_projects;
   BEGIN
     INSERT INTO code_conversation_projects (conversation_id, workspace_id, project_id)
@@ -189,6 +232,22 @@ BEGIN
       VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
               'Y', '\x00');
     RAISE EXCEPTION 'FAIL: viewer set a variable';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- A viewer follows teams but changes nothing about them.
+  IF (SELECT count(*) FROM code_teams) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot read teams'; END IF;
+  IF (SELECT count(*) FROM code_team_tasks) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot read tasks'; END IF;
+  UPDATE code_teams SET status = 'cancelled'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer cancelled a team'; END IF;
+  UPDATE code_team_tasks SET status = 'approved'; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer approved a task'; END IF;
+  DELETE FROM code_team_tasks; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer deleted a task'; END IF;
+  BEGIN
+    INSERT INTO code_teams (id, workspace_id, project_id, title, goal, base_branch, branch)
+      VALUES (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001',
+              't', 'g', 'main', 'virelo/v');
+    RAISE EXCEPTION 'FAIL: viewer made a team';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   UPDATE code_projects SET settings = '{"network": true}'; GET DIAGNOSTICS n = ROW_COUNT;

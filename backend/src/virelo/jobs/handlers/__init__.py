@@ -6,6 +6,7 @@ from virelo.jobs.handlers import (
     agents,  # noqa: F401
     byok,  # noqa: F401  (external_ai.test)
     coding,  # noqa: F401
+    coding_teams,  # noqa: F401  (coding.team)
     collab,  # noqa: F401
     creative,  # noqa: F401
     evals,  # noqa: F401  (eval.run)

@@ -253,9 +253,11 @@ Audited actions:
 
 - **A preview URL in the browser**: a session's dev server opens on your own computer with `virelo preview`
   ([PREVIEWS.md](PREVIEWS.md)), not at an address on Virelo.
-- **Orchestrated parallel agents**: one instruction split across several sessions, with the results compared or
-  combined automatically. You can run several sessions at once by hand, and fork to try alternatives.
-- **Merging inside Virelo**: there is no merge button. See [Getting the work out](#getting-the-work-out).
+- **Comparing alternatives automatically**: the same instruction run in several sessions and the best kept. Fork
+  to try alternatives by hand. Splitting one goal between several agents, with their work merged, is what
+  [coding teams](CODING_TEAMS.md) do.
+- **A merge button**: sessions are not merged into your branch inside Virelo. See
+  [Getting the work out](#getting-the-work-out). (Teams merge their tasks into the team's own branch.)
 - **Per-session variables**: variables belong to the project and are the same in every session.
 - **Resource limits per session**: limits are per project sandbox and shared by its sessions.
 

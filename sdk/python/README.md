@@ -163,6 +163,10 @@ virelo connect --status                 # tests the saved connection
 virelo acp                              # coding agent for editors that speak ACP (docs/ACP.md)
 virelo setup codex                      # configure a coding tool for Virelo (docs/CODING_TOOLS.md)
 virelo connect --print-key              # the saved key, for tools that ask a command for it
+virelo session new PROJECT "Fix the parser" --prompt "..."   # an agent on its own branch (docs/CODING_SESSIONS.md)
+virelo process start PROJECT -n web -- npm run dev           # a dev server in the sandbox (docs/PREVIEWS.md)
+virelo preview PROJECT 3000                                  # open it on this computer
+virelo team new PROJECT "Items" --goal "..." --wait          # several agents on one goal (docs/CODING_TEAMS.md)
 ```
 
 `--json` prints machine-readable output. Global options: `--base-url`, `--api-key`, `--workspace` (or the

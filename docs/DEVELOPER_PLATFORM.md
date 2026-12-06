@@ -15,6 +15,7 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 | Let agents and scripts find their way around a project's code (map, symbols, references, search by meaning) | The code index of a coding project | [CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md) |
 | Hand a task to an agent that works on the server on its own branch, several at once, and pick it up from any device | Coding sessions (IDE, `virelo session`, API) | [CODING_SESSIONS.md](CODING_SESSIONS.md) |
 | Run a project's dev server in its sandbox and open it in your browser | Background processes and `virelo preview` | [PREVIEWS.md](PREVIEWS.md) |
+| Split a goal between several agents, with each task's changes checked, reviewed and merged, then QA'd | Coding teams (IDE, `virelo team`, API) | [CODING_TEAMS.md](CODING_TEAMS.md) |
 | Script Virelo itself (chat, files, search, jobs) | The Python SDK and `virelo` command line | [SDK.md](SDK.md) |
 
 ## How the pieces fit
@@ -46,9 +47,9 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 
 ## What is not there
 
-- Coding sessions run agents on the server, each on its own branch and worktree, and several can run at
-  once. Orchestrated parallel agents (one task split across sessions and compared automatically) and a merge
-  button are not built yet: see [CODING_SESSIONS.md](CODING_SESSIONS.md#not-covered-yet).
+- Coding teams split a goal between agents and merge their work into a team branch. Running one task with
+  several agents and keeping the best, and a button that merges into your own branch, are not built yet: see
+  [CODING_TEAMS.md](CODING_TEAMS.md#not-covered-yet).
 - Previews open on the developer's own computer (`virelo preview`), not at a URL on Virelo: see
   [PREVIEWS.md](PREVIEWS.md#what-works-and-what-doesnt).
 - Cursor and Windsurf (now Devin Desktop) are not supported: see

@@ -52,6 +52,7 @@ from virelo.models import (
     Run,
     RunEvent,
     SearchHit,
+    Team,
     Upload,
     Webhook,
     WebhookDelivery,
@@ -755,6 +756,111 @@ class Coding(_Resource):
 
     async def delete_env(self, project_id: str, name: str) -> None:
         await self._c._json("DELETE", f"/api/code/projects/{path_id(project_id)}/env/{quote(name, safe='')}")
+
+    # ---------------------------------------------------------------- coding teams (docs/CODING_TEAMS.md)
+
+    async def teams(self, project_id: str, *, limit: int = 50) -> list[Team]:
+        """The project's teams, most recently changed first (with `task_counts`, without tasks)."""
+        return Team.from_list(
+            await self._c._json("GET", f"/api/code/projects/{path_id(project_id)}/teams", params={"limit": limit})
+        )
+
+    async def create_team(
+        self,
+        project_id: str,
+        title: str,
+        goal: str,
+        *,
+        tasks: list[dict[str, Any]] | None = None,
+        base_branch: str | None = None,
+        max_parallel: int = 2,
+        review: bool = True,
+        qa_command: str = "",
+        start: bool = True,
+    ) -> Team:
+        """Start a team on `goal`. Without `tasks` a planner splits the goal into tasks first. A task is a dict:
+        key, role, title, instructions, owns (path patterns), and optionally acceptance and depends_on. With
+        `start=False` the team waits (after planning) for `start_team`, so the plan can be read and changed."""
+        body: dict[str, Any] = {
+            "title": title,
+            "goal": goal,
+            "max_parallel": max_parallel,
+            "review": review,
+            "qa_command": qa_command,
+            "start": start,
+        }
+        if tasks is not None:
+            body["tasks"] = tasks
+        if base_branch:
+            body["base_branch"] = base_branch
+        return Team.from_dict(await self._c._json("POST", f"/api/code/projects/{path_id(project_id)}/teams", json=body))
+
+    async def team(self, team_id: str) -> Team:
+        """A team with its tasks."""
+        return Team.from_dict(await self._c._json("GET", f"/api/code/teams/{path_id(team_id)}"))
+
+    async def set_team_tasks(self, team_id: str, tasks: list[dict[str, Any]]) -> Team:
+        """Replace the plan of a team that has not started."""
+        return Team.from_dict(
+            await self._c._json("PUT", f"/api/code/teams/{path_id(team_id)}/tasks", json={"tasks": tasks})
+        )
+
+    async def start_team(self, team_id: str) -> Team:
+        """Start a planned team, or carry on with one that needs attention."""
+        return Team.from_dict(await self._c._json("POST", f"/api/code/teams/{path_id(team_id)}/start"))
+
+    async def cancel_team(self, team_id: str) -> Team:
+        """Stop the team, its agents and its unfinished tasks (branches and sessions stay)."""
+        return Team.from_dict(await self._c._json("POST", f"/api/code/teams/{path_id(team_id)}/cancel"))
+
+    async def rerun_team_qa(self, team_id: str) -> Team:
+        """Run QA again once every task is merged."""
+        return Team.from_dict(await self._c._json("POST", f"/api/code/teams/{path_id(team_id)}/qa"))
+
+    async def retry_task(self, team_id: str, key: str, *, instructions: str | None = None, start: bool = True) -> Team:
+        """Run a failed, blocked or cancelled task again in a new session; `instructions` are added to its own."""
+        body: dict[str, Any] = {"start": start}
+        if instructions:
+            body["instructions"] = instructions
+        return Team.from_dict(
+            await self._c._json(
+                "POST", f"/api/code/teams/{path_id(team_id)}/tasks/{quote(key, safe='')}/retry", json=body
+            )
+        )
+
+    async def approve_task(self, team_id: str, key: str, *, start: bool = True) -> Team:
+        """Approve a failed task's changes yourself: the team merges its branch as it is."""
+        return Team.from_dict(
+            await self._c._json(
+                "POST",
+                f"/api/code/teams/{path_id(team_id)}/tasks/{quote(key, safe='')}/approve",
+                json={"start": start},
+            )
+        )
+
+    async def delete_team(self, team_id: str) -> None:
+        """Delete a team that is not at work (its sessions and branches stay)."""
+        await self._c._json("DELETE", f"/api/code/teams/{path_id(team_id)}")
+
+    async def wait_team(
+        self,
+        team_id: str,
+        *,
+        timeout: float = 4 * 3600,
+        poll_interval: float = 5.0,
+        on_update: Callable[[Team], None] | None = None,
+    ) -> Team:
+        """Poll until the team stops working (planned, needs_attention, done, failed or cancelled)."""
+        deadline = time.monotonic() + timeout
+        while True:
+            team = await self.team(team_id)
+            if on_update:
+                on_update(team)
+            if team.stopped:
+                return team
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Team {path_id(team_id)} is still {team.status} after {timeout:g}s")
+            await self._c._sleep(poll_interval)
 
     # ---------------------------------------------------------------- background processes and previews
 
