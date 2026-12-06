@@ -23,8 +23,9 @@ into their prompt.
   and which is removed with the project.
 - **Incremental.** Every command first brings the index up to date. It lists the files, re-reads only those
   whose size or modification time changed (and re-parses them only when their content hash changed), and drops
-  deleted ones. On Virelo's own repository (848 files) a full index took 2.3 s on a laptop and an up-to-date
-  check 0.03 s.
+  deleted ones. On Virelo's own repository (869 files, about 12,000 definitions) the reference server indexes
+  everything in 5.4 s inside gVisor, and an up-to-date check takes 0.1 to 0.25 s; after an edit to two files
+  the update took 0.4 s.
 - **Time budget.** A call stops indexing a little before its time limit, keeps what it has done (files are
   written 200 at a time), and answers from that; the answer says how many files are still to do, and the
   next call continues.
@@ -88,6 +89,9 @@ does ("where are passwords hashed") rather than by its words:
    hash) in `code_chunks`. The text is not stored; it is read from the sandbox when a search needs it. Only
    files whose content hash changed are embedded again. A search embeds for at most 45 s (the agent's, 50 s;
    `POST /index/semantic`, 60 s) and reports how many files are left; a project is capped at 30,000 chunks.
+   On the reference server Virelo's repository gives 8,395 chunks, embedded in 56 s (BGE-M3 on one L4); the
+   first search of a project that size therefore answers from part of it and says so, and later searches
+   cover the rest.
 3. **Hybrid ranking.** The nearest chunks by cosine distance (exact search within the project) and the name
    search above are combined by reciprocal rank fusion. The best 24 are ordered by the reranker
    (bge-reranker-v2-m3) against the current text.
@@ -131,7 +135,7 @@ All under `/api/code/projects/{id}`, with the session cookie or an API key, for 
 | GET | `/index/tests` | `path` |
 | GET | `/index/duplicates` | `min_lines` (3–500), `limit` |
 | GET | `/index/search` | `q`, `limit` |
-| POST | `/index/semantic` | embed changed files (up to a minute); returns `{files, pending, embedded_now, complete}` |
+| POST | `/index/semantic` | embed changed files (up to a minute); returns `{files, pending, embedded_now, complete}` (`embedded_now` counts chunks) |
 | GET | `/index/semantic` | `q`, `limit` (1–50) |
 
 Every answer has an `index` object (`complete`, `pending`, files parsed in this call); paths outside the
@@ -147,7 +151,11 @@ project answer 400 and files that are not indexed 404.
   reranking and the fallbacks.
 - `tests/sql/rls_coding.sql`: `code_chunks` isolation between workspaces, viewers, no updates.
 - `backend/tests/e2e/test_code_index.py`: the whole path on a running server (real sandbox, embedding model,
-  reranker), including re-embedding a changed file and dropping a deleted one.
+  reranker), including re-embedding a changed file and dropping a deleted one. With
+  `VIRELO_E2E_INDEX_REPO=<https URL>` it also clones a real repository into a project and times each step.
+  On the reference server with Virelo's own repository: clone 8.1 s, index 5.4 s, up-to-date check 0.24 s,
+  repository map 0.28 s, embedding 8,395 chunks 56 s, a search by meaning 3.2 s through the public route.
+  "Where are passwords checked at login" found the passkey and password login handlers and their tests.
 
 ## Not covered
 

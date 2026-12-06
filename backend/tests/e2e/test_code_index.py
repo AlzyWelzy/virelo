@@ -164,6 +164,6 @@ def test_code_index_real_repository(setup):  # noqa: F811
         f"\nrepository {url}: {st['index']['files']} files, {st['symbols']} symbols, "
         f"{st['resolved_imports']} resolved imports, languages {st['languages']}\n"
         f"clone {clone_s:.1f}s; index {index_s:.1f}s; up-to-date check {noop_s:.2f}s; map {map_s:.2f}s; "
-        f"embedding {embedded} files in {embed_s:.1f}s over {rounds} calls; semantic search {search_s:.2f}s\n"
+        f"embedding {embedded} chunks in {embed_s:.1f}s over {rounds} calls; semantic search {search_s:.2f}s\n"
         f"top results: {[(x['path'], x.get('name')) for x in sem['results']]}"
     )

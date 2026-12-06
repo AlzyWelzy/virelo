@@ -126,7 +126,9 @@ per project:  virelo-sbx-<project id>   gVisor (runsc), uid 10001, read-only roo
     with optimistic SHA-256 checks.
   - `dnsfwd.py`: a DNS forwarder for networked sandboxes. It forwards only to
     the configured upstream resolvers (`VIRELO_SANDBOX_DNS`), so Docker's
-    embedded DNS cannot be used to look up Virelo's service names.
+    embedded DNS cannot be used to look up Virelo's service names. When no
+    upstream answers over UDP it asks over TCP, so it also works on networks
+    that drop DNS over UDP.
   - `askpass.sh`: lets git read the push token from the environment of a single
     command.
   - the project templates.
