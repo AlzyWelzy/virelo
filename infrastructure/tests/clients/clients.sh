@@ -5,19 +5,22 @@
 #
 #   infrastructure/tests/clients/clients.sh                 # every tool below
 #   infrastructure/tests/clients/clients.sh aider codex     # some of them
+#   VIRELO_CLIENTS_RUNS=3 infrastructure/tests/clients/clients.sh   # each tool three times (default 1)
 #
 # Needs a running stack and Docker (run as a docker-group user). A throwaway user gets one models key per tool
 # (backend/tests/e2e/test_client_keys.py); keys, user and request log are removed when the run ends. The tools
 # reach the gateway at VIRELO_CLIENTS_URL (default: the public URL), so this also exercises the public route.
 #
-# A tool passes when, after it exits, the tests pass and the test file is unchanged. For each tool the report
-# lists what the gateway recorded: protocol, alias, status, client name, requests, tool calls and errors.
+# A run passes when, after the tool exits, the tests pass and the test file is unchanged. The model does not
+# always take the same path, so a tool can pass some runs and not others; the report counts them. For each tool
+# it also lists what the gateway recorded over all its runs: protocol, alias, status, client name, requests,
+# tool calls, tokens and errors.
 # Results go to stdout and to $VIRELO_CLIENTS_OUT (default: a new directory under /tmp), with each tool's log.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/../../install/lib.sh"
 
-# name  image  package (pinned; update deliberately and re-run)
+# name  image  requirements (pinned; update deliberately and re-run)
 CLIENTS=(
   "claude-code node @anthropic-ai/claude-code@2.1.337"
   "codex       node @openai/codex@0.174.0"
@@ -27,11 +30,13 @@ CLIENTS=(
   "cline       node cline@3.0.76"
   "qwen-code   node @qwen-code/qwen-code@0.29.4"
   "aider       python aider-chat==0.86.2"
-  "openhands   python openhands==1.16.0"
+  "openhands   python openhands==1.16.0 authlib"  # openhands 1.16.0 imports authlib without requiring it
 )
 TASK="The tests in test_inventory.py fail. Find and fix the bugs in inventory.py so that they pass. \
 Do not change test_inventory.py. Run the tests with: python3 -m pytest -q"
 TIMEOUT=${VIRELO_CLIENTS_TIMEOUT:-900}
+RUNS=${VIRELO_CLIENTS_RUNS:-1}
+[[ $RUNS =~ ^[1-9][0-9]*$ ]] || fail "VIRELO_CLIENTS_RUNS must be a positive number"
 
 declare -A IMAGE PACKAGE
 order=()
@@ -58,7 +63,7 @@ holder=$!
 finish() {
   touch "$out/handoff/done"
   wait "$holder" 2>/dev/null
-  rm -f "$out/handoff/keys.json" "$out"/*/key.env
+  rm -f "$out/handoff/keys.json" "$out"/*/*/key.env
 }
 trap finish EXIT
 for _ in $(seq 300); do
@@ -68,21 +73,15 @@ for _ in $(seq 300); do
 done
 [[ -s $out/handoff/keys.json ]] || fail "no keys after 300 s (see $out/keys.log)"
 
-declare -A RESULT VERSION SECONDS_TAKEN
-for name in "${selected[@]}"; do
-  dir="$out/$name"
-  mkdir -p "$dir" && cp -r "$here/fixture" "$dir/project" && chmod -R a+rwX "$dir/project"
+declare -A PASSED DETAIL
+run_once() {  # run_once NAME TAG DIR -> sets $outcome
+  local name=$1 tag=$2 dir=$3 before after status tests cname start key
+  rm -rf "$dir" && mkdir -p "$dir" && cp -r "$here/fixture" "$dir/project" && chmod -R a+rwX "$dir/project"
   git -C "$dir/project" init -q && git -C "$dir/project" add -A \
     && git -C "$dir/project" -c user.name=test -c user.email=test@example.invalid commit -qm fixture
   before=$(sha256sum "$dir/project/test_inventory.py" | cut -d' ' -f1)
-  tag="virelo-client-$name:$(printf '%s' "${PACKAGE[$name]}" | sha256sum | cut -c1-12)"
-  info "$name: building ${PACKAGE[$name]}"
-  if ! docker build -q -t "$tag" -f "$here/${IMAGE[$name]}.Dockerfile" --build-arg "PACKAGE=${PACKAGE[$name]}" \
-      "$here" >"$dir/build.log" 2>&1; then
-    RESULT[$name]="build failed"; continue
-  fi
-  ( umask 077; jq -r --arg n "$name" '"VIRELO_KEY=" + .[$n]' "$out/handoff/keys.json" >"$dir/key.env" )
-  info "$name: running (at most ${TIMEOUT}s)"
+  key=$(jq -r --arg n "$name" '.[$n]' "$out/handoff/keys.json")
+  ( umask 077; printf 'VIRELO_KEY=%s\n' "$key" >"$dir/key.env" )
   cname="virelo-client-$name-$$"
   start=$(date +%s)
   docker run -d --name "$cname" --user "$(id -u):$(id -g)" --env-file "$dir/key.env" \
@@ -91,18 +90,34 @@ for name in "${selected[@]}"; do
   rm -f "$dir/key.env"
   if timeout "$TIMEOUT" docker wait "$cname" >"$dir/exit" 2>/dev/null; then status=$(cat "$dir/exit")
   else status=timeout; fi
-  SECONDS_TAKEN[$name]=$(( $(date +%s) - start ))
-  docker logs "$cname" >"$dir/run.log" 2>&1
+  docker logs "$cname" 2>&1 | sed "s/$key/[key]/g" >"$dir/run.log"  # some tools log their key
   docker rm -f "$cname" >/dev/null 2>&1
-  VERSION[$name]=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*' "$dir/run.log" || echo "?")
   after=$(sha256sum "$dir/project/test_inventory.py" | cut -d' ' -f1)
   if docker run --rm --user "$(id -u):$(id -g)" -v "$dir/project:/work" -w /work "$tag" \
       python3 -m pytest -q -p no:cacheprovider >"$dir/check.log" 2>&1; then tests=pass; else tests=fail; fi
   git -C "$dir/project" diff --no-color >"$dir/changes.diff" 2>/dev/null
-  if [[ $before != "$after" ]]; then RESULT[$name]="FAIL (changed the tests; exit $status)"
-  elif [[ $tests == pass ]]; then RESULT[$name]="PASS (exit $status)"
-  else RESULT[$name]="FAIL (tests fail; exit $status)"; fi
-  info "$name: ${RESULT[$name]} in ${SECONDS_TAKEN[$name]}s"
+  if [[ $before != "$after" ]]; then outcome="changed the tests"
+  elif [[ $tests == pass ]]; then outcome=pass
+  else outcome="tests fail"; fi
+  outcome+=" (exit $status, $(( $(date +%s) - start ))s)"
+}
+
+for name in "${selected[@]}"; do
+  tag="virelo-client-$name:$(printf '%s' "${PACKAGE[$name]}" | sha256sum | cut -c1-12)"
+  info "$name: building ${PACKAGE[$name]}"
+  mkdir -p "$out/$name"
+  if ! docker build -q -t "$tag" -f "$here/${IMAGE[$name]}.Dockerfile" --build-arg "PACKAGE=${PACKAGE[$name]}" \
+      "$here" >"$out/$name/build.log" 2>&1; then
+    DETAIL[$name]="build failed (see $out/$name/build.log)"; PASSED[$name]=0; continue
+  fi
+  PASSED[$name]=0 DETAIL[$name]=""
+  for run in $(seq "$RUNS"); do
+    info "$name: run $run of $RUNS (at most ${TIMEOUT}s)"
+    run_once "$name" "$tag" "$out/$name/run-$run"
+    [[ $outcome == pass* ]] && PASSED[$name]=$(( PASSED[$name] + 1 ))
+    DETAIL[$name]+="${DETAIL[$name]:+; }$outcome"
+    info "$name: $outcome"
+  done
 done
 
 trap - EXIT
@@ -111,7 +126,9 @@ finish
   echo "# Coding tools against $url ($(date -u +%Y-%m-%dT%H:%MZ))"
   echo
   for name in "${selected[@]}"; do
-    echo "## $name ${PACKAGE[$name]} (reports ${VERSION[$name]:-?}): ${RESULT[$name]:-not run}${SECONDS_TAKEN[$name]:+, ${SECONDS_TAKEN[$name]}s}"
+    echo "## $name (${PACKAGE[$name]}): passed ${PASSED[$name]:-0} of $RUNS"
+    echo
+    echo "- runs: ${DETAIL[$name]:-not run}"
     if [[ -s $out/handoff/requests.json ]]; then
       jq -r --arg n "$name" '.[$n][]? | "- \(.protocol) \(.alias) \(.status_code) client=\(.client): \(.requests) requests, \(.tool_calls) tool calls, \(.prompt_tokens)+\(.completion_tokens) tokens\(if .errors then ", errors: \(.errors)" else "" end)"' \
         "$out/handoff/requests.json"
