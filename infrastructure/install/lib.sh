@@ -123,6 +123,9 @@ kv_set() { # kv_set FILE KEY VALUE (creates or replaces)
   local file=$1 key=$2 value
   value=$(kv_quote "$3")
   touch "$file"
+  # Unchanged: leave the file alone, so its modification time still says when a setting last changed
+  # (restart_stale_mounts restarts the services that mount a file changed after they started).
+  [[ $(grep -E "^$key=" "$file" | tail -1) == "$key=$value" ]] && return 0
   if grep -qE "^$key=" "$file"; then
     local tmp; tmp=$(mktemp)
     # The value goes through the environment: `awk -v` would turn backslashes in it into escape sequences.
@@ -180,6 +183,37 @@ compose_profiles() { # compose_profiles "gpu,cpu" ARGS...: docker compose with e
 }
 
 compose() { compose_profiles "$(env_get VIRELO_PROFILES)" "$@"; }
+
+# Docker Compose recreates a container when its compose configuration changes, but not when a file it
+# bind-mounts changes: an update that edited prometheus.yml left Prometheus running the old one. After `up`,
+# restart every running service with a mounted file newer than the container's start. Files count wherever
+# they are (llm.env, ...); directories only inside the checkout, since data directories change all the time.
+stale_mount_services() {
+  local svc src cid started epoch
+  declare -A seen=()
+  while IFS=$'\t' read -r svc src; do
+    [[ -n ${seen[$svc]:-} ]] && continue
+    if [[ -f $src ]]; then :
+    elif [[ -d $src && $src == "$VIRELO_ROOT"/* ]]; then :
+    else continue; fi
+    cid=$(compose ps -q "$svc" 2>/dev/null | head -1)
+    [[ -n $cid ]] || continue
+    started=$(docker inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null) || continue
+    epoch=$(date -d "$started" +%s 2>/dev/null) || continue
+    if [[ -n $(find "$src" -type f -newermt "@$epoch" -print -quit 2>/dev/null) ]]; then
+      seen[$svc]=1; echo "$svc"
+    fi
+  done < <(compose config --format json 2>/dev/null | jq -r '.services | to_entries[] | .key as $s
+    | (.value.volumes // [])[] | select(.type == "bind") | [$s, .source] | @tsv')
+}
+
+restart_stale_mounts() {
+  local stale
+  mapfile -t stale < <(stale_mount_services)
+  (( ${#stale[@]} )) || return 0
+  info "Restarting to load changed configuration files: ${stale[*]}"
+  compose restart "${stale[@]}" >/dev/null || warn "restarting ${stale[*]} failed: ./infrastructure/install/stack.sh restart ${stale[*]}"
+}
 
 # Hardware profiles: exactly one is active (VIRELO_PROFILES). Switching between CPU and GPU mode must not
 # leave the other profile's containers running (they hold the `llm`/`embed` aliases and GPU memory).
