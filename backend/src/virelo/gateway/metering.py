@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -168,8 +169,11 @@ class SSESplitter:
         return b
 
 
-def process_event(m: Meter, raw: bytes, *, keep_usage_chunk: bool) -> bytes | None:
-    """Observe one raw event and return the bytes to forward (with a trailing blank line), or None to drop it."""
+def process_event(
+    m: Meter, raw: bytes, *, keep_usage_chunk: bool, rewrite: Callable[[dict[str, Any]], None] | None = None
+) -> bytes | None:
+    """Observe one raw event and return the bytes to forward (with a trailing blank line), or None to drop it.
+    rewrite(obj) may change a JSON event in place before it is forwarded."""
     event = None
     data_lines: list[bytes] = []
     other: list[bytes] = []
@@ -199,6 +203,8 @@ def process_event(m: Meter, raw: bytes, *, keep_usage_chunk: bool) -> bytes | No
     if not forward:
         return None
     rename_model(obj, m.served, m.alias)
+    if rewrite is not None:
+        rewrite(obj)
     head = b"\n".join(other)
     body = b"data: " + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
     return (head + b"\n" + body if head else body) + b"\n\n"
