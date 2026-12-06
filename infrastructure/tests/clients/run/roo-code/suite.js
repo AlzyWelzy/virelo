@@ -8,7 +8,9 @@ exports.run = async function run() {
   if (!ext) throw new Error("Roo Code is not installed");
   const api = ext.isActive ? ext.exports : await ext.activate();
   console.log(`Roo Code ${ext.packageJSON.version} in VS Code ${vscode.version}`);
+  let done;
   const finished = new Promise((resolve, reject) => {
+    done = resolve;
     api.on("taskCompleted", (_id, usage) => resolve(usage));
     api.on("taskAborted", () => reject(new Error("Roo Code aborted the task")));
     setTimeout(() => reject(new Error("no completion within 14 minutes")), 14 * 60 * 1000);
@@ -17,6 +19,9 @@ exports.run = async function run() {
     if (message && message.partial) return;
     const kind = message.say || message.ask || message.type;
     console.log(`[${kind}] ${String(message.text || "").replace(/\s+/g, " ").slice(0, 300)}`);
+    // Roo Code 3.54 asks the user for feedback on its result instead of firing taskCompleted when it runs
+    // without a person (no webview open). That question means the task is finished.
+    if (message.type === "ask" && message.ask === "completion_result") done({ via: "completion_result" });
   });
   await api.startNewTask({
     configuration: {
