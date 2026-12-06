@@ -1,0 +1,124 @@
+{
+  "name": "virelo",
+  "displayName": "Virelo",
+  "description": "Inline code completion from your own self-hosted Virelo server.",
+  "version": "0.3.0",
+  "publisher": "virelo",
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AlzyWelzy/virelo",
+    "directory": "extensions/vscode"
+  },
+  "homepage": "https://github.com/AlzyWelzy/virelo/blob/main/docs/VSCODE.md",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "autocomplete",
+    "self-hosted",
+    "fill-in-the-middle",
+    "ai"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "virelo.connect",
+        "title": "Connect to a Virelo server",
+        "category": "Virelo"
+      },
+      {
+        "command": "virelo.disconnect",
+        "title": "Disconnect (forget the key)",
+        "category": "Virelo"
+      },
+      {
+        "command": "virelo.toggleAutocomplete",
+        "title": "Turn autocomplete on or off",
+        "category": "Virelo"
+      },
+      {
+        "command": "virelo.menu",
+        "title": "Show the Virelo menu",
+        "category": "Virelo"
+      }
+    ],
+    "configuration": {
+      "title": "Virelo",
+      "properties": {
+        "virelo.serverUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Your Virelo server, e.g. https://virelo.example.org. Set by \"Virelo: Connect to a Virelo server\"."
+        },
+        "virelo.autocomplete.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Suggest code as you type."
+        },
+        "virelo.autocomplete.model": {
+          "type": "string",
+          "default": "virelo-autocomplete",
+          "description": "Model alias used for completions."
+        },
+        "virelo.autocomplete.debounceMs": {
+          "type": "number",
+          "default": 150,
+          "minimum": 0,
+          "maximum": 2000,
+          "description": "Wait this long after the last keystroke before asking for a completion."
+        },
+        "virelo.autocomplete.maxLines": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 40,
+          "description": "Longest suggestion on an empty line (in the middle of a line, suggestions are one line)."
+        },
+        "virelo.autocomplete.disabledLanguages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "plaintext",
+            "markdown",
+            "scminput"
+          ],
+          "description": "Language ids without suggestions."
+        },
+        "virelo.autocomplete.contextFiles": {
+          "type": "number",
+          "default": 4,
+          "minimum": 0,
+          "maximum": 8,
+          "description": "Other open files of the same language sent with each request as context."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "package": "npm run build && vsce package --no-dependencies --out virelo-$npm_package_version.vsix",
+    "build:test": "esbuild test/integration/run.ts test/integration/suite.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --external:@vscode/test-electron --outdir=out/test",
+    "test:integration": "npm run build && npm run build:test && node out/test/run.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0",
+    "@vscode/test-electron": "^2.5.0"
+  }
+}

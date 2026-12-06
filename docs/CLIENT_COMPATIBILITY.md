@@ -37,6 +37,11 @@ On CPU installations (llama.cpp server b12973), `/v1/chat/completions`, `/v1/com
 | Protocol | The official ACP client library (agent-client-protocol 1.1) validates every message: initialize, session/new with modes, session/prompt, session/set_mode, session/cancel, session/update kinds (message and thought chunks, tool_call, tool_call_update with diff and terminal content), session/request_permission, fs/read_text_file, fs/write_text_file and the terminal methods. 9 tests in `sdk/python/tests/test_acp.py`. |
 | Live model | `sdk/python/tests/test_acp_live.py` against the reference server (gpt-oss-20b behind `virelo-coder`, through the public route): the agent fixed a bug in a small project, ran its test after asking permission, and reported the result. 2026-12-06, passed. |
 | Inside Zed, JetBrains, Neovim, Emacs | Not yet tested in the editors' own user interfaces. |
+## Virelo's VS Code extension
+
+[VSCODE.md](VSCODE.md). Tested in VS Code stable (downloaded by `@vscode/test-electron`, headless, 2026-12-06)
+against the reference server's `virelo-autocomplete` (Qwen2.5-Coder-1.5B, FP8): suggestions shown and accepted
+with the inline-suggestion commit command (what Tab runs), including a name only defined in another open file.
 
 ## Coding tools and IDE clients
 
