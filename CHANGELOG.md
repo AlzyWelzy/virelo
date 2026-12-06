@@ -21,6 +21,13 @@ version they lead to.
   allowance. The admin console gains a Model gateway page (aliases, 24-hour usage).
 - Models-only (inference) API keys, refused by the rest of the API, and per-key expiry, allowed models and
   endpoints, requests per minute and tokens per day (`docs/API_KEY_SECURITY.md`).
+- `virelo acp`: a coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim,
+  Emacs; `docs/ACP.md`). It reads, searches and edits the project and runs commands, through the editor where
+  the editor offers it. Edits show as diffs. Edits, commands and MCP tools ask permission first, and modes
+  (ask, accept edits, read only) change that. Paths outside the project are refused, cancelling stops the turn,
+  and stdio MCP servers from the editor are supported. The model runs on Virelo through the model gateway.
+- `virelo connect`: saves a models key for the agent in the system keychain (or a user-only file where there is
+  none), after checking it against the server.
 
 ## [0.2.0] - release candidate
 

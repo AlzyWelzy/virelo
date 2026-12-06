@@ -133,6 +133,78 @@ def configure(
 
 
 @app.command()
+def connect(
+    base_url: Annotated[str | None, typer.Argument(help="Your Virelo URL, e.g. https://virelo.example.org")] = None,
+    key: Annotated[str | None, typer.Option("--key", help="A models key (vk_...); asked for when omitted.")] = None,
+    status: Annotated[bool, typer.Option("--status", help="Show the saved connection and test it.")] = False,
+    forget: Annotated[bool, typer.Option("--forget", help="Remove the saved key.")] = False,
+) -> None:
+    """Connect editors and coding agents on this computer to Virelo's models (`virelo acp`, docs/ACP.md).
+
+    Create a "Models only" key under Settings → API keys first. It is kept in the system keychain where there
+    is one, otherwise in the CLI config file (readable by you only)."""
+    from virelo import credentials
+
+    saved_url, saved_key = credentials.load(None)
+    if status or forget:
+        if not saved_url or not saved_key:
+            fail("Not connected. Run `virelo connect https://your-virelo`.")
+        assert saved_url and saved_key
+        if forget:
+            credentials.forget(saved_url)
+            typer.echo(f"Removed the key for {saved_url}.")
+            return
+        models = _gateway_models(saved_url, saved_key)
+        typer.echo(f"Connected to {saved_url}: {len(models)} model(s): {', '.join(models)}")
+        return
+    url = base_url or typer.prompt("Virelo URL", default=saved_url or None)
+    try:
+        url = normalise_base_url(url)
+    except VireloError as e:
+        fail(str(e))
+    if not key:
+        typer.echo(f'Create a "Models only" key at {url}/settings#api-keys, then paste it here.')
+        key = typer.prompt("Key (vk_...)", hide_input=True)
+    key = key.strip()
+    if not key.startswith("vk_"):
+        fail("Keys start with vk_.")
+    models = _gateway_models(url, key)
+    where = credentials.store(url, key)
+    typer.echo(f"Connected to {url}: {len(models)} model(s) available ({', '.join(models)}).")
+    typer.echo("Key saved in the system keychain." if where == "keychain" else f"Key saved in {where} (no keychain).")
+    typer.echo("Editors that speak ACP can now start the agent with: virelo acp")
+
+
+def _gateway_models(url: str, key: str) -> list[str]:
+    import httpx
+
+    try:
+        r = httpx.get(f"{url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+    except httpx.HTTPError as e:
+        fail(f"Could not reach {url}: {e}")
+    if r.status_code == 401:
+        fail("The server refused the key (revoked, expired or mistyped).")
+    if r.status_code >= 400:
+        fail(f"The server answered {r.status_code}: {r.text[:200]}")
+    return [m["id"] for m in r.json().get("data", [])]
+
+
+@app.command()
+def acp(
+    model: Annotated[str, typer.Option("--model", "-m", help="Model alias the agent uses.")] = "virelo-coder",
+) -> None:
+    """Run the coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains, Neovim, Emacs).
+
+    The editor starts this command and talks to it over stdin/stdout; see docs/ACP.md for each editor's
+    settings. Run `virelo connect` once first."""
+    from virelo import credentials
+    from virelo.acp import serve
+
+    url, key = credentials.load(STATE.base_url)
+    serve(url and normalise_base_url(url), STATE.api_key or key, model)
+
+
+@app.command()
 def whoami(as_json: JsonOpt = False) -> None:
     """Show the account the API key belongs to."""
     me = run(client().me)

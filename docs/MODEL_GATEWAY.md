@@ -173,6 +173,9 @@ client = OpenAI(base_url="https://<your-server>/v1", api_key="vk_...")
 print(client.chat.completions.create(model="virelo-coder", messages=[{"role": "user", "content": "Hi"}]))
 ```
 
+Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim, Emacs) can run Virelo's own coding
+agent, `virelo acp`, which uses the gateway: see [ACP.md](ACP.md).
+
 Which third-party coding tools have been tested against the gateway, with what results, is recorded in
 [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md). A tool is listed there only after it has been run against a
 real server.
