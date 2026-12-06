@@ -92,9 +92,14 @@ asyncio.run(fwd.serve("127.0.0.1", 3000))
 | Preview connections | 600 per minute per person; 64 open at once per server (`SANDBOX_MAX_RELAYS`) |
 | A preview connection | Up to 8 hours (`SANDBOX_TTY_MAX_S`) |
 
-A background process lives as long as the sandbox. The sandbox stops when nothing has used it for 30 minutes
-(`VIRELO_SANDBOX_IDLE_S`), when the server needs room for another one, when it runs out of memory, or when
-someone stops it. When it stops, its processes end too.
+A background process lives as long as the sandbox. The sandbox stops in these cases, and its processes end
+with it:
+
+- nothing has used it for 30 minutes (`VIRELO_SANDBOX_IDLE_S`);
+- the server needs room for another sandbox;
+- it runs out of memory;
+- someone stops it;
+- an owner or admin changes the project's internet access or command policy.
 
 These all count as use of the sandbox:
 

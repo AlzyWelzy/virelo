@@ -179,13 +179,29 @@ def test_processes_ports_and_forwarding(setup):  # noqa: F811
     r = alice.patch(f"/api/code/projects/{pid}", json={"settings": {"command_policy": "open"}})
     assert r.status_code == 200, r.text
 
+    # Changing the command policy restarted the sandbox: its processes ended with it, and are not mistaken for
+    # whatever now has their process ids.
+    old = {p["id"]: p for p in alice.get(f"/api/code/projects/{pid}/processes").json()}
+    for gone in (web["id"], echoer):
+        assert not old[gone]["running"] and old[gone]["exit_code"] is None and not old[gone]["stopped"], old[
+            gone
+        ]
+    assert alice.post(f"/api/code/projects/{pid}/processes/{web['id']}/stop").json()["stopped"] is False
+    wait_port(alice, pid, 8765, present=False, timeout=5)
+
     # Stopping ends the process and everything it started; the port closes.
-    r = alice.post(f"/api/code/projects/{pid}/processes/{web['id']}/stop")
+    r = start(alice, pid, "sleep 600 & python3 -m http.server 8767", name="web2")
+    assert r.status_code == 201, r.text
+    web2 = r.json()
+    wait_port(alice, pid, 8767)
+    r = alice.post(f"/api/code/projects/{pid}/processes/{web2['id']}/stop")
     assert r.status_code == 200 and r.json()["stopped"] and r.json()["process"]["stopped"], r.text
-    wait_port(alice, pid, 8765, present=False, timeout=20)
-    assert alice.post(f"/api/code/projects/{pid}/processes/{echoer}/stop").json()["stopped"]
-    again = alice.post(f"/api/code/projects/{pid}/processes/{web['id']}/stop").json()
-    assert again["stopped"] is False
+    assert not r.json()["process"]["running"]
+    wait_port(alice, pid, 8767, present=False, timeout=20)
+    res = alice.post(
+        f"/api/code/projects/{pid}/run", json={"command": "pgrep -f 'slee[p] 600' || echo none"}
+    ).json()
+    assert res["stdout"].strip() == "none", res
 
     admin = setup["admin"]
     for action in ("coding.process.start", "coding.process.stop", "coding.forward.open"):
