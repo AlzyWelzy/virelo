@@ -1,12 +1,14 @@
 # Releases and verified images
 
-> **Status: partly verified (2026-12-05, with 0.1.0-rc.1).** The workflow
-> built, signed and published all nine images with attested SBOMs. The
-> installer's own verification accepted them and refused the identity of
-> another tag or repository; a stack started from them passed the chat,
-> knowledge and agent end-to-end tests. Not verified yet: a complete
-> `install.sh --use-release` on a fresh machine, and `update.sh
-> --use-release`.
+> **Status: verified (2026-12-06, with 0.2.0).** The workflow built, signed
+> and published all nine images with attested SBOMs, and the installer's own
+> verification refused the identity of another tag or repository. On a fresh
+> CPU-only virtual machine, `install.sh --use-release 0.1.0` installed from
+> the released images; `update.sh --use-release` moved it through
+> 0.2.0-rc.1 to rc.3, back to 0.1.0 and forward again with the data intact;
+> and a second, empty machine was rebuilt from the off-site backup alone
+> (`docs/DISASTER_RECOVERY.md`). Not verified on a virtual machine: the GPU
+> profile, which the live server runs.
 
 A Virelo release is a version tag `vMAJOR.MINOR.PATCH` on the repository.
 For each one, the release workflow (`.github/workflows/release.yml`)

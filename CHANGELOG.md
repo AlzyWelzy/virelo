@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.3.0] - release candidate
+
 ### Added
 
 - Model gateway (`docs/MODEL_GATEWAY.md`): OpenAI- and Anthropic-compatible endpoints at `/v1` and `/anthropic`
@@ -32,7 +34,6 @@ version they lead to.
   (FP8, chosen by benchmark) on GPU 0 next to the chat model, as the `virelo-autocomplete` alias. The chat
   model keeps its 64K context with a smaller share of GPU 0. It needs two GPUs. The gateway recognises the
   fill-in-the-middle format from the served model, and the formats include Mellum and Granite Code.
-
 - VS Code extension (`extensions/vscode`, `docs/VSCODE.md`): inline code completion from the server's
   autocomplete model. It sends context from other open files and cancels as you type, and shows its state in the
   status bar. The key is kept in VS Code's secret storage. Each release attaches it as `virelo-<version>.vsix`.
@@ -42,7 +43,7 @@ version they lead to.
 - Autocomplete requests failed with 400 on vLLM, which accepts at most four stop strings; special tokens were
   dropped from the output, so the format's markers could not stop generation either.
 
-## [0.2.0] - release candidate
+## [0.2.0] - 2026-12-06
 
 ### Added
 
@@ -343,5 +344,7 @@ First public version: milestones M1 to M7.
   Paddle), plans, subscription credits, Keycloak and a central account
   system. See [FOSS_CONVERSION_GAP_REPORT.md](FOSS_CONVERSION_GAP_REPORT.md).
 
-[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.2.0...HEAD
+[0.3.0]: https://github.com/AlzyWelzy/virelo/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.2.0
 [0.1.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.1.0
