@@ -106,7 +106,9 @@ if [[ -n $PITR_TIME || $PITR_LIST == 1 ]]; then pitr_restore; exit 0; fi
 REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
-have restic || fail "restic is not installed (sudo apt install restic)"
+# A new machine (install.sh, then restore) has no restic yet: install it, as backup.sh does.
+have restic || { step "Installing restic"; apt-get update -q >/dev/null; apt_install restic; } \
+  || fail "could not install restic (sudo apt install restic)"
 if (( OFFSITE )); then
   # Restore from the off-site repository: put your saved backup-offsite.env and restic-offsite.password in
   # the secrets directory first (root, mode 600).

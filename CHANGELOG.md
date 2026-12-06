@@ -46,6 +46,17 @@ version they lead to.
 - The postgres service runs with WAL archiving on and mounts `backups/pitr`; updating restarts PostgreSQL
   once.
 
+### Fixed
+
+- Traefik's own metrics (per-router request counts, runtime statistics) were readable by anyone at `/metrics`
+  on the public site. They now have an internal entrypoint that no port publishes; Prometheus scrapes
+  `traefik:8082`.
+- `doctor.sh` run without root warned "backups are on this machine only" although an off-site copy was set up
+  (the secrets directory is root-only). It now recognises the off-site copy from its last-success stamp.
+- `restore.sh` installs `restic` when it is missing, so restoring onto a new machine needs no extra step
+  (`install.sh` installs it too). `docs/DISASTER_RECOVERY.md` now says that an SFTP off-site repository also
+  needs root's SSH key on the new machine.
+
 ## [0.1.0] - 2026-12-05
 
 First public version: milestones M1 to M7.

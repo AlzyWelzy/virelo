@@ -103,7 +103,7 @@ preflight() {
   (( mem_gb >= 15 )) || warn "Less than 16 GB RAM: only CPU mode with small models will work."
   (( disk_gb >= 60 )) || warn "Less than 60 GB free: models will not fit."
   apt-get update -q >/dev/null
-  apt_install ca-certificates curl gnupg jq git pciutils openssl rsync coreutils tar
+  apt_install ca-certificates curl gnupg jq git pciutils openssl rsync coreutils tar restic
   if (( FORCED_CPU )); then info "CPU mode chosen with --cpu-only (use --gpu to switch back)"
   elif nvidia_gpu_present; then ok "NVIDIA GPU hardware detected"; else info "No NVIDIA GPU detected: CPU mode"; CPU_ONLY=1; fi
 }
