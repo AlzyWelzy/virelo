@@ -158,6 +158,9 @@ virelo search "fog signal code" -k 3
 virelo jobs list --status running
 virelo jobs submit knowledge.ingest --input '{"document_id": "..."}' --wait
 virelo jobs wait <job-id>               # exit code 0 only if it succeeded (3 on timeout)
+virelo connect https://virelo.example.org   # saves a "Models only" key in the system keychain
+virelo connect --status                 # tests the saved connection
+virelo acp                              # coding agent for editors that speak ACP (docs/ACP.md)
 ```
 
 `--json` prints machine-readable output. Global options: `--base-url`, `--api-key`, `--workspace` (or the
@@ -171,6 +174,8 @@ uv sync
 uv run pytest -q
 # Against a real server (creates a conversation, a small file and a webhook in your first workspace):
 VIRELO_LIVE_BASE_URL=https://virelo.example.org VIRELO_LIVE_API_KEY=vk_... uv run pytest tests/test_live.py -q
+# The ACP agent against a real model (a "Models only" key; edits a project in a temporary folder):
+VIRELO_LIVE_BASE_URL=https://virelo.example.org VIRELO_LIVE_INFERENCE_KEY=vk_... uv run pytest tests/test_acp_live.py -q
 ```
 
 ## Licence

@@ -103,7 +103,8 @@ An adversarial pass over everything built in M1 to M7, in three areas (identity;
 | Phase | Status | Notes |
 |-------|--------|-------|
 | 1. Model gateway, aliases, inference keys | **VERIFIED** | `virelo-gateway` deployed on the reference server (branch `gateway`). `tests/e2e/test_gateway.py` 5/5 against vLLM 0.34 + gpt-oss-20b through the public route: Chat (plain, streamed, tool calls), Completions, Responses (plain, streamed function call, owner-only retrieval), Anthropic Messages (plain, streamed, tool use, count_tokens), embeddings, rerank, key restrictions, expiry and revocation, request log. RLS `rls_gateway.sql` PASS in CI. 18 unit tests (metering on recorded streams, scheduler, fill-in-the-middle, proxy against a fake vLLM). llama.cpp b12973 (CPU mode) answers all five chat endpoints. Third-party clients are not tested yet (`docs/CLIENT_COMPATIBILITY.md`). |
-| 2. Autocomplete model on GPU 0 | not started | endpoint and prompt formats done; model choice by benchmark next |
+| 2. Autocomplete model on GPU 0 | in progress | endpoint and prompt formats done; model choice by benchmark |
+| 3. ACP agent (`virelo acp`) and `virelo connect` | **VERIFIED** (protocol, live model) | 9 conformance tests driven by the official ACP client library (edits with diffs and permission, allow/reject always, paths outside the project refused, read-only mode, local and editor-terminal commands, stdio MCP tools, cancellation, errors). Live: gpt-oss-20b through the public gateway fixed a bug and ran the test. Keys in the OS keychain (`keyring`), file fallback. Not yet tried inside each editor's UI. |
 
 ## Components
 

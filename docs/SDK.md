@@ -64,6 +64,8 @@ virelo upload notes.md --collection <id> --wait
 virelo search "fog signal code" -k 3
 virelo jobs list --status running
 virelo jobs wait <job-id>                    # exit code 0 only if the job succeeded
+virelo connect https://virelo.example.org    # a models key for editors, kept in the system keychain
+virelo acp                                   # the coding agent editors start (docs/ACP.md)
 ```
 
 `--json` gives machine-readable output. See [the SDK README](../sdk/python/README.md) for every method and

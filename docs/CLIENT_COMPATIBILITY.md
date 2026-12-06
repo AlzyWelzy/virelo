@@ -28,6 +28,16 @@ BGE reranker v2 m3) through the public Traefik route. Last run: 2026-12-06, 5 te
 On CPU installations (llama.cpp server b12973), `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
 `/v1/messages` and `/v1/messages/count_tokens` were checked to answer directly on the model server.
 
+## Virelo's own agent for ACP editors
+
+`virelo acp` ([ACP.md](ACP.md)), from the Python command line:
+
+| Check | Result |
+| --- | --- |
+| Protocol | The official ACP client library (agent-client-protocol 1.1) validates every message: initialize, session/new with modes, session/prompt, session/set_mode, session/cancel, session/update kinds (message and thought chunks, tool_call, tool_call_update with diff and terminal content), session/request_permission, fs/read_text_file, fs/write_text_file and the terminal methods. 9 tests in `sdk/python/tests/test_acp.py`. |
+| Live model | `sdk/python/tests/test_acp_live.py` against the reference server (gpt-oss-20b behind `virelo-coder`, through the public route): the agent fixed a bug in a small project, ran its test after asking permission, and reported the result. 2026-12-06, passed. |
+| Inside Zed, JetBrains, Neovim, Emacs | Not yet tested in the editors' own user interfaces. |
+
 ## Coding tools and IDE clients
 
 Not yet tested. Each tool will be added here with its version, the configuration used, and what worked and what
