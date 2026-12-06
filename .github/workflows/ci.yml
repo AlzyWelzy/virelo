@@ -20,7 +20,7 @@ jobs:
     defaults: { run: { working-directory: backend } }
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }
       - run: uv sync --locked --group dev
       - run: uv run ruff check src tests
@@ -36,7 +36,7 @@ jobs:
     defaults: { run: { working-directory: sdk/python } }
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with: { python-version: "${{ matrix.python }}" }
       - run: uv sync --locked --group dev
       - run: uv run ruff check src tests
@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.13" }  # the sandbox image's Python (Debian trixie)
       - name: Install the code index's pinned parsers and pytest
         run: |
@@ -64,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }  # the daemon image's Python
       - name: Install the pinned requirements
         working-directory: services/sandboxd
@@ -97,7 +97,7 @@ jobs:
       VIRELO_DB_APP_PASSWORD: ci-app
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }
       - name: Initialise the database like a fresh install
         run: |
