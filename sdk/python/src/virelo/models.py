@@ -403,6 +403,36 @@ class Checkpoint(Model):
 
 
 @dataclass
+class Process(Model):
+    """A background process of a coding project or session (docs/PREVIEWS.md)."""
+
+    id: str = ""
+    name: str = ""
+    command: str = ""
+    cwd: str = ""
+    running: bool = False
+    exit_code: int | None = None
+    stopped: bool = False
+    started_at: str | None = None
+    ended_at: str | None = None
+    log_bytes: int = 0
+
+
+@dataclass
+class Port(Model):
+    """A TCP port something listens on in a project's sandbox. `reachable`: it listens on 127.0.0.1, ::1 or all
+    addresses, so it can be forwarded. `process` is {"id", "name"} when a Virelo process opened it; `mine` when
+    that process belongs to the checkout asked about."""
+
+    port: int = 0
+    addresses: list[str] = field(default_factory=list)
+    reachable: bool = False
+    process: dict[str, Any] | None = None
+    mine: bool = False
+    listening: bool = True
+
+
+@dataclass
 class EnvVar(Model):
     """A project variable. Values are write-only: the API never returns them."""
 

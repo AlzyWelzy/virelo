@@ -57,6 +57,8 @@ class Config:
     # A sandbox whose only activity is terminals nobody has typed in for this long may be stopped when
     # another project needs a slot (otherwise a few forgotten terminals block everyone's sandboxes).
     tty_idle_s: int = 20 * 60
+    # Open preview connections (port relays) per sandbox; a page and its live reload need a handful.
+    max_relays: int = 64
     idle_s: int = 30 * 60
     max_lifetime_s: int = 8 * 3600
     max_running: int = 8
@@ -131,6 +133,7 @@ def get_config() -> Config:
         exec_timeout_max_s=_int("SANDBOX_EXEC_TIMEOUT_MAX_S", 1800),
         tty_max_s=_int("SANDBOX_TTY_MAX_S", 8 * 3600),
         tty_idle_s=_int("SANDBOX_TTY_IDLE_S", 20 * 60),
+        max_relays=_int("SANDBOX_MAX_RELAYS", 64),
         idle_s=_int("SANDBOX_IDLE_S", 30 * 60),
         max_lifetime_s=_int("SANDBOX_MAX_LIFETIME_S", 8 * 3600),
         max_running=_int("SANDBOX_MAX_RUNNING", 8),

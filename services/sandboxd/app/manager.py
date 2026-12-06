@@ -198,6 +198,7 @@ class Manager:
         self.last_used: dict[str, float] = {}
         self.active: dict[str, int] = defaultdict(int)
         self.ttys: dict[str, int] = defaultdict(int)  # the part of `active` that is open terminals
+        self.relays: dict[str, int] = defaultdict(int)  # the part of `active` that is open port relays
         # Deleted projects (ids are never reused): a request still in flight when its project is deleted must
         # not recreate the sandbox or its directory, which nothing would ever clean up again.
         self._deleted: set[str] = set()
@@ -229,6 +230,7 @@ class Manager:
             "last_used": self.last_used.get(name),
             "active_sessions": self.active.get(name, 0),
             "terminals": self.ttys.get(name, 0),
+            "relays": self.relays.get(name, 0),
         }
 
     async def disk_usage(self, project_id: str, max_age: float = 15.0) -> int:
@@ -341,8 +343,9 @@ class Manager:
         def evictable(n: str) -> bool:
             if not self.active.get(n):
                 return True
-            # Only terminals, and nobody has typed in them for a while: forgotten tabs, not work.
-            return self.active[n] <= self.ttys.get(n, 0) and now - self.last_used.get(n, now) > self.cfg.tty_idle_s
+            # Only terminals and previews, and nothing went through them for a while: forgotten tabs, not work.
+            passive = self.ttys.get(n, 0) + self.relays.get(n, 0)
+            return self.active[n] <= passive and now - self.last_used.get(n, now) > self.cfg.tty_idle_s
 
         idle = [n for n in names if evictable(n)]
         if not idle:
@@ -554,6 +557,35 @@ class Manager:
         await stream.close()
         self.active[name] = max(0, self.active[name] - 1)
         self.ttys[name] = max(0, self.ttys[name] - 1)
+        self.touch(name)
+
+    # ------------------------------------------------------------------ port relay (previews)
+
+    async def open_relay(
+        self, project_id: str, workspace_id: str, *, network: bool, port: int
+    ) -> tuple[str, ExecStream]:
+        """A byte pipe to 127.0.0.1:port inside the sandbox (procs.py relay), for previews. It keeps the sandbox
+        from being reaped while it is open, and ends with the sandbox's terminal time limit."""
+        pid = check_uuid(project_id, "project id")
+        if not 1 <= int(port) <= 65535:
+            raise PolicyError("invalid port")
+        name = self.cfg.container_name(pid)
+        if self.relays[name] >= self.cfg.max_relays:
+            raise Busy(f"This sandbox already has {self.cfg.max_relays} preview connections open.")
+        await self.ensure(pid, workspace_id, network=network)
+        argv = ["timeout", "-k", "5", str(self.cfg.tty_max_s), "python3", "-I", "/usr/local/lib/virelo/procs.py"]
+        _, stream = await self._exec_start(
+            pid, workspace_id, network, None, [*argv, "relay", str(int(port))], tty=False, stdin=True
+        )
+        self.active[name] += 1
+        self.relays[name] += 1
+        self.touch(name)
+        return name, stream
+
+    async def close_relay(self, name: str, stream: ExecStream) -> None:
+        await stream.close()
+        self.active[name] = max(0, self.active[name] - 1)
+        self.relays[name] = max(0, self.relays[name] - 1)
         self.touch(name)
 
     # ------------------------------------------------------------------ git transport

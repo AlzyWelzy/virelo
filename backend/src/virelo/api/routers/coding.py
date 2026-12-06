@@ -33,7 +33,7 @@ from virelo.db.models import Conversation, Job, WorkspaceRole
 from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject, CodeSession
 from virelo.jobs.handlers.coding import git_identity
 from virelo.jobs.service import create_job, job_out
-from virelo.services import code_search, coding_env, github
+from virelo.services import code_search, coding_env, coding_procs, github
 from virelo.services import coding as ops
 from virelo.services.audit import audit
 from virelo.services.coding_sessions import session_target
@@ -135,6 +135,15 @@ class AffectedIn(BaseModel):
 class RunIn(BaseModel):
     command: str = Field(min_length=1, max_length=10_000)
     timeout_s: int = Field(default=120, ge=1, le=1800)
+
+
+class ProcessIn(BaseModel):
+    command: str = Field(min_length=1, max_length=coding_procs.MAX_COMMAND)
+    name: str | None = Field(default=None, max_length=coding_procs.MAX_NAME)
+
+
+class ForwardIn(BaseModel):
+    port: int = Field(ge=1, le=65535)
 
 
 class CommitIn(BaseModel):
@@ -836,6 +845,122 @@ async def run_command(
     return res.public()
 
 
+# ---------------------------------------------------------------------------- background processes and ports
+
+
+async def _env(proj: CodeProject, p: Principal) -> coding_env.ProjectEnv:
+    async with db_session(p.user.id) as s:
+        return await coding_env.load(s, proj.id)
+
+
+@router.get("/code/projects/{project_id}/processes")
+async def list_processes(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> list[dict]:
+    proj, _ = await _read_ctx(project_id, p)
+    t = await _target(proj, p, session)
+    env = await _env(proj, p)
+    return await _sb(coding_procs.list_processes(SandboxClient(), t, env.mask))
+
+
+@router.post("/code/projects/{project_id}/processes", status_code=201)
+async def start_process(
+    project_id: uuid.UUID,
+    body: ProcessIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    await rate_limit(f"code-proc:{p.user.id}", 30, 60)
+    proj = await _write_ctx(
+        project_id,
+        p,
+        request,
+        "coding.process.start",
+        command=body.command[:500],
+        **({"coding_session": str(session)} if session else {}),
+    )
+    t = await _target(proj, p, session)
+    env = await _env(proj, p)
+    return await _sb(
+        coding_procs.start(
+            SandboxClient(), t, proj.settings, body.command, name=body.name, env=env.values, mask=env.mask
+        )
+    )
+
+
+@router.get("/code/projects/{project_id}/processes/{proc_id}/log")
+async def process_log(
+    project_id: uuid.UUID,
+    proc_id: str,
+    tail: int = Query(default=coding_procs.DEFAULT_TAIL, ge=1, le=512 * 1024),
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj, _ = await _read_ctx(project_id, p)
+    t = await _target(proj, p, session)
+    env = await _env(proj, p)
+    return await _sb(coding_procs.log(SandboxClient(), t, proc_id, tail=tail, mask=env.mask))
+
+
+@router.post("/code/projects/{project_id}/processes/{proc_id}/stop")
+async def stop_process(
+    project_id: uuid.UUID,
+    proc_id: str,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _write_ctx(project_id, p, request, "coding.process.stop", process=proc_id[:12])
+    t = await _target(proj, p, session)
+    env = await _env(proj, p)
+    return await _sb(coding_procs.stop(SandboxClient(), t, proc_id, env.mask))
+
+
+@router.get("/code/projects/{project_id}/ports")
+async def list_ports(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> list[dict]:
+    proj, _ = await _read_ctx(project_id, p)
+    t = await _target(proj, p, session)
+    env = await _env(proj, p)
+    return await _sb(coding_procs.ports(SandboxClient(), t, env.mask))
+
+
+def _forward_refusal(proj: CodeProject) -> str | None:
+    if (proj.settings or {}).get("command_policy", "open") == "off":
+        return "Previews need commands to be allowed in this project (Project settings → Commands)."
+    return None
+
+
+@router.post("/code/projects/{project_id}/forward")
+async def check_forward(
+    project_id: uuid.UUID,
+    body: ForwardIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    """Before forwarding a port (`virelo preview`): may this caller, and does something listen there?"""
+    proj = await _write_ctx(
+        project_id,
+        p,
+        request,
+        "coding.forward.open",
+        port=body.port,
+        **({"coding_session": str(session)} if session else {}),
+    )
+    refusal = _forward_refusal(proj)
+    if refusal:
+        raise HTTPException(403, refusal)
+    t = await _target(proj, p, session)
+    return await _sb(coding_procs.port_info(SandboxClient(), t, body.port))
+
+
 # ---------------------------------------------------------------------------- git (local)
 
 
@@ -1098,6 +1223,119 @@ async def terminal(
     finally:
         beat.cancel()
         await reg.close(session_id)
+
+
+@router.websocket("/code/projects/{project_id}/forward")
+async def forward(
+    ws: WebSocket, project_id: uuid.UUID, port: int = 0, session: uuid.UUID | None = None
+) -> None:
+    """One TCP connection to 127.0.0.1:port in the project's sandbox, as binary WebSocket frames both ways
+    (docs/PREVIEWS.md). `virelo preview` opens one per connection a browser makes to the forwarded port."""
+    if not _ws_origin_ok(ws):
+        await _ws_fail(ws, 4403, "Cross-site connections are refused.")
+        return
+    if not 1 <= port <= 65535:
+        await _ws_fail(ws, 4400, "Give a port between 1 and 65535.")
+        return
+    p = await load_principal(ws)  # type: ignore[arg-type]
+    if p is None or not p.mfa_ok:
+        await _ws_fail(ws, 4401, "Sign in required.")
+        return
+    try:
+        await rate_limit(f"code-fwd:{p.user.id}", 600, 60)
+    except HTTPException:
+        await _ws_fail(ws, 4429, "Too many connections. Slow down a little.")
+        return
+    async with db_session(p.user.id) as s:
+        proj = await s.get(CodeProject, project_id)
+        role = None
+        if proj is not None:
+            with contextlib.suppress(HTTPException):
+                role = await my_role(s, proj.workspace_id, p.user.id)
+        if proj is None or role is None:
+            await _ws_fail(ws, 4404, "Project not found.")
+            return
+        if role not in WRITERS:
+            await _ws_fail(ws, 4403, "Viewers can't open previews.")
+            return
+        if proj.status != "ready":
+            await _ws_fail(ws, 4409, "The project is not ready.")
+            return
+        refusal = _forward_refusal(proj)
+        if refusal:
+            await _ws_fail(ws, 4403, refusal)
+            return
+        # One audit entry per person, project and port an hour, not one per connection.
+        first = True
+        with contextlib.suppress(Exception):
+            first = bool(await valkey().set(f"fwd-audit:{p.user.id}:{proj.id}:{port}", "1", nx=True, ex=3600))
+        if first:
+            await audit(
+                s,
+                "coding.forward.open",
+                actor=p.user.id,
+                target_type="code_project",
+                target_id=proj.id,
+                workspace_id=proj.workspace_id,
+                ip=client_ip(ws),  # type: ignore[arg-type]
+                port=port,
+                **({"coding_session": str(session)} if session else {}),
+            )
+    try:
+        t = await _target(proj, p, session)
+    except HTTPException as e:
+        await _ws_fail(ws, 4404 if e.status_code == 404 else 4409, str(e.detail))
+        return
+    await _relay_session(ws, t, port)
+
+
+async def _relay_session(ws: WebSocket, t: Target, port: int) -> None:
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
+    sb = SandboxClient()
+    await ws.accept()
+    try:
+        upstream = await connect(
+            sb.relay_url(t, port),
+            additional_headers=sb.tty_headers(),
+            max_size=1 << 20,
+            open_timeout=120,
+            ping_interval=30,
+        )
+    except (OSError, WebSocketException, TimeoutError):
+        with contextlib.suppress(Exception):
+            await ws.send_text(json.dumps({"type": "error", "message": "The sandbox is not reachable."}))
+            await ws.close(code=4502)
+        return
+
+    async def down() -> None:
+        async for msg in upstream:
+            if isinstance(msg, bytes):
+                await ws.send_bytes(msg)
+            else:
+                await ws.send_text(msg[:4000])
+
+    async def up() -> None:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            if msg.get("bytes"):
+                await upstream.send(msg["bytes"])
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        with contextlib.suppress(Exception):
+            await upstream.close()
+        with contextlib.suppress(Exception):
+            await ws.close()
 
 
 class TerminalRegistry:

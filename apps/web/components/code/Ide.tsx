@@ -28,6 +28,7 @@ import { useJobStream } from "@/lib/jobs";
 import { canManage, canWrite, isActiveRun, type Conversation, type Workspace } from "@/lib/types";
 import { TopBar } from "../AppShell";
 import {
+  IconActivity,
   IconChat,
   IconChevronDown,
   IconChevronRight,
@@ -46,6 +47,7 @@ import {
 } from "../icons";
 import { Alert, ConfirmDialog, Dialog, DropdownMenu, EmptyState, ErrorState, Field, LoadingState, SubmitButton, Tabs } from "../ui";
 import { GitHubDialog } from "./GitHubDialog";
+import { ProcessesPanel } from "./Processes";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { ArchivedSession, ideUrl, NewSessionDialog, SessionBar, SessionsPanel } from "./Sessions";
 
@@ -467,7 +469,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [side, setSide] = useState<"files" | "changes" | "search" | "sessions">("files");
-  const [bottom, setBottom] = useState<"terminal" | "run" | "history" | null>(null);
+  const [bottom, setBottom] = useState<"terminal" | "run" | "processes" | "history" | null>(null);
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranches | null>(null);
@@ -980,6 +982,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
               [
                 ["terminal", "Terminal", <IconTerminal key="t" size={14} />],
                 ["run", "Run", <IconChevronRight key="r" size={14} />],
+                ["processes", "Processes", <IconActivity key="p" size={14} />],
                 ["history", "History", <IconGitBranch key="h" size={14} />],
               ] as const
             ).map(([k, label, icon]) => (
@@ -1007,6 +1010,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
               </div>
             ) : null}
             {bottom === "run" ? <RunPanel project={project} session={sessionId} writable={writable} /> : null}
+            {bottom === "processes" ? <ProcessesPanel project={project} session={sessionId} writable={writable} visible /> : null}
             {bottom === "history" ? <HistoryPanel projectId={projectId} session={sessionId} version={version} /> : null}
           </div>
         </section>

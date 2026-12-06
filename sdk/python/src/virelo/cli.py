@@ -17,6 +17,7 @@ import typer
 
 from virelo._core import VireloError, config_path, load_config, normalise_base_url, save_config
 from virelo.client import Client
+from virelo.models import Process
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virelo from the command line.")
 jobs_app = typer.Typer(no_args_is_help=True, help="Background jobs.")
@@ -27,6 +28,10 @@ session_app = typer.Typer(
 app.add_typer(session_app, name="session")
 env_app = typer.Typer(no_args_is_help=True, help="A coding project's variables (values are never shown).")
 app.add_typer(env_app, name="env")
+process_app = typer.Typer(
+    no_args_is_help=True, help="Background processes of a coding project: dev servers, watchers (docs/PREVIEWS.md)."
+)
+app.add_typer(process_app, name="process")
 
 JsonOpt = Annotated[bool, typer.Option("--json", help="Print JSON instead of a table.")]
 WsOpt = Annotated[str | None, typer.Option("--workspace", "-w", help="Workspace id (default: your first).")]
@@ -847,6 +852,174 @@ def env_unset(project: ProjectArg, name: str) -> None:
     """Remove a variable."""
     run(lambda: client().coding.delete_env(project, name))
     typer.echo(f"Removed {name}.")
+
+
+# ---------------------------------------------------------------------------- processes and previews
+
+SessionOpt = Annotated[
+    str | None, typer.Option("--session", "-s", help="A coding session's worktree instead of the project's checkout.")
+]
+
+
+def _proc_state(p: Any) -> str:
+    if p.running:
+        return "running"
+    return "stopped" if p.stopped else f"exit {p.exit_code}"
+
+
+@process_app.command("list")
+def process_list(project: ProjectArg, session: SessionOpt = None, as_json: JsonOpt = False) -> None:
+    """List the background processes, newest first."""
+    rows = run(lambda: client().coding.processes(project, session=session))
+    if as_json:
+        print_json(rows)
+    else:
+        table(
+            [[p.id, p.name[:30], _proc_state(p), (p.started_at or "")[:19], p.command[:60]] for p in rows],
+            ["ID", "NAME", "STATE", "STARTED", "COMMAND"],
+        )
+
+
+@process_app.command("start")
+def process_start(
+    project: ProjectArg,
+    command: Annotated[list[str], typer.Argument(help="The command line, e.g. -- npm run dev -- --port 3000")],
+    name: Annotated[str | None, typer.Option("--name", "-n", help="A short name, e.g. web.")] = None,
+    session: SessionOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Start a command in the background; it keeps running until it ends or you stop it."""
+    p = run(lambda: client().coding.start_process(project, " ".join(command), name=name, session=session))
+    if as_json:
+        print_json(p)
+    else:
+        typer.echo(f"Started {p.id} ({p.name}): {_proc_state(p)}.")
+        info(f"Output: virelo process logs {project} {p.id}" + (f" --session {session}" if session else ""))
+
+
+@process_app.command("logs")
+def process_logs(
+    project: ProjectArg,
+    process_id: Annotated[str, typer.Argument(help="Process id (see `virelo process list`).")],
+    tail: Annotated[int, typer.Option(help="Bytes from the end.")] = 65536,
+    follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new output until it ends.")] = False,
+    session: SessionOpt = None,
+) -> None:
+    """Print the end of a process's output (secret values are masked)."""
+    import time
+
+    c = client()
+    res = run(lambda: c.coding.process_log(project, process_id, tail=tail, session=session))
+    text = res["log"]
+    typer.echo(text, nl=False)
+    if not follow:
+        return
+    total = res["process"].get("log_bytes", len(text.encode()))
+    try:
+        while True:
+            time.sleep(1.5)
+            res = run(lambda: c.coding.process_log(project, process_id, tail=512 * 1024, session=session))
+            now = res["process"].get("log_bytes", 0)
+            if now > total:
+                data = res["log"].encode()
+                typer.echo(data[-(now - total) :].decode("utf-8", "replace"), nl=False)
+            elif now < total:  # the log was rotated
+                typer.echo(res["log"][-4096:], nl=False)
+            total = now
+            if not res["process"].get("running"):
+                info(f"[{_proc_state(Process.from_dict(res['process']))}]")
+                return
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+
+
+@process_app.command("stop")
+def process_stop(project: ProjectArg, process_id: str, session: SessionOpt = None) -> None:
+    """Stop a process and everything it started."""
+    stopped = run(lambda: client().coding.stop_process(project, process_id, session=session))
+    typer.echo("Stopped." if stopped else "It was not running.")
+
+
+@app.command()
+def ports(project: ProjectArg, session: SessionOpt = None, as_json: JsonOpt = False) -> None:
+    """List the TCP ports something listens on in a project's sandbox."""
+    rows = run(lambda: client().coding.ports(project, session=session))
+    if as_json:
+        print_json(rows)
+    else:
+        table(
+            [
+                [
+                    e.port,
+                    ", ".join(e.addresses),
+                    f"{e.process['id']} ({e.process['name']})" if e.process else "",
+                    "yes" if e.reachable else "no: bind 0.0.0.0 or 127.0.0.1",
+                ]
+                for e in rows
+            ],
+            ["PORT", "ADDRESSES", "PROCESS", "FORWARDABLE"],
+        )
+
+
+@app.command()
+def preview(
+    project: ProjectArg,
+    port: Annotated[int, typer.Argument(help="The port in the sandbox, e.g. 3000.")],
+    local_port: Annotated[
+        int | None, typer.Option("--local-port", "-l", help="Port on this computer (default: the same; 0: any free).")
+    ] = None,
+    host: Annotated[str, typer.Option(help="Address to listen on here. Keep 127.0.0.1 unless you mean it.")] = (
+        "127.0.0.1"
+    ),
+    session: SessionOpt = None,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Print each connection.")] = False,
+) -> None:
+    """Open a port of the project's sandbox on this computer, e.g. a dev server at http://127.0.0.1:3000.
+
+    Runs until you press Ctrl+C. Every connection goes through Virelo with your API key."""
+    import asyncio
+
+    from virelo.preview import Forwarder
+
+    if not 1 <= port <= 65535:
+        fail("Give a port between 1 and 65535.")
+    c = client()
+    st = run(lambda: c.coding.check_forward(project, port, session=session))
+    if not st.listening:
+        info(f"Nothing listens on port {port} in the sandbox yet; connections fail until something does.")
+    elif not st.reachable:
+        info(f"Port {port} listens on {', '.join(st.addresses)} only: bind the server to 0.0.0.0 or 127.0.0.1.")
+    seen: set[str] = set()
+
+    def on_error(msg: str) -> None:
+        if msg not in seen or verbose:
+            seen.add(msg)
+            typer.secho(msg, fg=typer.colors.YELLOW, err=True)
+
+    fwd = Forwarder(
+        c.coding.forward_url(project, port, session=session),
+        c.api_key,
+        on_error=on_error,
+        on_connection=(lambda m: info(m)) if verbose else None,
+    )
+
+    async def main() -> None:
+        try:
+            bound = await fwd.start(host, port if local_port is None else local_port)
+        except OSError as e:
+            fail(f"Could not listen on {host}:{port if local_port is None else local_port} ({e.strerror}). "
+                 "Pick another with --local-port.")  # fmt: skip
+        shown = f"[{host}]" if ":" in host else host
+        typer.echo(f"Forwarding http://{shown}:{bound} -> port {port} in the sandbox. Press Ctrl+C to stop.")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await fwd.close()
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        info(f"Stopped ({fwd.total} connections).")
 
 
 @app.command("config-path", hidden=True)

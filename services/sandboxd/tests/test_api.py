@@ -323,6 +323,51 @@ def test_tty_refuses_bad_cwd_or_env(client, docker, cwd, env):
     assert msg["type"] == "error"
 
 
+def test_relay_pipes_bytes(client, docker):
+    docker.next_output = [(1, b"HTTP/1.1 200 OK\r\n\r\nhi")]
+    docker.next_delay = 0.2  # the reply comes after the request was written
+    with client.websocket_connect(f"/v1/projects/{PID}/relay?workspace_id={WID}&port=5173", headers=H) as ws:
+        ws.send_bytes(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert ws.receive_bytes() == b"HTTP/1.1 200 OK\r\n\r\nhi"
+    ex = list(docker.execs.values())[-1]
+    assert not ex["tty"] and ex["stdin"]
+    assert ex["argv"][-3:] == ["/usr/local/lib/virelo/procs.py", "relay", "5173"] and ex["argv"][0] == "timeout"
+    assert docker.streams[-1].sent == b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" and docker.streams[-1].closed
+    mgr = client.app.state.manager
+    name = mgr.cfg.container_name(PID)
+    assert mgr.relays[name] == 0 and mgr.active[name] == 0  # released when the connection closed
+
+
+def test_relay_reports_nothing_listening(client, docker):
+    import json
+
+    docker.next_output = [(2, b"Nothing is listening on port 3000 in the sandbox.\n")]
+    with client.websocket_connect(f"/v1/projects/{PID}/relay?workspace_id={WID}&port=3000", headers=H) as ws:
+        msg = json.loads(ws.receive_text())
+    assert msg == {"type": "error", "message": "Nothing is listening on port 3000 in the sandbox."}
+
+
+def test_relay_limits(client, docker):
+    import json
+
+    from starlette.websockets import WebSocketDisconnect
+
+    mgr = client.app.state.manager
+    mgr.relays[mgr.cfg.container_name(PID)] = mgr.cfg.max_relays
+    with client.websocket_connect(f"/v1/projects/{PID}/relay?workspace_id={WID}&port=3000", headers=H) as ws:
+        assert "preview connections" in json.loads(ws.receive_text())["message"]
+    mgr.relays.clear()
+    for bad in ("0", "70000", "x"):
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect(
+            f"/v1/projects/{PID}/relay?workspace_id={WID}&port={bad}", headers=H
+        ) as ws:
+            ws.receive_bytes()
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(
+        f"/v1/projects/{PID}/relay?workspace_id={WID}&port=3000"
+    ) as ws:
+        ws.receive_bytes()
+
+
 def test_tty_requires_token(client):
     from starlette.websockets import WebSocketDisconnect
 

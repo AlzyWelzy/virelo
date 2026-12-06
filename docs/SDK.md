@@ -49,7 +49,8 @@ with Client() as v:
 
 - `Client` (sync) and `AsyncClient` (asyncio) have the same methods: `workspaces`, `conversations`,
   `runs`, `chat` (`ask`, `stream`, `send`), `assets`, `jobs`, `knowledge`, `webhooks`, `events`, and
-  `coding` (projects, sessions, checkpoints and project variables: [CODING_SESSIONS.md](CODING_SESSIONS.md)).
+  `coding` (projects, sessions, checkpoints and project variables: [CODING_SESSIONS.md](CODING_SESSIONS.md);
+  background processes, ports and previews: [PREVIEWS.md](PREVIEWS.md)).
 - Chat streaming uses Server-Sent Events and resumes after a dropped connection.
 - Rate limits (429), unavailable services (502/503/504) and network errors are retried with backoff.
   Requests that are not safe to repeat are retried only when the server refused them before doing any work.
@@ -71,6 +72,8 @@ virelo setup claude-code                     # configure a coding tool for Virel
 virelo session new PROJECT "Fix the parser" --prompt "..."   # an agent on its own branch (docs/CODING_SESSIONS.md)
 virelo session diff SESSION                  # what it changed; also send, watch, checkpoint, restore, fork…
 virelo env set PROJECT API_TOKEN             # a project variable, typed hidden or piped on stdin
+virelo process start PROJECT -n web -- npm run dev   # a dev server in the sandbox (docs/PREVIEWS.md)
+virelo preview PROJECT 3000                  # open it at http://127.0.0.1:3000; also: virelo ports, process logs
 ```
 
 `--json` gives machine-readable output. See [the SDK README](../sdk/python/README.md) for every method and

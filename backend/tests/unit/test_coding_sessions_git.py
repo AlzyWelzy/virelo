@@ -48,6 +48,9 @@ class LocalSandbox:
     async def git(self, t, *args, env=None, timeout_s=60):
         return await self.exec(t, ["git", *args], env=env)
 
+    async def procs(self, t, *args, env=None, timeout_s=30):
+        return {"processes": []}
+
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(

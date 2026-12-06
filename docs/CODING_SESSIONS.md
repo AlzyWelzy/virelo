@@ -99,7 +99,8 @@ Restoring is refused while the agent is working: stop it first. So are fork, arc
   conversation (the finished turns), so the agent knows what was done. Use it to try two approaches side by side.
 - **Pause** stops the current turn and saves a checkpoint. **Resume** starts the next turn, with an instruction
   or "continue where you left off".
-- **Archive** saves a checkpoint and removes the session's worktree, to free disk space. The branch, the
+- **Archive** saves a checkpoint, stops the session's [background processes](PREVIEWS.md) and removes the
+  session's worktree, to free disk space. The branch, the
   checkpoints and the conversation stay. **Unarchive** recreates the worktree. If the branch has not moved since,
   it also brings back the files as they were when archived, uncommitted work included.
 - **Idle sessions are archived automatically.** The nightly maintenance job archives active sessions that nobody
@@ -250,8 +251,8 @@ Audited actions:
 
 ## Not covered yet
 
-- **Previews**: serving a session's web app on a URL to try it in the browser. Run it from the terminal and use
-  the Run panel's output for now.
+- **A preview URL in the browser**: a session's dev server opens on your own computer with `virelo preview`
+  ([PREVIEWS.md](PREVIEWS.md)), not at an address on Virelo.
 - **Orchestrated parallel agents**: one instruction split across several sessions, with the results compared or
   combined automatically. You can run several sessions at once by hand, and fork to try alternatives.
 - **Merging inside Virelo**: there is no merge button. See [Getting the work out](#getting-the-work-out).

@@ -108,3 +108,46 @@ def test_env_from_the_cli(v):
         for name in ("SDK_LIVE_TOKEN", "SDK_LIVE_DEBUG"):
             cmd("env", "unset", PROJECT, name, ok=False)
     assert not {"SDK_LIVE_TOKEN", "SDK_LIVE_DEBUG"} & {e.name for e in v.coding.env(PROJECT)}
+
+
+def test_preview_forwards_a_dev_server(v):
+    """A background dev server in the sandbox, reached from here through `virelo.preview.Forwarder`."""
+    import asyncio
+    import time
+
+    from virelo.preview import Forwarder
+
+    started = json.loads(
+        cmd("process", "start", PROJECT, "--name", "sdk-live-web", "--json", "--",
+            "python3", "-m", "http.server", "8791", "--bind", "127.0.0.1").stdout
+    )  # fmt: skip
+    pid = started["id"]
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline and 8791 not in {p.port for p in v.coding.ports(PROJECT)}:
+            time.sleep(1)
+        assert "8791" in cmd("ports", PROJECT).stdout
+        assert pid in cmd("process", "list", PROJECT).stdout
+        assert v.coding.check_forward(PROJECT, 8791).listening
+
+        async def fetch() -> bytes:
+            errors: list[str] = []
+            fwd = Forwarder(v.coding.forward_url(PROJECT, 8791), KEY, on_error=errors.append)
+            local = await fwd.start("127.0.0.1", 0)
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", local)
+                writer.write(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                await writer.drain()
+                data = await asyncio.wait_for(reader.read(), 60)
+                writer.close()
+                assert errors == [], errors
+                return data
+            finally:
+                await fwd.close()
+
+        data = asyncio.run(fetch())
+        assert data.startswith(b"HTTP/1.0 200") and b"Directory listing" in data, data[:300]
+        assert '"GET / HTTP/1.0" 200' in cmd("process", "logs", PROJECT, pid).stdout
+    finally:
+        cmd("process", "stop", PROJECT, pid)
+    assert not next(p for p in v.coding.processes(PROJECT) if p.id == pid).running

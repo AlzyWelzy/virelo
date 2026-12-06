@@ -256,6 +256,11 @@ Coding sessions (an agent on its own branch and worktree) are under `/code/proje
 `/archive`, `/unarchive`). Project variables are under `/code/projects/{id}/env`. Every project route takes
 `?session=<id>` to work on a session's worktree. See [CODING_SESSIONS.md](CODING_SESSIONS.md#api).
 
+Background processes are under `/code/projects/{id}/processes` (`/{pid}/log`, `/{pid}/stop`), listening ports
+at `/code/projects/{id}/ports`, and previews at `POST /code/projects/{id}/forward` (check and audit) and the
+WebSocket `/code/projects/{id}/forward?port=` (one TCP connection to that port in the sandbox; an API key or a
+same-site Origin). See [PREVIEWS.md](PREVIEWS.md#api).
+
 ## Video editor and brand kits
 
 `GET /creative/presets` (platform presets); brand kits at `/workspaces/{ws}/brand-kits` and `/brand-kits/{id}`

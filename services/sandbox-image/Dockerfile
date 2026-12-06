@@ -41,12 +41,13 @@ RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes --only-bina
     && rm /tmp/repoindex-requirements.txt \
     && find /usr/local/lib/virelo/pylib -name __pycache__ -prune -exec rm -rf {} +
 # Helpers that sandboxd and the API run inside the sandbox (read-only, root-owned).
-COPY vfs.py dnsfwd.py askpass.sh repoindex.py /usr/local/lib/virelo/
+COPY vfs.py dnsfwd.py askpass.sh repoindex.py procs.py /usr/local/lib/virelo/
 COPY templates /usr/local/share/virelo/templates
 RUN chmod 0755 /usr/local/lib/virelo/askpass.sh \
     && chmod 0644 /usr/local/lib/virelo/vfs.py /usr/local/lib/virelo/dnsfwd.py /usr/local/lib/virelo/repoindex.py \
+        /usr/local/lib/virelo/procs.py \
     && python3 -m py_compile /usr/local/lib/virelo/vfs.py /usr/local/lib/virelo/dnsfwd.py \
-        /usr/local/lib/virelo/repoindex.py \
+        /usr/local/lib/virelo/repoindex.py /usr/local/lib/virelo/procs.py \
     && rm -rf /usr/local/lib/virelo/__pycache__ \
     && python3 -I /usr/local/lib/virelo/repoindex.py --help >/dev/null \
     && python3 -I -c "import sys; sys.path.insert(0, '/usr/local/lib/virelo/pylib'); import tree_sitter, tree_sitter_python"

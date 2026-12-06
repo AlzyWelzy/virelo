@@ -280,3 +280,49 @@ def test_helper_output_and_lines_split_at_newline_only():
     assert _helper_result(res, "read", "file helper") == {"content": text}
     assert ct._lines(text) == ["x = 'a b'", "y = 1"]
     assert ct._lines("no newline at end") == ["no newline at end"]
+
+
+async def test_process_tools(project, sandboxd):
+    c = ctx(project_id=str(PID))
+    proc = {"id": "a1b2c3d4e5f6", "name": "web", "command": "npm run dev", "cwd": "/workspace", "running": True,
+            "exit_code": None, "stopped": False, "started_at": "2026-12-06T10:00:00Z", "log_bytes": 0}  # fmt: skip
+    sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"process": proc})}
+    out = await ct.start_process(c, "npm run dev", name="web")
+    assert "Started process a1b2c3d4e5f6 (web): running" in out
+    argv = sandboxd.execs[-1]["argv"]
+    assert argv[:3] == ["python3", "-I", "/usr/local/lib/virelo/procs.py"]
+    assert argv[3:] == ["start", "--cwd", "/workspace", "--name", "web", "--", "npm run dev"]
+    assert project["audits"][-1] == ("start_process", {"command": "npm run dev"})
+
+    project["settings"] = {"command_policy": "off"}
+    n = len(sandboxd.execs)
+    assert (await ct.start_process(c, "npm run dev")).startswith("Refused:")
+    assert len(sandboxd.execs) == n
+
+    sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"processes": [proc]})}
+    assert "a1b2c3d4e5f6  web  [running]" in await ct.list_processes(c)
+    sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"processes": []})}
+    assert "Unknown process" in await ct.process_log(c, "a1b2c3d4e5f6")
+
+    sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"ports": [
+        {"port": 3000, "addresses": ["127.0.0.1"], "process": {"id": "a1b2c3d4e5f6", "name": "web",
+                                                               "cwd": "/workspace"}},
+        {"port": 9000, "addresses": ["172.17.0.2"], "process": None}]})}  # fmt: skip
+    out = await ct.list_ports(c)
+    assert "3000  127.0.0.1  process a1b2c3d4e5f6 (web)" in out and "bind it to 0.0.0.0" in out
+
+
+async def test_viewers_cannot_start_or_stop_processes(project, sandboxd):
+    project["writer"] = False
+    c = ctx(project_id=str(PID))
+    assert "read-only" in await ct.start_process(c, "npm run dev")
+    assert "read-only" in await ct.stop_process(c, "a1b2c3d4e5f6")
+    assert not sandboxd.execs
+
+
+def test_process_tools_are_registered():
+    from virelo.agents import registry
+
+    assert {"list_processes", "process_log", "list_ports"} <= {f.__name__ for f in ct.READ_TOOLS}
+    assert registry.risk_of("start_process") == "high" and registry.risk_of("stop_process") == "high"
+    assert registry.risk_of("process_log") == "low"
