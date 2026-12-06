@@ -11,6 +11,7 @@ admins only, and internet access also needs the installation administrator's per
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -29,12 +30,13 @@ from virelo.api.routers.workspaces import MANAGERS, WRITERS, my_role
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import Conversation, Job, WorkspaceRole
-from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject
+from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject, CodeSession
 from virelo.jobs.handlers.coding import git_identity
 from virelo.jobs.service import create_job, job_out
-from virelo.services import code_search, github
+from virelo.services import code_search, coding_env, github
 from virelo.services import coding as ops
 from virelo.services.audit import audit
+from virelo.services.coding_sessions import session_target
 from virelo.services.sandbox import (
     COMMAND_POLICIES,
     SandboxClient,
@@ -213,6 +215,20 @@ def _need_ready(proj: CodeProject) -> None:
         raise HTTPException(409, "The project is still being set up. Try again in a moment.")
     if proj.status == "failed":
         raise HTTPException(409, f"Setting up this project failed: {proj.error or 'unknown error'}")
+
+
+async def _target(proj: CodeProject, p: Principal, session: uuid.UUID | None) -> Target:
+    """The project's checkout, or with `?session=<id>` that coding session's worktree (docs/CODING_SESSIONS.md).
+    The session must belong to the project (checked with the caller's row-level security) and be active."""
+    if session is None:
+        return target_for(proj)
+    async with db_session(p.user.id) as s:
+        cs = await s.get(CodeSession, session)
+    if cs is None or cs.project_id != proj.id:
+        raise HTTPException(404, "Session not found")
+    if cs.status != "active":
+        raise HTTPException(409, "The session is archived. Restore it first.")
+    return session_target(target_for(proj), cs.id)
 
 
 async def _sb[T](aw: Awaitable[T]) -> T:
@@ -514,31 +530,37 @@ async def file_tree(
     project_id: uuid.UUID,
     path: str = Query(default="", max_length=1024),
     depth: int = Query(default=6, ge=1, le=12),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.tree(SandboxClient(), target_for(proj), path, depth))
+    return await _sb(ops.tree(SandboxClient(), await _target(proj, p, session), path, depth))
 
 
 @router.get("/code/projects/{project_id}/file")
 async def read_file(
     project_id: uuid.UUID,
     path: str = Query(min_length=1, max_length=1024),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.read(SandboxClient(), target_for(proj), path))
+    return await _sb(ops.read(SandboxClient(), await _target(proj, p, session), path))
 
 
 @router.put("/code/projects/{project_id}/file")
 async def write_file(
-    project_id: uuid.UUID, body: WriteIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: WriteIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _write_ctx(project_id, p, request, "coding.file.write", path=body.path[:300])
     return await _sb(
         ops.write(
             SandboxClient(),
-            target_for(proj),
+            await _target(proj, p, session),
             body.path,
             body.content.encode(),
             expect_sha256=body.expect_sha256,
@@ -553,41 +575,53 @@ async def delete_file(
     request: Request,
     path: str = Query(min_length=1, max_length=1024),
     recursive: bool = False,
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _write_ctx(
         project_id, p, request, "coding.file.delete", path=path[:300], recursive=recursive
     )
-    return await _sb(ops.delete(SandboxClient(), target_for(proj), path, recursive))
+    return await _sb(ops.delete(SandboxClient(), await _target(proj, p, session), path, recursive))
 
 
 @router.post("/code/projects/{project_id}/mkdir")
 async def make_dir(
-    project_id: uuid.UUID, body: PathIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: PathIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _write_ctx(project_id, p, request, "coding.file.mkdir", path=body.path[:300])
-    return await _sb(ops.mkdir(SandboxClient(), target_for(proj), body.path))
+    return await _sb(ops.mkdir(SandboxClient(), await _target(proj, p, session), body.path))
 
 
 @router.post("/code/projects/{project_id}/move")
 async def move_path(
-    project_id: uuid.UUID, body: MoveIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: MoveIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _write_ctx(
         project_id, p, request, "coding.file.move", src=body.src[:300], dst=body.dst[:300]
     )
-    return await _sb(ops.move(SandboxClient(), target_for(proj), body.src, body.dst))
+    return await _sb(ops.move(SandboxClient(), await _target(proj, p, session), body.src, body.dst))
 
 
 @router.post("/code/projects/{project_id}/search")
 async def search_code(
-    project_id: uuid.UUID, body: SearchIn, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: SearchIn,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj, _ = await _read_ctx(project_id, p)
     return await _sb(
         ops.search(
             SandboxClient(),
-            target_for(proj),
+            await _target(proj, p, session),
             body.query,
             path=body.path,
             regex=body.regex,
@@ -609,10 +643,14 @@ async def _index_ctx(project_id: uuid.UUID, p: Principal) -> CodeProject:
 
 
 @router.post("/code/projects/{project_id}/index")
-async def index_update(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+async def index_update(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
     """Bring the code index up to date (only changed files are read again) and report what it holds."""
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_update(SandboxClient(), target_for(proj)))
+    return await _sb(ops.index_update(SandboxClient(), await _target(proj, p, session)))
 
 
 @router.get("/code/projects/{project_id}/index/map")
@@ -621,11 +659,14 @@ async def index_map(
     path: str = Query(default="", max_length=1024),
     focus: list[str] = Query(default_factory=list, max_length=20),
     max_chars: int = Query(default=8000, ge=500, le=60_000),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
     return await _sb(
-        ops.index_map(SandboxClient(), target_for(proj), path=path, focus=focus, max_chars=max_chars)
+        ops.index_map(
+            SandboxClient(), await _target(proj, p, session), path=path, focus=focus, max_chars=max_chars
+        )
     )
 
 
@@ -635,10 +676,13 @@ async def index_symbol(
     name: str = Query(min_length=1, max_length=200),
     kind: str = Query(default="", max_length=40),
     limit: int = Query(default=50, ge=1, le=500),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_symbol(SandboxClient(), target_for(proj), name, kind=kind, limit=limit))
+    return await _sb(
+        ops.index_symbol(SandboxClient(), await _target(proj, p, session), name, kind=kind, limit=limit)
+    )
 
 
 @router.get("/code/projects/{project_id}/index/references")
@@ -646,30 +690,39 @@ async def index_refs(
     project_id: uuid.UUID,
     name: str = Query(min_length=1, max_length=200),
     limit: int = Query(default=200, ge=1, le=2000),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_refs(SandboxClient(), target_for(proj), name, limit=limit))
+    return await _sb(ops.index_refs(SandboxClient(), await _target(proj, p, session), name, limit=limit))
 
 
 @router.get("/code/projects/{project_id}/index/dependencies")
 async def index_deps(
     project_id: uuid.UUID,
     path: str = Query(min_length=1, max_length=1024),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_deps(SandboxClient(), target_for(proj), path))
+    return await _sb(ops.index_deps(SandboxClient(), await _target(proj, p, session), path))
 
 
 @router.post("/code/projects/{project_id}/index/affected")
 async def index_affected(
-    project_id: uuid.UUID, body: AffectedIn, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: AffectedIn,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
     return await _sb(
         ops.index_affected(
-            SandboxClient(), target_for(proj), paths=body.paths, base=body.base, depth=body.depth
+            SandboxClient(),
+            await _target(proj, p, session),
+            paths=body.paths,
+            base=body.base,
+            depth=body.depth,
         )
     )
 
@@ -678,10 +731,11 @@ async def index_affected(
 async def index_tests(
     project_id: uuid.UUID,
     path: str = Query(min_length=1, max_length=1024),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_tests(SandboxClient(), target_for(proj), path))
+    return await _sb(ops.index_tests(SandboxClient(), await _target(proj, p, session), path))
 
 
 @router.get("/code/projects/{project_id}/index/duplicates")
@@ -689,27 +743,37 @@ async def index_dupes(
     project_id: uuid.UUID,
     min_lines: int = Query(default=6, ge=3, le=500),
     limit: int = Query(default=50, ge=1, le=500),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_dupes(SandboxClient(), target_for(proj), min_lines=min_lines, limit=limit))
+    return await _sb(
+        ops.index_dupes(SandboxClient(), await _target(proj, p, session), min_lines=min_lines, limit=limit)
+    )
 
 
 @router.get("/code/projects/{project_id}/index/architecture")
 async def index_architecture(
     project_id: uuid.UUID,
     depth: int = Query(default=2, ge=1, le=4),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_architecture(SandboxClient(), target_for(proj), depth=depth))
+    return await _sb(ops.index_architecture(SandboxClient(), await _target(proj, p, session), depth=depth))
 
 
 @router.post("/code/projects/{project_id}/index/semantic")
-async def index_semantic_sync(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+async def index_semantic_sync(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
     """Embed the files that changed since the last time (for up to a minute); report how far it is."""
     proj = await _index_ctx(project_id, p)
-    state = await _sb(code_search.sync(SandboxClient(), target_for(proj), p.user.id, budget_s=60))
+    state = await _sb(
+        code_search.sync(SandboxClient(), await _target(proj, p, session), p.user.id, budget_s=60)
+    )
     return state.public()
 
 
@@ -718,11 +782,14 @@ async def index_semantic_search(
     project_id: uuid.UUID,
     q: str = Query(min_length=1, max_length=1000),
     limit: int = Query(default=10, ge=1, le=50),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     """Search the project's code by meaning: embeddings and names combined, then reranked."""
     proj = await _index_ctx(project_id, p)
-    return await _sb(code_search.search(SandboxClient(), target_for(proj), p.user.id, q, limit=limit))
+    return await _sb(
+        code_search.search(SandboxClient(), await _target(proj, p, session), p.user.id, q, limit=limit)
+    )
 
 
 @router.get("/code/projects/{project_id}/index/search")
@@ -730,10 +797,11 @@ async def index_search(
     project_id: uuid.UUID,
     q: str = Query(min_length=1, max_length=200),
     limit: int = Query(default=30, ge=1, le=200),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _index_ctx(project_id, p)
-    return await _sb(ops.index_search(SandboxClient(), target_for(proj), q, limit=limit))
+    return await _sb(ops.index_search(SandboxClient(), await _target(proj, p, session), q, limit=limit))
 
 
 # ---------------------------------------------------------------------------- commands
@@ -741,13 +809,26 @@ async def index_search(
 
 @router.post("/code/projects/{project_id}/run")
 async def run_command(
-    project_id: uuid.UUID, body: RunIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: RunIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     await rate_limit(f"code-run:{p.user.id}", 120, 60)
     proj = await _write_ctx(project_id, p, request, "coding.command.run", command=body.command[:500])
+    t = await _target(proj, p, session)
+    async with db_session(p.user.id) as s:
+        env = await coding_env.load(s, proj.id)
     res = await _sb(
         ops.run_command(
-            SandboxClient(), target_for(proj), proj.settings, body.command, timeout_s=body.timeout_s
+            SandboxClient(),
+            t,
+            proj.settings,
+            body.command,
+            timeout_s=body.timeout_s,
+            env=env.values,
+            mask=env.mask,
         )
     )
     if res.refused:
@@ -759,9 +840,13 @@ async def run_command(
 
 
 @router.get("/code/projects/{project_id}/git/status")
-async def git_status(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+async def git_status(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.git_status(SandboxClient(), target_for(proj)))
+    return await _sb(ops.git_status(SandboxClient(), await _target(proj, p, session)))
 
 
 @router.get("/code/projects/{project_id}/git/diff")
@@ -769,10 +854,11 @@ async def git_diff(
     project_id: uuid.UUID,
     path: str = Query(default="", max_length=1024),
     staged: bool = False,
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.git_diff(SandboxClient(), target_for(proj), path, staged))
+    return await _sb(ops.git_diff(SandboxClient(), await _target(proj, p, session), path, staged))
 
 
 @router.get("/code/projects/{project_id}/git/show")
@@ -780,54 +866,86 @@ async def git_show(
     project_id: uuid.UUID,
     path: str = Query(min_length=1, max_length=1024),
     ref: str = Query(default="HEAD", max_length=200),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.git_show(SandboxClient(), target_for(proj), path, ref))
+    return await _sb(ops.git_show(SandboxClient(), await _target(proj, p, session), path, ref))
 
 
 @router.get("/code/projects/{project_id}/git/log")
 async def git_log(
     project_id: uuid.UUID,
     limit: int = Query(default=30, ge=1, le=200),
+    session: uuid.UUID | None = Query(default=None),
     p: Principal = Depends(current_principal),
 ) -> list[dict]:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.git_log(SandboxClient(), target_for(proj), limit))
+    return await _sb(ops.git_log(SandboxClient(), await _target(proj, p, session), limit))
 
 
 @router.get("/code/projects/{project_id}/git/branches")
-async def git_branches(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+async def git_branches(
+    project_id: uuid.UUID,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
+) -> dict:
     proj, _ = await _read_ctx(project_id, p)
-    return await _sb(ops.git_branches(SandboxClient(), target_for(proj)))
+    return await _sb(ops.git_branches(SandboxClient(), await _target(proj, p, session)))
 
 
 @router.post("/code/projects/{project_id}/git/commit")
 async def git_commit(
-    project_id: uuid.UUID, body: CommitIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: CommitIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
     proj = await _write_ctx(project_id, p, request, "coding.git.commit", message=body.message[:300])
     return await _sb(
-        ops.git_commit(SandboxClient(), target_for(proj), body.message, git_identity(p.user), body.paths)
+        ops.git_commit(
+            SandboxClient(), await _target(proj, p, session), body.message, git_identity(p.user), body.paths
+        )
     )
 
 
 @router.post("/code/projects/{project_id}/git/branch")
 async def git_branch(
-    project_id: uuid.UUID, body: BranchIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: BranchIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
+    if session is not None and body.checkout:
+        raise HTTPException(
+            409, "A session stays on its own branch: create the branch without switching to it."
+        )
     proj = await _write_ctx(project_id, p, request, "coding.git.branch", branch=body.name)
     return await _sb(
-        ops.git_branch(SandboxClient(), target_for(proj), body.name, checkout=body.checkout, start=body.start)
+        ops.git_branch(
+            SandboxClient(),
+            await _target(proj, p, session),
+            body.name,
+            checkout=body.checkout,
+            start=body.start,
+        )
     )
 
 
 @router.post("/code/projects/{project_id}/git/checkout")
 async def git_checkout(
-    project_id: uuid.UUID, body: CheckoutIn, request: Request, p: Principal = Depends(current_principal)
+    project_id: uuid.UUID,
+    body: CheckoutIn,
+    request: Request,
+    session: uuid.UUID | None = Query(default=None),
+    p: Principal = Depends(current_principal),
 ) -> dict:
+    if session is not None:
+        raise HTTPException(409, "A session stays on its own branch; start another session for other work.")
     proj = await _write_ctx(project_id, p, request, "coding.git.checkout", branch=body.branch)
-    return await _sb(ops.git_checkout(SandboxClient(), target_for(proj), body.branch))
+    return await _sb(ops.git_checkout(SandboxClient(), await _target(proj, p, session), body.branch))
 
 
 # ---------------------------------------------------------------------------- conversations
@@ -841,7 +959,13 @@ async def conversation_project(conv_id: uuid.UUID, p: Principal = Depends(curren
             raise HTTPException(404, "Conversation not found")
         link = await s.get(CodeConversationLink, conv_id)
         proj = await s.get(CodeProject, link.project_id) if link else None
-        return {"project": project_out(proj) if proj else None}
+        cs = await s.scalar(select(CodeSession).where(CodeSession.conversation_id == conv_id))
+        return {
+            "project": project_out(proj) if proj else None,
+            "session": {"id": str(cs.id), "title": cs.title, "branch": cs.branch, "status": cs.status}
+            if cs
+            else None,
+        }
 
 
 @router.put("/conversations/{conv_id}/project")
@@ -854,6 +978,8 @@ async def attach_project(
             raise HTTPException(404, "Conversation not found")
         if await my_role(s, conv.workspace_id, p.user.id) not in WRITERS:
             raise HTTPException(403, "Viewers can't change conversations.")
+        if await s.scalar(select(CodeSession.id).where(CodeSession.conversation_id == conv_id)):
+            raise HTTPException(409, "This conversation is a coding session: it stays on its project.")
         link = await s.get(CodeConversationLink, conv_id)
         proj = None
         if body.project_id is not None:
@@ -910,7 +1036,9 @@ async def _ws_fail(ws: WebSocket, code: int, message: str) -> None:
 
 
 @router.websocket("/code/projects/{project_id}/terminal")
-async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: int = 30) -> None:
+async def terminal(
+    ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: int = 30, session: uuid.UUID | None = None
+) -> None:
     if not _ws_origin_ok(ws):
         await _ws_fail(ws, 4403, "Cross-site terminal connections are refused.")
         return
@@ -947,8 +1075,15 @@ async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: 
             target_id=proj.id,
             workspace_id=proj.workspace_id,
             ip=client_ip(ws),  # type: ignore[arg-type]
+            **({"session": str(session)} if session else {}),
         )
-        t = target_for(proj)
+    try:
+        t = await _target(proj, p, session)
+    except HTTPException as e:
+        await _ws_fail(ws, 4404 if e.status_code == 404 else 4409, str(e.detail))
+        return
+    async with db_session(p.user.id) as s:
+        env = await coding_env.load(s, proj.id)
     # Open terminals keep a sandbox slot busy for hours; a handful per person is plenty.
     session_id = uuid.uuid4().hex
     reg = TerminalRegistry(valkey(), p.user.id)
@@ -959,7 +1094,7 @@ async def terminal(ws: WebSocket, project_id: uuid.UUID, cols: int = 100, rows: 
         return
     beat = asyncio.create_task(reg.keep_alive(session_id, t.project_id))
     try:
-        await _terminal_session(ws, t, cols, rows)
+        await _terminal_session(ws, t, cols, rows, env.values)
     finally:
         beat.cancel()
         await reg.close(session_id)
@@ -1049,7 +1184,9 @@ class TerminalRegistry:
             await self.r.hdel(self.key, session_id)
 
 
-async def _terminal_session(ws: WebSocket, t: Target, cols: int, rows: int) -> None:
+async def _terminal_session(
+    ws: WebSocket, t: Target, cols: int, rows: int, env: dict[str, str] | None = None
+) -> None:
     from websockets.asyncio.client import connect
     from websockets.exceptions import WebSocketException
 
@@ -1058,7 +1195,10 @@ async def _terminal_session(ws: WebSocket, t: Target, cols: int, rows: int) -> N
     try:
         upstream = await connect(
             sb.tty_url(t, max(10, min(cols, 1000)), max(5, min(rows, 500))),
-            additional_headers=sb.tty_headers(),
+            additional_headers={
+                **sb.tty_headers(),
+                **({"X-Sandbox-Env": base64.b64encode(json.dumps(env).encode()).decode()} if env else {}),
+            },
             max_size=1 << 20,
             open_timeout=120,
             ping_interval=30,

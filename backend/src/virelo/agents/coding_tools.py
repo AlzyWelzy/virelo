@@ -14,7 +14,7 @@ Temporal and could repeat a side effect.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,10 +24,11 @@ from virelo.agents.deps import ChatDeps
 from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
 from virelo.db.models import User
-from virelo.db.models_coding import CodeProject
-from virelo.services import code_search
+from virelo.db.models_coding import CodeProject, CodeSession
+from virelo.services import code_search, coding_env
 from virelo.services import coding as ops
 from virelo.services.audit import audit
+from virelo.services.coding_sessions import session_target
 from virelo.services.sandbox import SandboxClient, SandboxError, Target, target_for
 
 MAX_TOOL_TEXT = 24_000
@@ -41,6 +42,7 @@ class _Ctx:
     target: Target
     settings: dict[str, Any]
     identity: dict[str, str]
+    env: coding_env.ProjectEnv = field(default_factory=coding_env.ProjectEnv)
 
 
 def _clip(text: str, limit: int = MAX_TOOL_TEXT) -> str:
@@ -83,11 +85,21 @@ async def _open(ctx: RunContext[ChatDeps], action: str = "", **details: Any) -> 
                 workspace_id=proj.workspace_id,
                 **details,
             )
+        target = target_for(proj)
+        if getattr(ctx.deps, "session_id", ""):
+            # A coding session: the tools work in its worktree, on its branch.
+            cs = await s.get(CodeSession, uuid.UUID(ctx.deps.session_id))
+            if cs is None or cs.project_id != proj.id:
+                return "This coding session no longer exists or you no longer have access to it."
+            if cs.status != "active":
+                return "This coding session is archived; ask the user to restore it first."
+            target = session_target(target, cs.id)
         user = await s.get(User, uid)
+        env = await coding_env.load(s, proj.id) if action == "run_command" else coding_env.ProjectEnv()
         # Imported here: the job handlers package imports the agent registry, which imports this module.
         from virelo.jobs.handlers.coding import git_identity
 
-        return _Ctx(target_for(proj), dict(proj.settings or {}), git_identity(user))
+        return _Ctx(target, dict(proj.settings or {}), git_identity(user), env)
 
 
 def _err(e: SandboxError) -> str:
@@ -440,6 +452,8 @@ async def run_command(ctx: RunContext[ChatDeps], command: str, timeout_s: int = 
             command,
             timeout_s=max(1, min(int(timeout_s), AGENT_COMMAND_TIMEOUT)),
             max_output=64 * 1024,
+            env=c.env.values,
+            mask=c.env.mask,
         )
     except SandboxError as e:
         return _err(e)

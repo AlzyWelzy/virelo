@@ -514,9 +514,19 @@ class Manager:
     # ------------------------------------------------------------------ terminal
 
     async def open_tty(
-        self, project_id: str, workspace_id: str, *, network: bool, cols: int, rows: int
+        self,
+        project_id: str,
+        workspace_id: str,
+        *,
+        network: bool,
+        cols: int,
+        rows: int,
+        cwd: str = "/workspace",
+        env: dict[str, str] | None = None,
     ) -> tuple[str, str, ExecStream]:
         pid = check_uuid(project_id, "project id")
+        workdir = clean_cwd(cwd)
+        extra = clean_env(env)
         if await self.disk_usage(pid) > self.quota_bytes():
             raise QuotaExceeded(f"The project uses more than its {self.cfg.disk_mb} MB disk quota.")
         await self.ensure(pid, workspace_id, network=network)
@@ -527,7 +537,8 @@ class Manager:
             network,
             None,
             ["timeout", "-k", "5", str(self.cfg.tty_max_s), "bash", "-l"],
-            env=["TERM=xterm-256color", "COLORTERM=truecolor"],
+            env=[*extra, "TERM=xterm-256color", "COLORTERM=truecolor"],
+            workdir=workdir,
             tty=True,
             stdin=True,
         )

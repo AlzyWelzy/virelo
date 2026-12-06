@@ -750,14 +750,31 @@ def test_subject(path: str) -> str:
 # ---------------------------------------------------------------------------- the index
 
 
+def git_dir(root: str) -> str | None:
+    """The checkout's git directory: `.git` itself, or for a linked worktree (a coding session's, whose `.git`
+    is a file "gitdir: <path>") the worktree's own directory in the main repository, so each worktree keeps
+    its own index, removed with it."""
+    dot = os.path.join(root, ".git")
+    if os.path.isdir(dot):
+        return dot
+    try:
+        with open(dot, encoding="utf-8") as f:
+            line = f.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    path = os.path.normpath(os.path.join(root, line[len("gitdir:") :].strip()))
+    return path if os.path.isdir(path) else None
+
+
 class Index:
     def __init__(self, root: str) -> None:
         self.root = root
-        self.git = os.path.isdir(os.path.join(root, ".git"))
+        gdir = git_dir(root)
+        self.git = gdir is not None
         path = os.environ.get("REPOINDEX_DB") or (
-            os.path.join(root, ".git", "virelo", "index.sqlite")
-            if self.git
-            else "/tmp/virelo-repoindex.sqlite"
+            os.path.join(gdir, "virelo", "index.sqlite") if gdir else "/tmp/virelo-repoindex.sqlite"
         )
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.db = sqlite3.connect(path, timeout=60, isolation_level=None)

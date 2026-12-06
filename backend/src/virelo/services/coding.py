@@ -9,6 +9,7 @@ project's sandbox through sandboxd.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -271,19 +272,23 @@ async def run_command(
     *,
     timeout_s: int = 120,
     max_output: int = 256 * 1024,
+    env: dict[str, str] | None = None,
+    mask: Callable[[str], str] | None = None,
 ) -> CommandResult:
-    """Run a command in the project sandbox, after the project's command policy allows it."""
+    """Run a command in the project sandbox, after the project's command policy allows it. `env` adds the
+    project's variables; `mask` hides secret values in the output."""
     command = command.strip()
     if not command or len(command) > 10_000 or "\x00" in command:
         return CommandResult(-1, "", "", refused="Invalid command.")
     refusal = check_command(settings, command)
     if refusal:
         return CommandResult(-1, "", "", refused=refusal)
-    res = await sb.exec(t, shell_argv(settings, command), timeout_s=timeout_s, max_output=max_output)
+    res = await sb.exec(t, shell_argv(settings, command), timeout_s=timeout_s, max_output=max_output, env=env)
+    hide = mask or (lambda x: x)
     return CommandResult(
         exit_code=int(res.get("exit_code", -1)),
-        stdout=res.get("stdout", ""),
-        stderr=res.get("stderr", ""),
+        stdout=hide(res.get("stdout", "")),
+        stderr=hide(res.get("stderr", "")),
         truncated=bool(res.get("truncated")),
         timed_out=bool(res.get("timed_out")),
         duration_s=float(res.get("duration_s") or 0),

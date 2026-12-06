@@ -18,6 +18,7 @@ import shlex
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -48,6 +49,9 @@ class Target:
     project_id: uuid.UUID
     workspace_id: uuid.UUID
     network: bool = False
+    # The directory the call works in: the project's checkout, or a coding session's worktree
+    # (services/coding_sessions.py). Helpers, commands and git all run there.
+    root: str = "/workspace"
 
     def sandbox(self) -> dict[str, Any]:
         return {"workspace_id": str(self.workspace_id), "network": self.network}
@@ -58,8 +62,8 @@ def network_allowed(settings: dict[str, Any] | None) -> bool:
     return bool(get_settings().coding_allow_network and (settings or {}).get("network"))
 
 
-def target_for(project: Any) -> Target:
-    return Target(project.id, project.workspace_id, network_allowed(project.settings))
+def target_for(project: Any, root: str = "/workspace") -> Target:
+    return Target(project.id, project.workspace_id, network_allowed(project.settings), root)
 
 
 def check_command(settings: dict[str, Any] | None, command: str) -> str | None:
@@ -167,7 +171,7 @@ class SandboxClient:
         stdin: bytes | None = None,
         timeout_s: int = 60,
         max_output: int | None = None,
-        cwd: str = "/workspace",
+        cwd: str | None = None,
         env: dict[str, str] | None = None,
         allow_over_quota: bool = False,
     ) -> dict[str, Any]:
@@ -175,7 +179,7 @@ class SandboxClient:
             "sandbox": t.sandbox(),
             "argv": argv,
             "timeout_s": timeout_s,
-            "cwd": cwd,
+            "cwd": cwd or t.root,
             "env": env or {},
             "allow_over_quota": allow_over_quota,
         }
@@ -199,6 +203,7 @@ class SandboxClient:
             argv,
             stdin=stdin,
             timeout_s=timeout_s,
+            env={"VFS_ROOT": t.root},
             allow_over_quota=args[:1] in (("rm",), ("tree",), ("read",)),
         )
         return _helper_result(res, "file operation", "file helper")
@@ -209,7 +214,7 @@ class SandboxClient:
         The helper stops updating the index a little before the time limit and answers from what it has, so
         a large project is indexed over several calls instead of failing."""
         argv = [*REPOINDEX, *args, f"--budget-s={max(5, timeout_s - 20)}"]
-        res = await self.exec(t, argv, timeout_s=timeout_s)
+        res = await self.exec(t, argv, timeout_s=timeout_s, env={"VFS_ROOT": t.root})
         err = res.get("stderr") or ""
         if "repoindex.py" in err and ("can't open file" in err or "No such file" in err):
             raise SandboxError(
@@ -255,7 +260,15 @@ class SandboxClient:
 
     def tty_url(self, t: Target, cols: int, rows: int) -> str:
         base = self.base_url.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
-        q = f"workspace_id={t.workspace_id}&network={'true' if t.network else 'false'}&cols={cols}&rows={rows}"
+        q = urlencode(
+            {
+                "workspace_id": str(t.workspace_id),
+                "network": "true" if t.network else "false",
+                "cols": cols,
+                "rows": rows,
+                "cwd": t.root,
+            }
+        )
         return f"{base}/v1/projects/{t.project_id}/tty?{q}"
 
     def tty_headers(self) -> dict[str, str]:

@@ -102,6 +102,8 @@ class TurnContext:
     # Code project attached to the conversation (see db/models_coding.py); empty when none.
     project_id: str = ""
     project_name: str = ""
+    # The coding session the conversation belongs to (its worktree is where the coding tools work), or "".
+    session_id: str = ""
 
 
 @dataclass
@@ -156,27 +158,44 @@ async def load_chat_turn(inp: ChatTurnInput) -> TurnContext:
             .where(Run.id == run.id, Run.status == RunStatus.queued)
             .values(status=RunStatus.running, started_at=func.now())
         )
-        project_id, project_name = await _attached_project(s, run.conversation_id)
+        project_id, project_name, session_id = await _attached_project(s, run.conversation_id)
     # About half of the context for earlier turns (their JSON, with non-ASCII escaped, has at least ~4
     # characters per token for prose); the rest is for the instructions, tools, this message and the answer.
     history = fit_history(list(prior), 2 * await model_context_tokens())
+    if session_id:
+        # A restore point before the agent changes anything (best effort, and unchanged states are not repeated).
+        from virelo.services.coding_sessions import auto_checkpoint
+
+        await auto_checkpoint(uid, run.conversation_id, f"Before: {_one_line(prompt)}")
     return TurnContext(
         prompt=prompt or "",
         history=history,
         first_turn=not prior,
         project_id=project_id,
         project_name=project_name,
+        session_id=session_id,
     )
 
 
-async def _attached_project(s, conversation_id) -> tuple[str, str]:
-    from virelo.db.models_coding import CodeConversationLink, CodeProject
+def _one_line(text: str | None, n: int = 80) -> str:
+    t = " ".join((text or "").split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+async def _attached_project(s, conversation_id) -> tuple[str, str, str]:
+    from virelo.db.models_coding import CodeConversationLink, CodeProject, CodeSession
 
     if conversation_id is None:
-        return "", ""
+        return "", "", ""
     link = await s.get(CodeConversationLink, conversation_id)
     proj = await s.get(CodeProject, link.project_id) if link else None
-    return (str(proj.id), proj.name) if proj else ("", "")
+    if proj is None:
+        return "", "", ""
+    cs = await s.scalar(select(CodeSession).where(CodeSession.conversation_id == conversation_id))
+    if cs is None:
+        return str(proj.id), proj.name, ""
+    name = f'{proj.name} — coding session "{cs.title}" on its own branch {cs.branch} (from {cs.base_branch})'
+    return str(proj.id), name, str(cs.id)
 
 
 @activity.defn
@@ -207,8 +226,12 @@ async def save_chat_turn(res: TurnResult) -> None:
             if res.title_hint and conv.title == "New conversation":
                 conv.title = res.title_hint
         ws_id = run.workspace_id
+        conv_id = run.conversation_id
         event = {**_run_event(run, "succeeded"), "output": storable(res.output[:16000])}
     await emit_event(ws_id, "run.succeeded", event)
+    from virelo.services.coding_sessions import auto_checkpoint
+
+    await auto_checkpoint(uuid.UUID(res.user_id), conv_id, "After the agent's turn")
     # Usage is recorded for local quotas and the admin dashboard only; it never leaves the server. Tokens of
     # external models are recorded under their own label (`ext:<kind>:<model>`), the rest under the local model.
     from virelo.byok.catalog import split_usage

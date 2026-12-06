@@ -157,10 +157,15 @@ async def rename_conversation(
 
 @router.delete("/conversations/{conv_id}", status_code=204)
 async def delete_conversation(conv_id: uuid.UUID, p: Principal = Depends(current_principal)) -> None:
+    from virelo.db.models_coding import CodeSession
+
     async with db_session(p.user.id) as s:
         c = await _get_conv(s, conv_id)
         if await my_role(s, c.workspace_id, p.user.id) not in WRITERS:
             raise HTTPException(403, "Not allowed.")
+        if await s.scalar(select(CodeSession.id).where(CodeSession.conversation_id == conv_id)):
+            # Deleting only the conversation would leave the session's worktree and branch behind.
+            raise HTTPException(409, "This conversation is a coding session: delete the session instead.")
         await s.delete(c)
 
 

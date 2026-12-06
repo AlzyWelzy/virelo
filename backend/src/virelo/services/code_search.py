@@ -58,6 +58,26 @@ class SyncState:
         }
 
 
+def scope_of(t: Target) -> str:
+    """Whose chunks: "" for the project's checkout, the session id for a coding session's worktree."""
+    return "" if t.root == "/workspace" else t.root.rstrip("/").rsplit("/", 1)[-1][:64]
+
+
+COPY_SQL = text(
+    """
+    INSERT INTO code_chunks (workspace_id, project_id, scope, path, file_sha, start_line, end_line, kind, name,
+                             embedding)
+    SELECT c.workspace_id, c.project_id, :scope, c.path, c.file_sha, c.start_line, c.end_line, c.kind, c.name,
+           c.embedding
+    FROM code_chunks c
+    JOIN unnest(CAST(:paths AS text[]), CAST(:shas AS text[])) AS m(path, sha)
+      ON c.path = m.path AND c.file_sha = m.sha
+    WHERE c.project_id = :pid AND c.scope = ''
+    RETURNING path
+    """
+)
+
+
 def _order(path: str) -> tuple[int, str]:
     """Code first, then tests, then documentation: the most useful parts are searchable soonest."""
     p = path.lower()
@@ -84,15 +104,12 @@ async def sync(
 ) -> SyncState:
     """Bring the project's chunk vectors up to date, for at most budget_s seconds."""
     started = time.monotonic()
-    pid = t.project_id
+    pid, scope = t.project_id, scope_of(t)
+    mine = (CodeChunk.project_id == pid, CodeChunk.scope == scope)
     manifest = await _manifest(sb, t, timeout_s)
     async with db_session(user_id) as s:
-        rows = (
-            await s.execute(
-                select(CodeChunk.path, CodeChunk.file_sha).where(CodeChunk.project_id == pid).distinct()
-            )
-        ).all()
-        stored_count = await s.scalar(select(func.count()).where(CodeChunk.project_id == pid)) or 0
+        rows = (await s.execute(select(CodeChunk.path, CodeChunk.file_sha).where(*mine).distinct())).all()
+        stored_count = await s.scalar(select(func.count()).where(*mine)) or 0
     stored: dict[str, set[str]] = {}
     for path, sha in rows:
         stored.setdefault(path, set()).add(sha)
@@ -100,13 +117,27 @@ async def sync(
     if stale:
         async with db_session(user_id) as s:
             for i in range(0, len(stale), 500):
-                await s.execute(
-                    delete(CodeChunk).where(
-                        CodeChunk.project_id == pid, CodeChunk.path.in_(stale[i : i + 500])
-                    )
-                )
-            stored_count = await s.scalar(select(func.count()).where(CodeChunk.project_id == pid)) or 0
+                await s.execute(delete(CodeChunk).where(*mine, CodeChunk.path.in_(stale[i : i + 500])))
+            stored_count = await s.scalar(select(func.count()).where(*mine)) or 0
     todo = sorted((p for p, sha in manifest.items() if stored.get(p) != {sha}), key=_order)
+    if scope and todo:
+        # A session's worktree starts as a copy of the project: files the project has already embedded at the
+        # same content are copied over instead of embedded again.
+        async with db_session(user_id) as s:
+            if await s.scalar(
+                text("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": f"code-chunks:{pid}:{scope}"},
+            ):
+                copied = set(
+                    (
+                        await s.execute(
+                            COPY_SQL,
+                            {"scope": scope, "pid": pid, "paths": todo, "shas": [manifest[p] for p in todo]},
+                        )
+                    ).scalars()
+                )
+                stored_count += len(copied)
+                todo = [p for p in todo if p not in copied]
     state = SyncState(files=len(manifest), pending=len(todo))
     for i in range(0, len(todo), FILES_PER_BATCH):
         if time.monotonic() - started > budget_s:
@@ -135,12 +166,15 @@ async def sync(
         async with db_session(user_id) as s:
             # Another search of the same project may be embedding the same files: one of them writes.
             got = await s.scalar(
-                text("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"code-chunks:{pid}"}
+                text("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": f"code-chunks:{pid}:{scope}"},
             )
             if not got:
                 break
-            await s.execute(delete(CodeChunk).where(CodeChunk.project_id == pid, CodeChunk.path.in_(done)))
-            s.add_all(CodeChunk(workspace_id=t.workspace_id, project_id=pid, **r) for r in records)
+            await s.execute(delete(CodeChunk).where(*mine, CodeChunk.path.in_(done)))
+            s.add_all(
+                CodeChunk(workspace_id=t.workspace_id, project_id=pid, scope=scope, **r) for r in records
+            )
         stored_count += len(records)
         state.embedded_now += len(texts)
         state.pending -= len(batch)
@@ -188,7 +222,11 @@ async def search(
                         CodeChunk.kind,
                         CodeChunk.name,
                     )
-                    .where(CodeChunk.project_id == t.project_id, CodeChunk.embedding.is_not(None))
+                    .where(
+                        CodeChunk.project_id == t.project_id,
+                        CodeChunk.scope == scope_of(t),
+                        CodeChunk.embedding.is_not(None),
+                    )
                     .order_by(dist)
                     .limit(CANDIDATES * 2)
                 )
