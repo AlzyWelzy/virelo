@@ -174,7 +174,9 @@ Open `/ops/grafana` as an administrator with MFA. Grafana signs you in
 automatically from your Virelo session. The provisioned **Virelo overview**
 dashboard (folder "Virelo") shows GPU utilisation, memory, temperature and
 power; LLM tokens per second and queued requests; API requests and p95
-latency; CPU and memory.
+latency; CPU and memory. The **Virelo model gateway** dashboard shows the
+gateway's requests by alias, protocol and status, time to first token,
+duration, tokens per second, and slot use and waits by priority.
 
 Prometheus scrapes node-exporter, the DCGM exporter (GPU mode), the API
 (`/api/metrics`), vLLM, Temporal and Traefik, and keeps 30 days.
