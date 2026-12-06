@@ -73,24 +73,6 @@ def _json(data: dict) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
-def _replace_toml_table(text: str, header: str, body: str) -> str:
-    """Replace the TOML table `[header]` (up to the next table header) with body, or append it. Other tables,
-    including sub-tables such as `[header.auth]`, are only touched when they are named here."""
-    lines = text.splitlines()
-    out: list[str] = []
-    skipping = False
-    for line in lines:
-        m = re.match(r"\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$", line)
-        if m:
-            skipping = m.group(1) == header
-        if not skipping:
-            out.append(line)
-    while out and not out[-1].strip():
-        out.pop()
-    block = f"[{header}]\n{body}".rstrip("\n")
-    return ("\n".join(out) + "\n\n" if out else "") + block + "\n"
-
-
 def _toml_str(s: str) -> str:
     return json.dumps(s)  # a JSON string is a valid TOML basic string
 
@@ -121,23 +103,32 @@ def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str 
         p.run = f"claude --settings {shlex.quote(str(path))}"
         p.notes.append("Your own ~/.claude/settings.json is not changed; Virelo is used when you pass --settings.")
     elif tool == "codex":
-        path = home / ".codex" / "config.toml"
-        text = path.read_text() if path.exists() else ""
+        # Codex 0.174+: a profile is its own file, ~/.codex/<name>.config.toml, layered over config.toml.
+        path = home / ".codex" / "virelo.config.toml"
         cmd = key_command()
-        text = _replace_toml_table(
-            text,
-            "model_providers.virelo",
-            f'name = "Virelo"\nbase_url = {_toml_str(v1)}\nwire_api = "responses"\n',
+        p.files.append(
+            FileChange(
+                path,
+                f"# Written by `virelo setup codex`; used with `codex --profile virelo`.\n"
+                f"model = {_toml_str(model)}\n"
+                'model_provider = "virelo"\n\n'
+                "[model_providers.virelo]\n"
+                'name = "Virelo"\n'
+                f"base_url = {_toml_str(v1)}\n"
+                'wire_api = "responses"\n\n'
+                "[model_providers.virelo.auth]\n"
+                f"command = {_toml_str(cmd[0])}\n"
+                f"args = [{', '.join(_toml_str(a) for a in cmd[1:])}]\n",
+            )
         )
-        text = _replace_toml_table(
-            text,
-            "model_providers.virelo.auth",
-            f"command = {_toml_str(cmd[0])}\nargs = [{', '.join(_toml_str(a) for a in cmd[1:])}]\n",
-        )
-        text = _replace_toml_table(text, "profiles.virelo", f'model = {_toml_str(model)}\nmodel_provider = "virelo"\n')
-        p.files.append(FileChange(path, text))
         p.run = "codex --profile virelo"
-        p.notes.append("Your default model and provider are not changed; Virelo is the `virelo` profile.")
+        p.notes.append("Your ~/.codex/config.toml is not changed; Virelo is the `virelo` profile.")
+        base = home / ".codex" / "config.toml"
+        if base.exists() and re.search(r'(?m)^\s*(\[profiles\.virelo\]|profile\s*=\s*"virelo")', base.read_text()):
+            p.notes.append(
+                f'{base} has an old-style `virelo` profile ([profiles.virelo] or profile = "virelo"); Codex refuses '
+                "--profile virelo until you remove it."
+            )
     elif tool in ("opencode", "kilo"):
         path = home / ".config" / tool / ("opencode.json" if tool == "opencode" else "kilo.json")
         data = _read_json(path)

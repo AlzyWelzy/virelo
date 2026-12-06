@@ -26,30 +26,31 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_codex_profile_keeps_the_rest_and_backs_up(home):
+def test_codex_profile_file_and_backup(home):
     tomllib = pytest.importorskip("tomllib")  # Python 3.11+
-    cfg = home / ".codex" / "config.toml"
-    cfg.parent.mkdir()
-    cfg.write_text(
-        'model = "gpt-5"\n\n[model_providers.virelo]\nname = "old"\nenv_key = "X"\n\n'
-        '[model_providers.virelo.auth]\ncommand = "old"\n\n[mcp_servers.docs]\ncommand = "npx"\n'
-    )
+    base = home / ".codex" / "config.toml"
+    base.parent.mkdir()
+    base.write_text('model = "gpt-5"\n')
     r = runner.invoke(cli.app, ["setup", "codex"])
     assert r.exit_code == 0, r.output
-    data = tomllib.loads(cfg.read_text())
-    assert data["model"] == "gpt-5" and data["mcp_servers"]["docs"]["command"] == "npx"
+    assert base.read_text() == 'model = "gpt-5"\n'  # the user's own config is not touched
+    prof = home / ".codex" / "virelo.config.toml"
+    data = tomllib.loads(prof.read_text())
+    assert data["model"] == "virelo-coder" and data["model_provider"] == "virelo"
     assert data["model_providers"]["virelo"] == {
         "name": "Virelo",
         "base_url": f"{URL}/v1",
         "wire_api": "responses",
         "auth": {"command": "virelo", "args": ["connect", "--print-key"]},
     }
-    assert data["profiles"]["virelo"] == {"model": "virelo-coder", "model_provider": "virelo"}
-    backups = list(cfg.parent.glob("config.toml.virelo-backup-*"))
-    assert len(backups) == 1 and 'name = "old"' in backups[0].read_text()
-    assert "codex --profile virelo" in r.output and "vk_test" not in cfg.read_text()
+    assert "codex --profile virelo" in r.output and "vk_test" not in prof.read_text()
     r = runner.invoke(cli.app, ["setup", "codex"])  # a second run changes nothing
-    assert "already up to date" in r.output and len(list(cfg.parent.glob("*.virelo-backup-*"))) == 1
+    assert "already up to date" in r.output and not list(prof.parent.glob("*.virelo-backup-*"))
+    r = runner.invoke(cli.app, ["setup", "codex", "--model", "virelo-reasoner"])
+    assert len(list(prof.parent.glob("virelo.config.toml.virelo-backup-*"))) == 1
+    base.write_text('[profiles.virelo]\nmodel = "x"\n')
+    r = runner.invoke(cli.app, ["setup", "codex"])
+    assert "old-style" in r.output
 
 
 def test_claude_code_writes_its_own_settings_file(home):
