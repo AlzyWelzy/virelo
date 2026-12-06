@@ -13,6 +13,7 @@ Run with:  infrastructure/tests/e2e.sh tests/e2e/test_gateway.py
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import httpx
@@ -213,14 +214,26 @@ def test_gateway(owner_db):  # noqa: F811
             == 400
         )
 
-        # --- autocomplete, when an autocomplete model is installed
+        # --- autocomplete, when an autocomplete model is installed (VIRELO_E2E_AUTOCOMPLETE=1: it must be)
         auto = next((m for m in c.get("/v1/models", params={"all": "true"}).json()["data"]
                      if m["id"] == "virelo-autocomplete"), None)  # fmt: skip
+        if os.environ.get("VIRELO_E2E_AUTOCOMPLETE") == "1":
+            assert auto and auto["virelo"]["available"], auto
         if auto and auto["virelo"]["available"]:
             r = c.post("/v1/ide/completions", json={"prefix": "def fibonacci(n):\n    ", "suffix": "\n\nprint(fibonacci(10))\n",
                                                     "path": "fib.py", "max_tokens": 48})  # fmt: skip
             assert r.status_code == 200, r.text
             assert r.json()["object"] == "ide.completion" and r.json()["completion"].strip()
+            # One line in the middle of a line: the gateway stops at the line's end and drops what already follows.
+            r = c.post("/v1/ide/completions", json={"prefix": "def add(a, b):\n    return a", "suffix": "\n",
+                                                    "max_lines": 1})  # fmt: skip
+            assert r.status_code == 200 and "\n" not in r.json()["completion"], r.text
+            # Context files reach the model: it completes with a name defined only in another file.
+            r = c.post("/v1/ide/completions", json={
+                "prefix": "from geometry import circle_area\n\nprint(", "suffix": ")\n", "path": "main.py",
+                "context": [{"path": "geometry.py", "text": "import math\n\ndef circle_area(radius):\n    return math.pi * radius ** 2\n"}],
+                "max_lines": 1})  # fmt: skip
+            assert r.status_code == 200 and "circle_area" in r.json()["completion"], r.text
 
     # --- the stored response: its owner may fetch it, nobody else
     with gw(key) as c:
