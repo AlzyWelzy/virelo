@@ -12,11 +12,15 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    BigInteger,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
+    Integer,
     LargeBinary,
     String,
     Text,
@@ -26,7 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from virelo.db.models import Base, Timestamped, new_id
+from virelo.db.models import EMBED_DIM, Base, Timestamped, new_id
 
 # Project trust settings (code_projects.settings). Defaults are the safe choice.
 DEFAULT_PROJECT_SETTINGS: dict[str, Any] = {
@@ -95,3 +99,30 @@ class GitCredential(Timestamped, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (UniqueConstraint("user_id", "provider", name="git_credentials_user_provider_key"),)
+
+
+class CodeChunk(Base):
+    """One embedded chunk of a project file for semantic code search (migration coding_02). No text is kept."""
+
+    __tablename__ = "code_chunks"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column()
+    path: Mapped[str] = mapped_column(Text)
+    file_sha: Mapped[str] = mapped_column(String(64))
+    start_line: Mapped[int] = mapped_column(Integer)
+    end_line: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[Any] = mapped_column(Vector(EMBED_DIM), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["code_projects.id", "code_projects.workspace_id"],
+            ondelete="CASCADE",
+            name="code_chunks_project_ws_fkey",
+        ),
+        Index("code_chunks_project_path_idx", "project_id", "path"),
+    )

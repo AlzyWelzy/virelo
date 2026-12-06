@@ -32,8 +32,8 @@ from virelo.db.models import Conversation, Job, WorkspaceRole
 from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject
 from virelo.jobs.handlers.coding import git_identity
 from virelo.jobs.service import create_job, job_out
+from virelo.services import code_search, github
 from virelo.services import coding as ops
-from virelo.services import github
 from virelo.services.audit import audit
 from virelo.services.sandbox import (
     COMMAND_POLICIES,
@@ -703,6 +703,26 @@ async def index_architecture(
 ) -> dict:
     proj = await _index_ctx(project_id, p)
     return await _sb(ops.index_architecture(SandboxClient(), target_for(proj), depth=depth))
+
+
+@router.post("/code/projects/{project_id}/index/semantic")
+async def index_semantic_sync(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    """Embed the files that changed since the last time (for up to a minute); report how far it is."""
+    proj = await _index_ctx(project_id, p)
+    state = await _sb(code_search.sync(SandboxClient(), target_for(proj), p.user.id, budget_s=60))
+    return state.public()
+
+
+@router.get("/code/projects/{project_id}/index/semantic")
+async def index_semantic_search(
+    project_id: uuid.UUID,
+    q: str = Query(min_length=1, max_length=1000),
+    limit: int = Query(default=10, ge=1, le=50),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    """Search the project's code by meaning: embeddings and names combined, then reranked."""
+    proj = await _index_ctx(project_id, p)
+    return await _sb(code_search.search(SandboxClient(), target_for(proj), p.user.id, q, limit=limit))
 
 
 @router.get("/code/projects/{project_id}/index/search")

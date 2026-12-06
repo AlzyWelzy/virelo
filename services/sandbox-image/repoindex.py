@@ -18,6 +18,8 @@ changed, and then answers from it:
     search --query Q               definitions ranked by how well their name and path match some words
     architecture [--depth N]       folders with their languages, size and tests, the imports between them,
                                    entry points and build manifests
+    files / chunks --path F        for semantic search: the files it covers with their content hashes, and
+                                   the text of each definition in some files (configuration files never)
 
 Each command prints one JSON object on stdout; errors print {"error": "...", "code": "..."} and exit 2.
 
@@ -1435,6 +1437,89 @@ def cmd_architecture(ix: Index, a: argparse.Namespace, status: dict) -> dict:
     }
 
 
+# Chunks for semantic search: the server embeds them and keeps only the vectors (docs/CODEBASE_INTELLIGENCE.md).
+CHUNK_LANGS_SKIP = {"toml", "yaml", "json", "ini"}  # configuration values can be secrets: never sent
+CHUNK_LINES = 60
+CHUNK_CHARS = 2500
+
+
+def cmd_files(ix: Index, a: argparse.Namespace, status: dict) -> dict:
+    """The files semantic search covers, with the hash of their content, a page at a time."""
+    marks = ",".join("?" for _ in CHUNK_LANGS_SKIP)
+    where = f"skipped = '' AND lang IS NOT NULL AND lang NOT IN ({marks})"
+    total = ix.db.execute(f"SELECT COUNT(*) FROM files WHERE {where}", tuple(CHUNK_LANGS_SKIP)).fetchone()[0]
+    rows = ix.db.execute(
+        f"SELECT path, sha FROM files WHERE {where} ORDER BY path LIMIT ? OFFSET ?",
+        (*CHUNK_LANGS_SKIP, max(1, min(a.limit, 5000)), max(0, a.offset)),
+    ).fetchall()
+    return {**status, "files": [[p, sha] for p, sha in rows], "total": total}
+
+
+def _chunk(path: str, kind: str, name: str, lines: list[str], start: int, end: int) -> dict:
+    body = lines[start - 1 : min(end, start + CHUNK_LINES - 1)]
+    text = "\n".join(body)[:CHUNK_CHARS]
+    label = f"{path}: {kind} {name}" if name else path
+    full = f"{label}\n{text}"
+    return {"path": path, "start_line": start, "end_line": min(end, start + len(body) - 1), "kind": kind,
+            "name": name, "text": full, "hash": hashlib.sha1(full.encode("utf-8", "replace")).hexdigest()}  # fmt: skip
+
+
+def chunks_for(ix: Index, path: str) -> tuple[str, list[dict]] | None:
+    row = ix.db.execute("SELECT id, lang, skipped FROM files WHERE path=?", (path,)).fetchone()
+    if not row or row[2] or not row[1] or row[1] in CHUNK_LANGS_SKIP:
+        return None
+    try:
+        with open(os.path.join(ix.root, path), "rb") as f:
+            raw = f.read(MAX_FILE + 1)
+    except OSError:
+        return None
+    sha = hashlib.sha1(raw).hexdigest()
+    lines = raw.decode("utf-8", "replace").split("\n")
+    syms = ix.db.execute(
+        "SELECT name, kind, line, end_line, depth FROM symbols WHERE file_id=? AND depth <= 1 ORDER BY line",
+        (row[0],),
+    ).fetchall()
+    out: list[dict] = []
+    covered: set[int] = set()
+    for name, kind, line, end, depth in syms:
+        if kind in ("key", "table", "constant") or (end == line and kind != "section"):
+            continue  # one-liners go into the windows of loose code below
+        if line in covered:  # inside a small definition that is already one chunk
+            continue
+        big = end - line + 1 > CHUNK_LINES
+        if depth == 0 and big:
+            # A large class or section: its head here; its methods or subsections get their own chunks.
+            out.append(_chunk(path, kind, name, lines, line, line + 29))
+            covered.update(range(line, line + 30))
+        else:
+            out.append(_chunk(path, kind, name, lines, line, end))
+            covered.update(range(line, end + 1))
+    # Code outside any definition (scripts, module-level setup): windows of the uncovered lines.
+    loose = [i for i in range(1, len(lines) + 1) if i not in covered and lines[i - 1].strip()]
+    runs: list[list[int]] = []
+    for i in loose:  # runs of uncovered lines, split at definitions and at the chunk size
+        if runs and i - runs[-1][-1] <= 3 and i - runs[-1][0] < CHUNK_LINES:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    for run in [r for r in runs if len(r) >= 3][:8]:
+        out.append(_chunk(path, "code", "", lines, run[0], run[-1]))
+    return sha, out[:200]
+
+
+def cmd_chunks(ix: Index, a: argparse.Namespace, status: dict) -> dict:
+    files = []
+    missing = []
+    for p in (a.path or [])[:100]:
+        res = chunks_for(ix, norm(p))
+        if res is None:
+            missing.append(p)
+        else:
+            files.append({"path": norm(p), "sha": res[0], "chunks": res[1]})
+    files, clipped = _clip_list(files, OUT_BUDGET - 50_000)
+    return {**status, "files": files, "missing": missing, "truncated": clipped}
+
+
 def cmd_search(ix: Index, a: argparse.Namespace, status: dict) -> dict:
     words = [w for w in _words(a.query) if len(w) >= 2][:12]
     if not words:
@@ -1476,6 +1561,8 @@ COMMANDS = {
     "dupes": cmd_dupes,
     "search": cmd_search,
     "architecture": cmd_architecture,
+    "files": cmd_files,
+    "chunks": cmd_chunks,
 }
 
 
@@ -1514,6 +1601,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max", type=int, default=50)
     p = add("architecture")
     p.add_argument("--depth", type=int, default=2)
+    p = add("files")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=5000)
+    p = add("chunks")
+    p.add_argument("--path", action="append")
     p = add("search")
     p.add_argument("--query", required=True)
     p.add_argument("--max", type=int, default=30)

@@ -244,7 +244,9 @@ See [AUTOMATION.md](AUTOMATION.md).
 
 Code projects live in a per-project gVisor sandbox: `/code/config`, `/workspaces/{ws}/code/projects`,
 `/code/projects/{id}` (`/sandbox`, `/tree`, `/file`, `/mkdir`, `/move`, `/search`, `/run`, `/git/*`,
-`/github/push`, `/github/pulls`), the terminal WebSocket `/code/projects/{id}/terminal` (same-site Origin
+`/github/push`, `/github/pulls`, and the code index under `/index`: `map`, `symbol`, `references`,
+`dependencies`, `affected`, `tests`, `duplicates`, `architecture`, `search` and `semantic`, see
+[CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md#api)), the terminal WebSocket `/code/projects/{id}/terminal` (same-site Origin
 required; viewers are refused), `/conversations/{cid}/project` to attach a project to a chat, and `/code/github`
 for an optional personal GitHub token stored encrypted. Writes, runs and git changes need the editor role or
 above. See [CODING.md](CODING.md#api) for the full table.

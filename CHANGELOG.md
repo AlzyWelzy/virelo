@@ -46,6 +46,16 @@ version they lead to.
   `virelo setup`. Roo Code, which has no command line, runs in a pinned VS Code through its extension API. The
   report counts passing runs and shows what the gateway recorded for each tool (`docs/CLIENT_COMPATIBILITY.md`).
 - CI runs the Python SDK's lint and tests on Python 3.10 and 3.13.
+- Codebase intelligence (`docs/CODEBASE_INTELLIGENCE.md`): a code index for each coding project, built with
+  tree-sitter inside the project's sandbox (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, C#, Ruby,
+  PHP and shell, plus Markdown sections and configuration keys). It records definitions, references and
+  imports, updates only changed files, and answers a ranked repository map, symbol lookup, references, file
+  dependencies, files affected by a change, related tests, duplicate definitions and an architecture summary.
+  Search by meaning embeds code chunks with BGE-M3 (vectors only, kept in Postgres with row-level security),
+  fuses them with name search and reranks the result. The coding agent gains `repo_map`,
+  `search_code_by_meaning`, `find_symbol`, `find_references`, `file_dependencies` and `affected_files`, and the
+  API gains `/api/workspaces/{id}/code/projects/{id}/index/*`. The sandbox image ships the tree-sitter wheels
+  pinned by hash, and CI runs the indexer's tests.
 
 ### Fixed
 

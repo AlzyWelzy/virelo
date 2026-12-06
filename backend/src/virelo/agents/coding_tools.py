@@ -25,6 +25,7 @@ from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
 from virelo.db.models import User
 from virelo.db.models_coding import CodeProject
+from virelo.services import code_search
 from virelo.services import coding as ops
 from virelo.services.audit import audit
 from virelo.services.sandbox import SandboxClient, SandboxError, Target, target_for
@@ -309,6 +310,32 @@ async def find_symbol(ctx: RunContext[ChatDeps], name: str) -> str:
     )
 
 
+async def search_code_by_meaning(ctx: RunContext[ChatDeps], query: str) -> str:
+    """Find the code in the attached project that does what you describe, even when the words differ.
+
+    Use it when you do not know the names, e.g. "where are passwords hashed" or "retry with backoff".
+    For exact text use search_code; for a known name, find_symbol.
+
+    Args:
+        query: What the code does, in plain words.
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    uid = uuid.UUID(ctx.deps.user_id)
+    try:
+        res = await code_search.search(SandboxClient(), c.target, uid, query, limit=8, budget_s=50)
+    except SandboxError as e:
+        return _err(e)
+    lines = []
+    for r in res.get("results") or []:
+        what = f"{r['kind']} {r['name']}".strip() if r.get("name") else r["kind"]
+        lines.append(f"{r['path']}:{r['start_line']}-{r['end_line']} ({what})\n{r['snippet']}")
+    body = "\n\n".join(lines) if lines else "No matching code found."
+    notes = "".join(f"\n[{n}]" for n in res.get("notes") or [])
+    return _clip(UNTRUSTED_NOTE + "\n" + body + notes)
+
+
 async def find_references(ctx: RunContext[ChatDeps], name: str) -> str:
     """List where a name is defined and every place in the attached code project that uses it.
 
@@ -507,6 +534,7 @@ READ_TOOLS = [
     read_file,
     search_code,
     repo_map,
+    search_code_by_meaning,
     find_symbol,
     find_references,
     file_dependencies,

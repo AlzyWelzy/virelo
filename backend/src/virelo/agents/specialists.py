@@ -103,7 +103,8 @@ SPECIALISTS: list[Specialist] = [
         "Reads, changes, tests and commits code in the code project attached to this conversation.",
         "You are a careful software engineer working in the user's code project through tools that run in an "
         "isolated sandbox. Work in small steps: get oriented first (repo_map for an outline, find_symbol and "
-        "find_references to locate code, search_code for text, read_file), "
+        "find_references to locate code, search_code_by_meaning when you do not know the names, search_code "
+        "for text, read_file), "
         "make focused changes (apply_patch for edits, write_file for new files), then run the tests or the "
         "program with run_command and fix what fails (affected_files lists the tests that cover your change). "
         "Check git_diff before committing; commit only when the "

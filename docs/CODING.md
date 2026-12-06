@@ -40,7 +40,9 @@ push branches and open pull requests.
   chat header). The `coder` specialist then works on that project with these
   tools:
   - reading: `list_files`, `read_file`, `search_code`, `git_status`,
-    `git_diff`;
+    `git_diff`, and the code index's `repo_map`, `search_code_by_meaning`,
+    `find_symbol`, `find_references`, `file_dependencies` and
+    `affected_files` ([CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md));
   - writing: `write_file`, `apply_patch`, `run_command`, `git_commit`,
     `git_branch`.
 
@@ -283,6 +285,7 @@ API.
 | POST | `/code/projects/{id}/move` | `{src, dst}` |
 | POST | `/code/projects/{id}/search` | `{query, path?, regex?, ignore_case?, globs?, limit?}` |
 | POST | `/code/projects/{id}/run` | `{command, timeout_s?}` (default 120 s, at most 1800). Rate limited to 120 per minute per user; obeys the command policy |
+| POST, GET | `/code/projects/{id}/index…` | The code index: see [CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md#api). Viewers may use it |
 | GET | `/code/projects/{id}/git/status` | |
 | GET | `/code/projects/{id}/git/diff?path=&staged=` | |
 | GET | `/code/projects/{id}/git/show?path=&ref=HEAD` | File content at a ref |
