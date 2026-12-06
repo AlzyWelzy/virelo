@@ -31,6 +31,7 @@ CLIENTS=(
   "qwen-code   node @qwen-code/qwen-code@0.29.4"
   "aider       python aider-chat==0.86.2"
   "openhands   python openhands==1.16.0 authlib"  # openhands 1.16.0 imports authlib without requiring it
+  "roo-code    vscode RooVeterinaryInc.roo-cline@3.54.0 sha256:777c0f958dc0c8e83a00bb6b1ce6cd75b804934529712fbee45d819ed2f01763"
 )
 TASK="The tests in test_inventory.py fail. Find and fix the bugs in inventory.py so that they pass. \
 Do not change test_inventory.py. Run the tests with: python3 -m pytest -q"
