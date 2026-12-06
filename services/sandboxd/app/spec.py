@@ -19,6 +19,9 @@ from app.config import Config
 DNSFWD = "/usr/local/lib/virelo/dnsfwd.py"
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LABEL = "virelo.sandbox"
+# Raised when sandbox_spec changes in a way a running sandbox must pick up: sandboxd recreates sandboxes whose
+# label differs on their next use. 2: loopback under gVisor (no NetworkDisabled).
+SPEC_VERSION = "2"
 WORKSPACE_MOUNT = "/workspace"
 
 
@@ -74,13 +77,15 @@ def _base(
         "AttachStderr": False,
         "Tty": False,
         "OpenStdin": False,
-        "NetworkDisabled": not network,
+        # No NetworkDisabled: NetworkMode "none" already keeps the sandbox off every network, and under gVisor
+        # NetworkDisabled also removes the loopback device, so a dev server could not listen on 127.0.0.1.
         "Labels": {
             LABEL: "1",
             f"{LABEL}.owner": cfg.owner,
             f"{LABEL}.kind": kind,
             f"{LABEL}.network": "egress" if network else "none",
             f"{LABEL}.image": image_key,
+            f"{LABEL}.spec": SPEC_VERSION,
             f"{LABEL}.created": str(int(time.time())),
             "virelo.project": project_id,
             "virelo.workspace": workspace_id,

@@ -17,10 +17,12 @@ Every value reaches the shell scripts as a positional argument, never inside the
 
 from __future__ import annotations
 
+import contextlib
 import re
 import uuid
 from typing import Any
 
+from virelo.services import coding_procs
 from virelo.services.coding import _git_err, check_branch
 from virelo.services.sandbox import SandboxClient, SandboxError, Target
 
@@ -227,6 +229,9 @@ fi
 
 
 async def remove_worktree(sb: SandboxClient, main: Target, session_id: uuid.UUID) -> None:
+    """Stop the session's background processes (docs/PREVIEWS.md), then remove its worktree."""
+    with contextlib.suppress(SandboxError):  # an older sandbox image has no process helper
+        await coding_procs.stop_all(sb, session_target(main, session_id))
     script = r"""
 if [ -e "$1" ]; then git worktree remove --force "$1" || rm -rf "$1"; fi
 git worktree prune

@@ -32,10 +32,27 @@ version they lead to.
   `virelo env`. The Python SDK gains `client.coding` (sync and asyncio).
 - `infrastructure/tests/sdk-live.sh` runs the SDK's live tests against the server, in a throwaway container with
   a throwaway account.
+- Background processes and previews (`docs/PREVIEWS.md`): start a dev server, watcher or database in a
+  project's or session's sandbox and leave it running. You can read its output (secret values masked), stop
+  it, and see the ports that listen in the sandbox and which process owns each. `virelo preview PROJECT PORT`
+  opens a sandbox port on your own computer (for example `http://127.0.0.1:3000`) through the API over a
+  WebSocket. Sandboxes still accept no inbound connections. The IDE gets a Processes panel, the coder agent
+  gets `start_process`, `process_log`, `list_processes`, `list_ports` and `stop_process`, and the CLI gets
+  `virelo process start|list|logs|stop` and `virelo ports`. Archiving or deleting a session stops its
+  processes.
 
 ### Changed
 
 - The sandbox daemon's terminal takes a working directory and extra environment variables.
+- The sandbox daemon has a relay endpoint for previews, limited by `SANDBOX_MAX_RELAYS` (default 64).
+
+### Fixed
+
+- Sandboxes without internet access had no loopback device under gVisor, so nothing in them could listen on or
+  connect to `127.0.0.1` (dev servers, and tests that start a local server). They now keep a private loopback
+  and are still off every network. Sandboxes made by an older sandbox daemon are recreated on their next use.
+- The Python SDK depends on `websockets` (for `virelo preview`).
+- Project variables can't be named `PROCS_ROOT`, `PROCS_DIR` or `PROCS_LOG_MAX`; the process helper uses them.
 - CI runs the sandbox daemon's tests.
 
 ## [0.3.0] - 2026-12-06

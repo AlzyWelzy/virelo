@@ -25,7 +25,7 @@ from virelo.api.routers.workspaces import WRITERS, my_role
 from virelo.db import db_session
 from virelo.db.models import User
 from virelo.db.models_coding import CodeProject, CodeSession
-from virelo.services import code_search, coding_env
+from virelo.services import code_search, coding_env, coding_procs
 from virelo.services import coding as ops
 from virelo.services.audit import audit
 from virelo.services.coding_sessions import session_target
@@ -52,7 +52,9 @@ def _clip(text: str, limit: int = MAX_TOOL_TEXT) -> str:
     return text[:head] + f"\n… [{len(text) - limit} characters omitted] …\n" + text[-(limit - head) :]
 
 
-async def _open(ctx: RunContext[ChatDeps], action: str = "", **details: Any) -> _Ctx | str:
+async def _open(
+    ctx: RunContext[ChatDeps], action: str = "", *, with_env: bool = False, **details: Any
+) -> _Ctx | str:
     """Load the attached project with the user's permissions. Returns an error message for the model."""
     if not getattr(ctx.deps, "project_id", ""):
         return (
@@ -95,7 +97,8 @@ async def _open(ctx: RunContext[ChatDeps], action: str = "", **details: Any) -> 
                 return "This coding session is archived; ask the user to restore it first."
             target = session_target(target, cs.id)
         user = await s.get(User, uid)
-        env = await coding_env.load(s, proj.id) if action == "run_command" else coding_env.ProjectEnv()
+        needs_env = with_env or action in ("run_command", "start_process")
+        env = await coding_env.load(s, proj.id) if needs_env else coding_env.ProjectEnv()
         # Imported here: the job handlers package imports the agent registry, which imports this module.
         from virelo.jobs.handlers.coding import git_identity
 
@@ -548,6 +551,123 @@ async def git_branch(ctx: RunContext[ChatDeps], name: str, checkout: bool = True
     return f"Created branch {name}" + (" and switched to it." if checkout else ".")
 
 
+async def start_process(ctx: RunContext[ChatDeps], command: str, name: str = "") -> str:
+    """Start a long-running command in the background in the attached project's sandbox: a dev server, a watcher
+    or a database. It keeps running after this call returns, until it ends or is stopped.
+
+    Use run_command for commands that finish on their own (tests, builds). After starting a server, check
+    process_log and list_ports to see whether it came up. The user can open a port on their own computer with
+    `virelo preview`.
+
+    Args:
+        command: The command line, e.g. "npm run dev -- --port 3000" or "python -m http.server 8000".
+        name: A short name for the process, e.g. "web".
+    """
+    c = await _open(ctx, "start_process", command=command[:500])
+    if isinstance(c, str):
+        return c
+    try:
+        p = await coding_procs.start(
+            SandboxClient(),
+            c.target,
+            c.settings,
+            command,
+            name=name or None,
+            env=c.env.values,
+            mask=c.env.mask,
+        )
+    except SandboxError as e:
+        return ("Refused: " if e.status == 403 else "Error: ") + e.message
+    state = "running" if p["running"] else f"already ended (exit code {p['exit_code']})"
+    return f"Started process {p['id']} ({p['name']}): {state}. Read its output with process_log."
+
+
+def _proc_line(p: dict[str, Any]) -> str:
+    if p["running"]:
+        state = "running"
+    elif p["stopped"]:
+        state = "stopped"
+    else:
+        state = f"ended, exit code {p['exit_code']}"
+    return f"{p['id']}  {p['name']}  [{state}]  started {p['started_at']}  $ {p['command']}"
+
+
+async def list_processes(ctx: RunContext[ChatDeps]) -> str:
+    """List the background processes of the attached project (started with start_process), newest first."""
+    c = await _open(ctx, with_env=True)
+    if isinstance(c, str):
+        return c
+    try:
+        procs = await coding_procs.list_processes(SandboxClient(), c.target, c.env.mask)
+    except SandboxError as e:
+        return _err(e)
+    if not procs:
+        return "No background processes."
+    return "\n".join(_proc_line(p) for p in procs)
+
+
+async def process_log(ctx: RunContext[ChatDeps], process_id: str, max_chars: int = 8000) -> str:
+    """Read the end of a background process's output (stdout and stderr together).
+
+    Args:
+        process_id: The id from start_process or list_processes.
+        max_chars: How much of the end of the output to show (at most 20000).
+    """
+    c = await _open(ctx, with_env=True)
+    if isinstance(c, str):
+        return c
+    tail = max(200, min(int(max_chars), 20_000))
+    try:
+        res = await coding_procs.log(
+            SandboxClient(), c.target, process_id.strip(), tail=tail, mask=c.env.mask
+        )
+    except SandboxError as e:
+        return _err(e)
+    head = _proc_line(res["process"]) + ("\n[earlier output omitted]" if res["truncated"] else "")
+    return _clip(f"{UNTRUSTED_NOTE}\n{head}\n--- output ---\n{res['log'] or '(no output yet)'}")
+
+
+async def stop_process(ctx: RunContext[ChatDeps], process_id: str) -> str:
+    """Stop a background process and everything it started.
+
+    Args:
+        process_id: The id from start_process or list_processes.
+    """
+    c = await _open(ctx, "stop_process", process=process_id[:12])
+    if isinstance(c, str):
+        return c
+    try:
+        res = await coding_procs.stop(SandboxClient(), c.target, process_id.strip())
+    except SandboxError as e:
+        return _err(e)
+    return f"Stopped {process_id}." if res["stopped"] else f"{process_id} was not running."
+
+
+async def list_ports(ctx: RunContext[ChatDeps]) -> str:
+    """List the TCP ports something listens on in the attached project's sandbox, and which process opened them."""
+    c = await _open(ctx, with_env=True)
+    if isinstance(c, str):
+        return c
+    try:
+        ports = await coding_procs.ports(SandboxClient(), c.target, c.env.mask)
+    except SandboxError as e:
+        return _err(e)
+    if not ports:
+        return "Nothing is listening on any port in the sandbox."
+    lines = []
+    for e in ports:
+        who = (
+            f"process {e['process']['id']} ({e['process']['name']})"
+            if e["process"]
+            else "not a Virelo process"
+        )
+        note = (
+            "" if e["reachable"] else "  (listens on another address only: bind it to 0.0.0.0 or 127.0.0.1)"
+        )
+        lines.append(f"{e['port']}  {', '.join(e['addresses'])}  {who}{note}")
+    return "\n".join(lines)
+
+
 # Read-only tools never change the project; the rest do (and are audited).
 READ_TOOLS = [
     list_files,
@@ -561,6 +681,9 @@ READ_TOOLS = [
     affected_files,
     git_status,
     git_diff,
+    list_processes,
+    process_log,
+    list_ports,
 ]
-WRITE_TOOLS = [write_file, apply_patch, run_command, git_commit, git_branch]
+WRITE_TOOLS = [write_file, apply_patch, run_command, git_commit, git_branch, start_process, stop_process]
 CODING_TOOLS = [*READ_TOOLS, *WRITE_TOOLS]

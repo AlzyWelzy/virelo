@@ -25,7 +25,8 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED = {
     "HOME", "PATH", "PWD", "SHELL", "USER", "LOGNAME", "TERM", "LANG", "LC_ALL", "LD_PRELOAD", "LD_LIBRARY_PATH",
     "PYTHONPATH", "BASH_ENV", "ENV", "IFS", "VFS_ROOT", "VFS_TEMPLATES", "REPOINDEX_DB", "GIT_DIR",
-    "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "PROCS_ROOT",
+    "PROCS_DIR", "PROCS_LOG_MAX",
 }  # fmt: skip
 MAX_VARS = 30  # sandboxd takes at most 32 per command, and the file helpers set one of their own
 MAX_VALUE = 8192  # sandboxd's limit per value

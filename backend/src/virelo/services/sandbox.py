@@ -26,6 +26,7 @@ from virelo.config import get_settings
 
 VFS = ["python3", "-I", "/usr/local/lib/virelo/vfs.py"]
 REPOINDEX = ["python3", "-I", "/usr/local/lib/virelo/repoindex.py"]
+PROCS = ["python3", "-I", "/usr/local/lib/virelo/procs.py"]
 # Projects keep their trust settings in code_projects.settings; these keys are understood.
 COMMAND_POLICIES = ("open", "allowlist", "off")
 # Shell operators that an allowlisted command may not contain (it runs without a shell anyway).
@@ -222,6 +223,21 @@ class SandboxClient:
             )
         return _helper_result(res, "code index", "code index helper")
 
+    async def procs(
+        self, t: Target, *args: str, env: dict[str, str] | None = None, timeout_s: int = 30
+    ) -> dict[str, Any]:
+        """Run the in-sandbox process helper (services/sandbox-image/procs.py): background processes and the
+        ports something listens on. `env` reaches a started process."""
+        res = await self.exec(t, [*PROCS, *args], env=env, timeout_s=timeout_s, cwd="/workspace")
+        err = res.get("stderr") or ""
+        if "procs.py" in err and ("can't open file" in err or "No such file" in err):
+            raise SandboxError(
+                "Background processes need a newer sandbox image (update Virelo).",
+                code="unavailable",
+                status=503,
+            )
+        return _helper_result(res, "process operation", "process helper")
+
     async def git(
         self, t: Target, *args: str, env: dict[str, str] | None = None, timeout_s: int = 60
     ) -> dict[str, Any]:
@@ -274,6 +290,18 @@ class SandboxClient:
     def tty_headers(self) -> dict[str, str]:
         return self._headers()
 
+    def relay_url(self, t: Target, port: int) -> str:
+        """sandboxd's byte pipe to 127.0.0.1:port inside the project's sandbox (previews)."""
+        base = self.base_url.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+        q = urlencode(
+            {
+                "workspace_id": str(t.workspace_id),
+                "network": "true" if t.network else "false",
+                "port": int(port),
+            }
+        )
+        return f"{base}/v1/projects/{t.project_id}/relay?{q}"
+
 
 def _helper_result(res: dict[str, Any], what: str, helper: str) -> dict[str, Any]:
     """The JSON object an in-sandbox helper printed last, or SandboxError for its refusal or silence."""
@@ -289,9 +317,14 @@ def _helper_result(res: dict[str, Any], what: str, helper: str) -> dict[str, Any
         raise SandboxError(f"The {helper} in the sandbox gave no answer.", code="helper")
     if "error" in data:
         code = str(data.get("code") or "error")
-        status = {"not_found": 404, "conflict": 409, "exists": 409, "too_large": 413, "unavailable": 503}.get(
-            code, 400
-        )
+        status = {
+            "not_found": 404,
+            "conflict": 409,
+            "exists": 409,
+            "too_many": 409,
+            "too_large": 413,
+            "unavailable": 503,
+        }.get(code, 400)
         raise SandboxError(str(data["error"])[:500], code=code, status=status)
     return data
 

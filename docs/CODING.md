@@ -35,7 +35,9 @@ push branches and open pull requests.
   - **sessions**: an agent on its own branch and copy of the files, several at once, with checkpoints, fork
     and archive ([CODING_SESSIONS.md](CODING_SESSIONS.md));
   - project **variables** for commands and terminals, secret values masked in output
-    ([CODING_SESSIONS.md](CODING_SESSIONS.md#project-variables)).
+    ([CODING_SESSIONS.md](CODING_SESSIONS.md#project-variables));
+  - **background processes** (dev servers, watchers) with their output, the ports they open, and
+    `virelo preview` to open a port on your own computer ([PREVIEWS.md](PREVIEWS.md)).
 
   The Monaco and xterm assets are served by Virelo itself
   (`apps/web/scripts/copy-monaco.mjs` copies them into `public/monaco`). No
@@ -245,6 +247,7 @@ sandbox. The files on `/workspace` are kept.
 | GitHub token theft | The token is encrypted with AES-GCM (purpose `git-credential:<user>:github`). It is never returned by the API, never logged, and never written to the project or the git config. It reaches only the final push command, as an environment variable read by `askpass.sh`, and is masked in any output. Only its owner's RLS policy can read the row. |
 | Prompt injection through code | The coder is told to treat file contents and command output as data. Its tools have the user's own rights and no more: viewers get read-only tools, and the command policy and sandbox apply. Every tool call is audited. |
 | Cross-site WebSocket hijacking (terminal) | The terminal WebSocket checks `Origin` against the site's own origin. It authenticates with the session cookie, needs the editor role and the `open` command policy, and is audited. |
+| Reaching a sandbox from outside (previews) | Sandboxes have no inbound network. A preview is a byte pipe the API opens through sandboxd (`docker exec` of a relay to `127.0.0.1:PORT` inside the sandbox), only for editors, only when the command policy is not `off`, with the same Origin check (or an API key), rate limited and audited. Nothing is published on a host port, and the project's pages are never served from Virelo's own origin ([PREVIEWS.md](PREVIEWS.md#what-works-and-what-doesnt)). |
 
 ### Audit actions
 
@@ -256,6 +259,8 @@ The API, the coder's tools and the jobs record these actions:
   `coding.file.move`;
 - commands: `coding.command.run`, `coding.terminal.open`,
   `coding.sandbox.stop`;
+- background processes and previews: `coding.process.start`, `coding.process.stop`,
+  `coding.forward.open` ([PREVIEWS.md](PREVIEWS.md));
 - git: `coding.git.commit`, `coding.git.branch`, `coding.git.checkout`;
 - GitHub: `coding.github.connect`, `coding.github.disconnect`,
   `coding.github.push`, `coding.push`, `coding.github.pull_request`;
@@ -306,6 +311,9 @@ API.
 | GET | `/code/github/repos?q=` | Repositories the token can access |
 | POST | `/code/projects/{id}/github/push` | `{branch?, repo?}` starts the `coding.push` job and answers `202`. It defaults to the current branch and the linked repository |
 | GET, POST | `/code/projects/{id}/github/pulls` | POST `{title, body?, head?, base?, draft?}` |
+
+Background processes, ports and the preview WebSocket (`/processes`, `/ports`, `/forward`) are listed in
+[PREVIEWS.md](PREVIEWS.md#api).
 
 Sessions and project variables have their own routes: see [CODING_SESSIONS.md](CODING_SESSIONS.md#api). Every
 route above that works on files, search, the index, commands, git or the terminal also takes `?session=<id>`

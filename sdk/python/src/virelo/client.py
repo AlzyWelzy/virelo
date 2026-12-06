@@ -45,6 +45,8 @@ from virelo.models import (
     JobKind,
     Me,
     Message,
+    Port,
+    Process,
     Run,
     RunEvent,
     SearchHit,
@@ -110,6 +112,7 @@ class Client:
     ) -> None:
         st = resolve_settings(base_url, api_key, workspace_id)
         self.base_url = st.base_url
+        self.api_key = st.api_key
         self.max_retries = max(0, max_retries)
         self._default_ws = st.workspace_id
         self._http = httpx.Client(
@@ -795,3 +798,68 @@ class Coding(_Resource):
 
     def delete_env(self, project_id: str, name: str) -> None:
         self._c._json("DELETE", f"/api/code/projects/{path_id(project_id)}/env/{quote(name, safe='')}")
+
+    # ---------------------------------------------------------------- background processes and previews
+
+    def _sq(self, session: str | None) -> dict[str, str] | None:
+        return {"session": session} if session else None
+
+    def processes(self, project_id: str, *, session: str | None = None) -> list[Process]:
+        """The background processes of the project's checkout, or of a session's worktree, newest first."""
+        return Process.from_list(
+            self._c._json("GET", f"/api/code/projects/{path_id(project_id)}/processes", params=self._sq(session))
+        )
+
+    def start_process(
+        self, project_id: str, command: str, *, name: str | None = None, session: str | None = None
+    ) -> Process:
+        """Start a command in the background (a dev server, a watcher): it keeps running after this returns."""
+        body = {"command": command, **({"name": name} if name else {})}
+        return Process.from_dict(
+            self._c._json(
+                "POST", f"/api/code/projects/{path_id(project_id)}/processes", params=self._sq(session), json=body
+            )
+        )
+
+    def process_log(
+        self, project_id: str, process_id: str, *, tail: int = 65536, session: str | None = None
+    ) -> dict[str, Any]:
+        """The end of a process's output: {"log", "truncated", "process"}. Secret values are masked."""
+        params = {"tail": tail, **(self._sq(session) or {})}
+        return self._c._json(
+            "GET",
+            f"/api/code/projects/{path_id(project_id)}/processes/{quote(path_id(process_id), safe='')}/log",
+            params=params,
+        )
+
+    def stop_process(self, project_id: str, process_id: str, *, session: str | None = None) -> bool:
+        """Stop a process and everything it started; False if it was not running."""
+        d = self._c._json(
+            "POST",
+            f"/api/code/projects/{path_id(project_id)}/processes/{quote(path_id(process_id), safe='')}/stop",
+            params=self._sq(session),
+        )
+        return bool(d.get("stopped"))
+
+    def ports(self, project_id: str, *, session: str | None = None) -> list[Port]:
+        """The TCP ports something listens on in the project's sandbox."""
+        return Port.from_list(
+            self._c._json("GET", f"/api/code/projects/{path_id(project_id)}/ports", params=self._sq(session))
+        )
+
+    def check_forward(self, project_id: str, port: int, *, session: str | None = None) -> Port:
+        """May you forward this port, and does something listen on it? (Recorded in the audit log.)"""
+        return Port.from_dict(
+            self._c._json(
+                "POST",
+                f"/api/code/projects/{path_id(project_id)}/forward",
+                params=self._sq(session),
+                json={"port": int(port)},
+            )
+        )
+
+    def forward_url(self, project_id: str, port: int, *, session: str | None = None) -> str:
+        """The WebSocket that carries one TCP connection to `port` in the sandbox (see virelo.preview)."""
+        base = self._c.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        q = f"port={int(port)}" + (f"&session={quote(session, safe='')}" if session else "")
+        return f"{base}/api/code/projects/{path_id(project_id)}/forward?{q}"

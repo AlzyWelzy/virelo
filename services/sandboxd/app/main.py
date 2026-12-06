@@ -253,6 +253,69 @@ def build_app(cfg: Config | None = None, docker: Docker | None = None, *, reaper
             raise PolicyError("invalid environment header")
         return env
 
+    @app.websocket("/v1/projects/{project_id}/relay")
+    async def relay(
+        ws: WebSocket,
+        project_id: str,
+        workspace_id: str = Query(...),
+        network: bool = Query(False),
+        port: int = Query(..., ge=1, le=65535),
+    ) -> None:
+        """Binary frames both ways: the bytes of one TCP connection to 127.0.0.1:port in the sandbox. A text
+        frame {"type": "error", "message"} reports that nothing listens there (or the relay failed)."""
+        if not _authorized(ws.headers.get("authorization")):
+            await ws.close(code=4401)
+            return
+        try:
+            check_uuid(project_id, "project id")
+            name, stream = await mgr.open_relay(project_id, workspace_id, network=network, port=port)
+        except (PolicyError, QuotaExceeded, Busy) as e:
+            await ws.accept()
+            await ws.send_text(json.dumps({"type": "error", "message": str(e)}))
+            await ws.close(code=4400)
+            return
+        except DockerError:
+            await ws.accept()
+            await ws.send_text(json.dumps({"type": "error", "message": "The sandbox could not be started."}))
+            await ws.close(code=4502)
+            return
+        await ws.accept()
+
+        async def to_client() -> None:
+            err = b""
+            async for kind, data in stream.frames():
+                if kind == 2:
+                    err = (err + data)[-2000:]
+                    continue
+                await ws.send_bytes(data)
+                mgr.touch(name)
+            if err:
+                msg = err.decode("utf-8", "replace").strip()
+                await ws.send_text(json.dumps({"type": "error", "message": msg}))
+
+        async def from_client() -> None:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                if msg.get("bytes"):
+                    await stream.send(msg["bytes"])
+                    mgr.touch(name)
+
+        tasks = [asyncio.create_task(to_client()), asyncio.create_task(from_client())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            for t in tasks:
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
+            await mgr.close_relay(name, stream)
+            with contextlib.suppress(Exception):
+                await ws.close()
+
     @app.websocket("/v1/projects/{project_id}/tty")
     async def tty(
         ws: WebSocket,

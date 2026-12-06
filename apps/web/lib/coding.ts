@@ -206,3 +206,39 @@ export function languageFor(path: string): string {
 }
 
 export const encodePath = (p: string) => encodeURIComponent(p);
+
+/** A background process (docs/PREVIEWS.md). */
+export type Process = {
+  id: string;
+  name: string;
+  command: string;
+  cwd: string;
+  running: boolean;
+  exit_code: number | null;
+  stopped: boolean;
+  started_at: string | null;
+  ended_at: string | null;
+  log_bytes: number;
+};
+
+export type ProcessLog = { log: string; truncated: boolean; process: Process };
+
+/** A TCP port something listens on in the project's sandbox. */
+export type ListeningPort = {
+  port: number;
+  addresses: string[];
+  reachable: boolean;
+  process: { id: string; name: string } | null;
+  mine: boolean;
+};
+
+export function processState(p: Process): string {
+  if (p.running) return "running";
+  if (p.stopped) return "stopped";
+  return p.exit_code === null ? "ended" : `exit ${p.exit_code}`;
+}
+
+/** The command that opens a sandbox port on the developer's computer. */
+export function previewCommand(projectId: string, port: number, session: string | null): string {
+  return `virelo preview ${projectId} ${port}${session ? ` --session ${session}` : ""}`;
+}

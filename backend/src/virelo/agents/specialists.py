@@ -107,6 +107,8 @@ SPECIALISTS: list[Specialist] = [
         "for text, read_file), "
         "make focused changes (apply_patch for edits, write_file for new files), then run the tests or the "
         "program with run_command and fix what fails (affected_files lists the tests that cover your change). "
+        "For servers and watchers that keep running, use start_process, then process_log and list_ports to "
+        "check they came up, and stop_process when they are no longer needed. "
         "Check git_diff before committing; commit only when the "
         "task asks for it or the change is complete, with a clear message. Never print or look for secrets. "
         "Finish with a short summary of what you changed, how you verified it and anything left to do. "
