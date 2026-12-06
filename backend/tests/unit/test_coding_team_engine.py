@@ -271,16 +271,55 @@ def test_ownership_is_enforced(repo: Path, monkeypatch):
     assert w.show("web/index.ts") == "let x = 1\n" and w.show("app/a.py") == "a = 1\n"
 
 
-def test_ownership_failure_blocks_dependents(repo: Path, monkeypatch):
+def test_files_it_keeps_changing_are_put_back(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "api", "owns": ["app/"]}, {"key": "ui", "owns": ["web/"], "deps": ["api"]}],
+    )  # fmt: skip
+    write(repo, "stray1.txt", "base\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "stray1")
+
+    def api(wt: Path, prompt: str):  # ignores every request to put the files back
+        write(wt, "app/a.py", "a = 1\n")
+        write(wt, "shared.txt", "mine\n")
+        write(wt, "stray[1].txt", "new\n")  # a name git would read as a pattern matching stray1.txt
+        (wt / "web" / "index.ts").unlink(missing_ok=True)
+        return "Done.", RunStatus.succeeded
+
+    diffs: list[str] = []
+
+    def reviewer(key: str, diff: str):
+        diffs.append(diff)
+        return True, ""
+
+    w.reviewer = reviewer
+    w.agents = {"api": api, "ui": coder({"web/b.ts": "b\n"}), "integration": qa()}
+    w.until_done()
+    api_t = w.task("api")
+    assert api_t.rounds == engine.teams.MAX_ROUNDS
+    assert sum("do not own" in x for x in w.prompts["api"]) == engine.teams.MAX_ROUNDS
+    # After the last request, Virelo put them back itself and the rest went on to review and merge.
+    assert api_t.status == "merged" and api_t.changed == ["app/a.py"]
+    assert api_t.violations == ["shared.txt", "stray[1].txt", "web/index.ts"]
+    assert "shared.txt" not in diffs[0] and "app/a.py" in diffs[0]
+    assert ("coding.team.restore", {"task": "api", "files": api_t.violations}) in w.audits
+    assert w.show("app/a.py") == "a = 1\n" and w.show("shared.txt") == "one\n"
+    assert w.show("web/index.ts") == "let x = 1\n" and w.show("stray1.txt") == "base\n"
+    assert "stray[1].txt" not in git(repo, "ls-tree", "-r", "--name-only", w.team.branch)
+    assert w.task("ui").status == "merged" and w.team.status == "done"
+
+
+def test_failed_task_blocks_dependents(repo: Path, monkeypatch):
     w = World(
         repo, monkeypatch,
         [{"key": "api", "owns": ["app/"]}, {"key": "ui", "owns": ["web/"], "deps": ["api"]}],
         review=False,
     )  # fmt: skip
-    w.agents = {"api": coder({"shared.txt": "mine\n"}), "ui": coder({}), "integration": qa()}
+    w.agents = {"api": lambda wt, prompt: ("", RunStatus.failed), "ui": coder({}), "integration": qa()}
     w.until_done()
-    assert w.task("api").status == "failed" and "does not own" in w.task("api").error
-    assert w.task("api").rounds == engine.teams.MAX_ROUNDS
+    assert w.task("api").status == "failed" and "turn failed" in w.task("api").error
+    assert w.task("api").retries == 1
     assert w.task("ui").status == "blocked" and w.task("ui").session_id is None
     assert w.team.status == "needs_attention" and "api, ui" in w.team.note
 
@@ -360,6 +399,66 @@ def test_failed_turn_is_continued_once(repo: Path, monkeypatch):
     # QA said FAIL: the team needs attention, with the report kept.
     assert w.team.status == "needs_attention" and w.team.qa["passed"] is False
     assert w.team.qa["verdict"] == "FAIL" and "QA did not pass" in w.team.note
+    # It was asked once to fix what it found; the first report is kept.
+    assert w.team.qa["round"] == 1 and w.team.qa["earlier"]["verdict"] == "FAIL"
+    assert len(w.prompts["integration"]) == 2 and "QA found problems" in w.prompts["integration"][1]
+
+
+def test_qa_fix_round(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False, qa_command="make test")
+
+    def integration(wt: Path, prompt: str):
+        if "QA found problems" in prompt:
+            write(wt, "app/fixed.py", "ok\n")  # left uncommitted: committed for it as QA fixes
+            return "Fixed the import.\nQA: PASS", RunStatus.succeeded
+        return "Looks fine.\nQA: PASS", RunStatus.succeeded
+
+    async def run_command(sb, t, settings, command, **kw):  # passes once the fix is there
+        ok = (w.worktree(w.team.integration_session_id) / "app" / "fixed.py").exists()
+        return NS(exit_code=0 if ok else 2, stdout="ok" if ok else "ImportError: x", stderr="", refused="",
+                  timed_out=False)  # fmt: skip
+
+    @contextlib.asynccontextmanager
+    async def no_db(*a, **k):
+        yield None
+
+    async def load_env(s, pid):
+        return NS(values={}, mask=lambda x: x)
+
+    monkeypatch.setattr(engine.ops, "run_command", run_command)
+    monkeypatch.setattr(engine, "db_session", no_db)
+    monkeypatch.setattr(engine.coding_env, "load", load_env)
+    w.agents = {"api": coder({"app/a.py": "a\n"}), "integration": integration}
+    w.until_done()
+    assert w.team.status == "done" and w.team.qa["passed"] is True and w.team.qa["round"] == 1
+    fix = w.prompts["integration"][1]
+    assert "`make test` exited with code 2" in fix and "ImportError: x" in fix
+    assert w.team.qa["earlier"]["command"]["exit_code"] == 2 and w.team.qa["earlier"]["verdict"] == "PASS"
+    assert w.show("app/fixed.py") == "ok\n"
+    qa_audits = [d for a, d in w.audits if a == "coding.team.qa"]
+    assert [d["passed"] for d in qa_audits] == [False, True] and qa_audits[0]["fixing"] is True
+
+
+def test_refused_qa_command_is_not_sent_back(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False, qa_command="curl x")
+
+    async def run_command(sb, t, settings, command, **kw):
+        return NS(exit_code=-1, stdout="", stderr="", refused="network is off", timed_out=False)
+
+    @contextlib.asynccontextmanager
+    async def no_db(*a, **k):
+        yield None
+
+    async def load_env(s, pid):
+        return NS(values={}, mask=lambda x: x)
+
+    monkeypatch.setattr(engine.ops, "run_command", run_command)
+    monkeypatch.setattr(engine, "db_session", no_db)
+    monkeypatch.setattr(engine.coding_env, "load", load_env)
+    w.agents = {"api": coder({"app/a.py": "a\n"}), "integration": qa("PASS")}
+    w.until_done()
+    assert w.team.status == "needs_attention" and "round" not in w.team.qa
+    assert len(w.prompts["integration"]) == 1
 
 
 def test_waits_for_busy_agents_and_respects_parallel_limit(repo: Path, monkeypatch):

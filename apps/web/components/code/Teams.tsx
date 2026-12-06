@@ -284,7 +284,14 @@ function TaskRow({ task, team, workspaceId, projectId, writable, act }: {
           </p>
           {task.error ? <Alert kind="danger">{task.error}</Alert> : null}
           {task.violations.length ? (
-            <Alert kind="warning" title="Changed files it does not own">
+            <Alert
+              kind="warning"
+              title={
+                task.status === "running" || (task.status === "failed" && task.error.includes("could not be put back"))
+                  ? "Changed files it does not own"
+                  : "Changed files it does not own, put back as they were"
+              }
+            >
               <span className="font-mono text-xs">{task.violations.join(", ")}</span>
             </Alert>
           ) : null}
@@ -451,6 +458,21 @@ function TeamDialog({ workspaceId, projectId, teamId, writable, onClose, onChang
                     <span className="font-mono">{team.qa.command.command}</span>: {team.qa.command.refused || `exit ${team.qa.command.exit_code}`}
                   </summary>
                   <pre className="scroll-thin mt-1 max-h-60 overflow-auto rounded-md bg-[var(--code-bg)] p-2 font-mono text-xs">{team.qa.command.output || "(no output)"}</pre>
+                </details>
+              ) : null}
+              {team.qa.earlier ? (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-xs">
+                    The first QA run did not pass ({team.qa.earlier.command && team.qa.earlier.command.exit_code !== 0 ? `${team.qa.earlier.command.command}: exit ${team.qa.earlier.command.exit_code}` : `verdict ${team.qa.earlier.verdict ?? "none"}`}), so the QA agent was asked to fix it
+                  </summary>
+                  {team.qa.earlier.summary ? (
+                    <div className="mt-1 text-xs">
+                      <Markdown text={team.qa.earlier.summary} />
+                    </div>
+                  ) : null}
+                  {team.qa.earlier.command ? (
+                    <pre className="scroll-thin mt-1 max-h-60 overflow-auto rounded-md bg-[var(--code-bg)] p-2 font-mono text-xs">{team.qa.earlier.command.output || "(no output)"}</pre>
+                  ) : null}
                 </details>
               ) : null}
             </Alert>

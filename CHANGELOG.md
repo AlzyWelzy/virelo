@@ -54,6 +54,12 @@ version they lead to.
 - The `coder` specialist gets 24 model requests and 32 tool calls per delegation when it works on a code
   project (other delegations keep 12 and 16), and the supervisor is told to delegate again when the coder stops
   before the task is done. A team's task agent could run out of steps while applying review notes.
+- Coding teams: after 2 requests to put back files a task's agent does not own, Virelo puts them back itself
+  (audited as `coding.team.restore`) and the rest of the task goes on to review, instead of failing the task.
+- Coding teams: when QA does not pass, the QA agent gets one fix round with what failed, and QA runs again,
+  before the team stops for you. The first report is kept with the team.
+- `write_file` notes when the content it was given looks like a diff, and points to `apply_patch`. Models
+  sometimes pass a diff to `write_file`, which writes the `+` markers into the file.
 - A delegated run whose history grows past about 120,000 characters leaves out the oldest large tool outputs
   (the latest 4 are kept whole), so long runs stay within the model's context.
 - `code_sessions (id, workspace_id)` is unique, so a team's sessions can be required to be in the team's
