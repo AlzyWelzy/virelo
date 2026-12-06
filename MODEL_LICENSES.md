@@ -20,6 +20,7 @@ Publishers can change a card; check it again before you rely on it.
 | --- | --- | --- | --- | --- |
 | gpt-oss-20b | `openai/gpt-oss-20b` | Default chat model in GPU mode, served by vLLM as `virelo-chat` | Apache-2.0 | The repo also ships a short `USAGE_POLICY` (comply with applicable law). Not gated. About 14 GB downloaded. |
 | Qwen3.5-4B (GGUF, Q4_K_M) | `ggml-org/Qwen3.5-4B-GGUF` (base model `Qwen/Qwen3.5-4B`) | Default chat model in CPU mode, served by llama.cpp | Apache-2.0 | Only `Qwen3.5-4B-Q4_K_M.gguf` is downloaded, by `install.sh --cpu-only`. |
+| Qwen2.5-Coder-1.5B | `Qwen/Qwen2.5-Coder-1.5B` | Optional autocomplete (fill-in-the-middle) model, served by vLLM as `virelo-autocomplete` with FP8 weights (`install.sh --autocomplete`) | Apache-2.0 | Base model, not the instruct variant. Only the 0.5B, 1.5B, 7B, 14B and 32B Qwen2.5-Coder models are Apache-2.0; the 3B is under a research licence and is not used. |
 | BGE-M3 | `BAAI/bge-m3` | Embeddings for the knowledge base (TEI) | MIT | PyTorch weights only. |
 | bge-reranker-v2-m3 | `BAAI/bge-reranker-v2-m3` | Reranking search results (TEI) | Apache-2.0 | |
 | FLUX.1 [schnell] fp8 | `Comfy-Org/flux1-schnell` @ `d31e040` (upstream `black-forest-labs/FLUX.1-schnell`) | Fast text-to-image (ComfyUI) | Apache-2.0 | Comfy-Org's single-file repackaging; not gated. |
