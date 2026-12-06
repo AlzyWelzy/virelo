@@ -59,13 +59,13 @@ def test_sessions_from_the_cli(v):
                 "session",
                 "send",
                 sid,
-                "Create a file named hello.txt whose whole content is the line: hi from the cli. "
+                "Create a file named hello.txt that contains exactly `virelo-cli-ok` and nothing else. "
                 "Do not create, change or run anything else, and do not commit.",
             )
             assert "turn " in r.stderr
             ch = v.coding.changes(sid)
             assert {"status": "A", "path": "hello.txt"} in ch["files"], ch
-            assert "hi from the cli" in cmd("session", "diff", sid).stdout
+            assert "+virelo-cli-ok" in cmd("session", "diff", sid).stdout
             watched = cmd("session", "watch", sid)  # a finished turn: its saved answer
             assert watched.stdout.strip()
             # automatic checkpoints around the turn, then back to the empty state and forward again
