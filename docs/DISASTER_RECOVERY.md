@@ -96,8 +96,19 @@ differences between the two machines:
    sudo mkdir -p /srv/virelo/secrets
    sudo install -m 600 -o root -g root /path/to/saved/backup-offsite.env /srv/virelo/secrets/backup-offsite.env
    sudo install -m 600 -o root -g root /path/to/saved/restic-offsite.password /srv/virelo/secrets/restic-offsite.password
-   sudo apt install restic
    ```
+
+   For an **SFTP** repository, `restic` connects as root with root's SSH key and `~/.ssh/config`. Put back the
+   key (and the `Host` entry, if you used one) that the old server used, or authorise a new key on the backup
+   host, then check with `sudo ssh <host>` before restoring:
+
+   ```sh
+   sudo install -d -m 700 /root/.ssh
+   sudo install -m 600 /path/to/saved/id_ed25519 /root/.ssh/id_ed25519
+   sudo install -m 644 /path/to/saved/ssh_config /root/.ssh/config
+   ```
+
+   `restore.sh` installs `restic` if it is missing.
 
    Then use `sudo ./restore.sh --offsite --list` in step 4 to find the
    snapshot (`dump` the manifest with the repository and password from those
