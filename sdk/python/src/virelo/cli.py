@@ -138,6 +138,9 @@ def connect(
     key: Annotated[str | None, typer.Option("--key", help="A models key (vk_...); asked for when omitted.")] = None,
     status: Annotated[bool, typer.Option("--status", help="Show the saved connection and test it.")] = False,
     forget: Annotated[bool, typer.Option("--forget", help="Remove the saved key.")] = False,
+    print_key: Annotated[
+        bool, typer.Option("--print-key", help="Print the saved key (for tools that ask a command for it).")
+    ] = False,
 ) -> None:
     """Connect editors and coding agents on this computer to Virelo's models (`virelo acp`, docs/ACP.md).
 
@@ -146,6 +149,11 @@ def connect(
     from virelo import credentials
 
     saved_url, saved_key = credentials.load(None)
+    if print_key:
+        if not saved_key:
+            fail("Not connected. Run `virelo connect https://your-virelo`.")
+        typer.echo(saved_key)
+        return
     if status or forget:
         if not saved_url or not saved_key:
             fail("Not connected. Run `virelo connect https://your-virelo`.")
@@ -187,6 +195,55 @@ def _gateway_models(url: str, key: str) -> list[str]:
     if r.status_code >= 400:
         fail(f"The server answered {r.status_code}: {r.text[:200]}")
     return [m["id"] for m in r.json().get("data", [])]
+
+
+@app.command()
+def setup(
+    tool: Annotated[
+        str, typer.Argument(help="claude-code, codex, opencode, kilo, continue, cline, qwen-code, aider or openhands.")
+    ],
+    model: Annotated[str, typer.Option("--model", "-m", help="Model alias for the tool.")] = "virelo-coder",
+    fast_model: Annotated[
+        str, typer.Option("--fast-model", help="Alias for the tool's quick background tasks, where it has them.")
+    ] = "virelo-coder-fast",
+    dry_run: Annotated[bool, typer.Option("--print", help="Show what would be written; change nothing.")] = False,
+    env_only: Annotated[
+        bool, typer.Option("--env", help='Print only the shell lines (for: eval "$(virelo setup TOOL --env)").')
+    ] = False,
+) -> None:
+    """Configure a coding tool on this computer to use Virelo's models (docs/CODING_TOOLS.md).
+
+    Run `virelo connect` first. Files that exist are backed up before they change, and only Virelo's parts of
+    them are added or replaced. The key stays in the keychain: tools ask `virelo connect --print-key` for it."""
+    from virelo import credentials
+    from virelo import setup_tools as S
+
+    url, key = credentials.load(STATE.base_url)
+    if not url or not key:
+        fail("Not connected. Run `virelo connect https://your-virelo` first.")
+    assert url
+    try:
+        p = S.plan(tool, normalise_base_url(url), model, fast_model)
+    except (S.SetupError, VireloError) as e:
+        fail(str(e))
+    if env_only:
+        typer.echo(S.shell_lines(p), nl=False)
+        return
+    if dry_run:
+        for f in p.files:
+            typer.echo(f"--- {f.path}\n{f.content}")
+    else:
+        try:
+            for line in S.apply(p):
+                typer.echo(line)
+        except OSError as e:
+            fail(f"Could not write the configuration: {e}")
+    if p.env:
+        typer.echo('\nIn the shell that starts it (or: eval "$(virelo setup ' + tool + ' --env)"):')
+        typer.echo(S.shell_lines(p), nl=False)
+    for note in p.notes:
+        typer.echo(note)
+    typer.echo(f"Start it with: {p.run}")
 
 
 @app.command()

@@ -75,11 +75,12 @@ done
 
 declare -A PASSED DETAIL
 run_once() {  # run_once NAME TAG DIR -> sets $outcome
-  local name=$1 tag=$2 dir=$3 before after status tests cname start key
+  local name=$1 tag=$2 dir=$3 before after status tests cname start key base commits
   rm -rf "$dir" && mkdir -p "$dir" && cp -r "$here/fixture" "$dir/project" && chmod -R a+rwX "$dir/project"
   git -C "$dir/project" init -q && git -C "$dir/project" add -A \
     && git -C "$dir/project" -c user.name=test -c user.email=test@example.invalid commit -qm fixture
   before=$(sha256sum "$dir/project/test_inventory.py" | cut -d' ' -f1)
+  base=$(git -C "$dir/project" rev-parse HEAD)
   key=$(jq -r --arg n "$name" '.[$n]' "$out/handoff/keys.json")
   ( umask 077; printf 'VIRELO_KEY=%s\n' "$key" >"$dir/key.env" )
   cname="virelo-client-$name-$$"
@@ -95,11 +96,14 @@ run_once() {  # run_once NAME TAG DIR -> sets $outcome
   after=$(sha256sum "$dir/project/test_inventory.py" | cut -d' ' -f1)
   if docker run --rm --user "$(id -u):$(id -g)" -v "$dir/project:/work" -w /work "$tag" \
       python3 -m pytest -q -p no:cacheprovider >"$dir/check.log" 2>&1; then tests=pass; else tests=fail; fi
-  git -C "$dir/project" diff --no-color >"$dir/changes.diff" 2>/dev/null
+  git -C "$dir/project" diff --no-color "$base" >"$dir/changes.diff" 2>/dev/null  # committed or not
+  commits=$(git -C "$dir/project" rev-list --count "$base..HEAD" 2>/dev/null || echo 0)
   if [[ $before != "$after" ]]; then outcome="changed the tests"
   elif [[ $tests == pass ]]; then outcome=pass
   else outcome="tests fail"; fi
-  outcome+=" (exit $status, $(( $(date +%s) - start ))s)"
+  outcome+=" (exit $status, $(( $(date +%s) - start ))s"
+  (( commits > 0 )) && outcome+=", $commits commit(s): $(git -C "$dir/project" log -1 --format=%s | cut -c1-60)"
+  outcome+=")"
 }
 
 for name in "${selected[@]}"; do
@@ -107,7 +111,7 @@ for name in "${selected[@]}"; do
   info "$name: building ${PACKAGE[$name]}"
   mkdir -p "$out/$name"
   if ! docker build -q -t "$tag" -f "$here/${IMAGE[$name]}.Dockerfile" --build-arg "PACKAGE=${PACKAGE[$name]}" \
-      "$here" >"$out/$name/build.log" 2>&1; then
+      --build-context sdk="$here/../../../sdk/python" "$here" >"$out/$name/build.log" 2>&1; then
     DETAIL[$name]="build failed (see $out/$name/build.log)"; PASSED[$name]=0; continue
   fi
   PASSED[$name]=0 DETAIL[$name]=""
