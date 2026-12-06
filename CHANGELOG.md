@@ -46,6 +46,16 @@ version they lead to.
   `virelo setup`. Roo Code, which has no command line, runs in a pinned VS Code through its extension API. The
   report counts passing runs and shows what the gateway recorded for each tool (`docs/CLIENT_COMPATIBILITY.md`).
 - CI runs the Python SDK's lint and tests on Python 3.10 and 3.13.
+- Codebase intelligence (`docs/CODEBASE_INTELLIGENCE.md`): a code index for each coding project, built with
+  tree-sitter inside the project's sandbox (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, C#, Ruby,
+  PHP and shell, plus Markdown sections and configuration keys). It records definitions, references and
+  imports, updates only changed files, and answers a ranked repository map, symbol lookup, references, file
+  dependencies, files affected by a change, related tests, duplicate definitions and an architecture summary.
+  Search by meaning embeds code chunks with BGE-M3 (vectors only, kept in Postgres with row-level security),
+  fuses them with name search and reranks the result. The coding agent gains `repo_map`,
+  `search_code_by_meaning`, `find_symbol`, `find_references`, `file_dependencies` and `affected_files`, and the
+  API gains `/api/workspaces/{id}/code/projects/{id}/index/*`. The sandbox image ships the tree-sitter wheels
+  pinned by hash, and CI runs the indexer's tests.
 
 ### Fixed
 
@@ -60,6 +70,11 @@ version they lead to.
   tools to the model as functions with one text argument and returns the call as a `custom_tool_call`, and
   `virelo setup codex` gives Codex a catalog entry for the model, so Codex offers the tool and knows the
   context window. Codex passed 3 of 3 test runs instead of 1 of 3.
+- Projects with internet access could not resolve names (and git clones failed with "could not resolve") on
+  networks that drop DNS over UDP to the configured resolvers. The sandbox's DNS forwarder now asks over TCP
+  when UDP gets no answer, and prefers TCP for a while afterwards.
+- Reading a project file that contains U+2028, U+2029 or U+0085 failed ("gave no answer"): the backend split
+  the helper's reply at those characters. The agent's `read_file` now numbers lines as editors do.
 
 ## [0.2.0] - 2026-12-06
 

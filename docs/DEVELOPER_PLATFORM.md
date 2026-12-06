@@ -12,6 +12,7 @@ has been tested, and how, is in [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.m
 | Run an agent inside Zed, a JetBrains IDE, Neovim or Emacs | `virelo acp` (Agent Client Protocol) | [ACP.md](ACP.md) |
 | Get inline completion in VS Code | The Virelo extension (`.vsix` on each release) | [VSCODE.md](VSCODE.md) |
 | Serve a fast completion model next to the chat model | `sudo ./install.sh --autocomplete` (two GPUs) | [AUTOCOMPLETE.md](AUTOCOMPLETE.md) |
+| Let agents and scripts find their way around a project's code (map, symbols, references, search by meaning) | The code index of a coding project | [CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md) |
 | Script Virelo itself (chat, files, search, jobs) | The Python SDK and `virelo` command line | [SDK.md](SDK.md) |
 
 ## How the pieces fit

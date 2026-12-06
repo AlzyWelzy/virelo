@@ -56,10 +56,14 @@ class Fail(Exception):
         self.code = code
 
 
+# json.dumps(ensure_ascii=False) leaves these as they are; str.splitlines() (and JavaScript) break lines there.
+_LINE_BREAKS = str.maketrans({"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
+
+
 def _encode(obj: object) -> bytes:
     # File names that are not valid UTF-8 (a Latin-1 name from an unzip) come back from the OS with lone
     # surrogates; those characters are shown as "?" instead of breaking the whole answer.
-    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+    return json.dumps(obj, ensure_ascii=False).translate(_LINE_BREAKS).encode("utf-8", "replace")
 
 
 def out(obj: object) -> None:

@@ -26,6 +26,9 @@ INSERT INTO code_conversation_projects (conversation_id, workspace_id, project_i
           'dddddddd-0000-0000-0000-000000000001');
 INSERT INTO git_credentials (id, user_id, provider, login, token_enc, token_hint)
   VALUES ('eeeeeeee-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'github', 'a', '\x00', 'x');
+INSERT INTO code_chunks (workspace_id, project_id, path, file_sha, start_line, end_line, kind, name)
+  VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'a.py', 's', 1, 2,
+          'function', 'f');
 
 -- B owns workspace WB with its own conversation.
 SELECT set_config('virelo.user_id', '22222222-2222-2222-2222-222222222222', true);
@@ -42,6 +45,24 @@ BEGIN
   IF (SELECT count(*) FROM code_projects) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A projects'; END IF;
   IF (SELECT count(*) FROM code_conversation_projects) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A links'; END IF;
   IF (SELECT count(*) FROM git_credentials) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A git credentials'; END IF;
+  IF (SELECT count(*) FROM code_chunks) <> 0 THEN RAISE EXCEPTION 'FAIL: B sees A code chunks'; END IF;
+  DELETE FROM code_chunks; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B deleted A code chunks'; END IF;
+  BEGIN
+    INSERT INTO code_chunks (workspace_id, project_id, path, file_sha, start_line, end_line, kind, name)
+      VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'x.py', 's', 1, 1,
+              'function', 'x');
+    RAISE EXCEPTION 'FAIL: B added a code chunk to A project';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- B names its own workspace but A's project: the composite key refuses it.
+  BEGIN
+    INSERT INTO code_chunks (workspace_id, project_id, path, file_sha, start_line, end_line, kind, name)
+      VALUES ('bbbbbbbb-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'x.py', 's', 1, 1,
+              'function', 'x');
+    RAISE EXCEPTION 'FAIL: B attached a code chunk to A project';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
   UPDATE code_projects SET name = 'pwned'; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: B updated A project'; END IF;
   DELETE FROM code_projects; GET DIAGNOSTICS n = ROW_COUNT;
@@ -99,6 +120,18 @@ DECLARE n int;
 BEGIN
   IF (SELECT count(*) FROM code_projects) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot read project'; END IF;
   IF (SELECT count(*) FROM git_credentials) <> 0 THEN RAISE EXCEPTION 'FAIL: viewer sees A credential'; END IF;
+  -- The code index is derived data: a viewer's search may bring it up to date.
+  IF (SELECT count(*) FROM code_chunks) <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot read code chunks'; END IF;
+  DELETE FROM code_chunks; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: viewer cannot refresh code chunks'; END IF;
+  INSERT INTO code_chunks (workspace_id, project_id, path, file_sha, start_line, end_line, kind, name)
+    VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'dddddddd-0000-0000-0000-000000000001', 'a.py', 's', 1, 2,
+            'function', 'f');
+  BEGIN
+    UPDATE code_chunks SET name = 'changed'; GET DIAGNOSTICS n = ROW_COUNT;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL: code chunks can be updated'; END IF;
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
   UPDATE code_projects SET settings = '{"network": true}'; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: viewer changed project settings'; END IF;
   DELETE FROM code_projects; GET DIAGNOSTICS n = ROW_COUNT;

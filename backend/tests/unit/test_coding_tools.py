@@ -131,6 +131,91 @@ async def test_patch_failure_is_reported(project, sandboxd):
     assert "does not apply" in out and "hunk failed" in out
 
 
+def _index_reply(sandboxd, data: dict) -> None:
+    sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"index": {"complete": True}, **data})}
+
+
+async def test_index_tools_call_the_helper_with_safe_arguments(project, sandboxd):
+    c = ctx(project_id=str(PID))
+    d = {"name": "clamp", "kind": "function", "path": "pkg/util.py", "line": 1, "end_line": 6, "parent": None,
+         "signature": "def clamp(x):"}  # fmt: skip
+    _index_reply(sandboxd, {"definitions": [d]})
+    out = await ct.find_symbol(c, "-rf")
+    assert "pkg/util.py:1  function clamp: def clamp(x):" in out
+    argv = sandboxd.execs[-1]["argv"]
+    assert argv[:3] == ["python3", "-I", "/usr/local/lib/virelo/repoindex.py"]
+    # Values are always passed as --name=value, so one starting with "-" is never read as an option.
+    assert argv[3:6] == ["symbol", "--name=-rf", "--max=50"] and argv[-1].startswith("--budget-s=")
+    assert "../x" not in str(await ct.file_dependencies(c, "../x"))  # refused before the sandbox
+    _index_reply(sandboxd, {"definitions": [d], "references": [{"path": "a.py", "line": 3, "text": "clamp(1)"}],
+                            "files": 1, "truncated": False})  # fmt: skip
+    out = await ct.find_references(c, "clamp")
+    assert "Used in 1 file(s):" in out and "a.py:3: clamp(1)" in out and "untrusted" in out
+
+
+async def test_find_symbol_falls_back_to_similar_names(project, sandboxd, monkeypatch):
+    replies = iter(
+        [
+            {"definitions": []},
+            {"results": [{"name": "clamp_value", "kind": "function", "path": "u.py", "line": 4, "end_line": 9,
+                          "parent": "Util", "signature": "def clamp_value(x):"}]},
+        ]
+    )  # fmt: skip
+
+    class Seq:
+        def __call__(self, request):
+            sandboxd.execs.append(json.loads(request.content))
+            body = {"index": {"complete": False, "pending": 12}, **next(replies)}
+            return httpx.Response(200, json={"exit_code": 0, "stdout": json.dumps(body), "stderr": ""})
+
+    monkeypatch.setattr(
+        ct,
+        "SandboxClient",
+        lambda: SandboxClient("http://sandboxd:8000", transport=httpx.MockTransport(Seq())),
+    )
+    out = await ct.find_symbol(ctx(project_id=str(PID)), "clamp")
+    assert "Nothing is named exactly 'clamp'" in out and "u.py:4  function clamp_value (in Util)" in out
+    assert [e["argv"][3] for e in sandboxd.execs] == ["symbol", "search"]
+
+
+async def test_affected_files_and_old_image(project, sandboxd):
+    c = ctx(project_id=str(PID))
+    _index_reply(sandboxd, {"changed": ["pkg/util.py"],
+                            "affected": [{"path": "pkg/inv.py", "distance": 1, "via": "pkg/util.py"}],
+                            "tests": [{"path": "tests/test_inv.py", "reason": "imports pkg/inv.py"}]})  # fmt: skip
+    out = await ct.affected_files(c)
+    assert "pkg/inv.py (through pkg/util.py)" in out and "tests/test_inv.py (imports pkg/inv.py)" in out
+    assert sandboxd.execs[-1]["argv"][3:6] == ["affected", "--base=HEAD", "--depth=3"]
+    sandboxd.reply = {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": "python3: can't open file '/usr/local/lib/virelo/repoindex.py'",
+    }
+    assert "newer sandbox image" in await ct.repo_map(c)
+
+
+async def test_repo_map_starts_with_the_layout(project, sandboxd):
+    c = ctx(project_id=str(PID))
+    _index_reply(sandboxd, {"areas": [{"path": "pkg", "files": 3, "languages": {"python": 3}, "code_lines": 40,
+                                        "definitions": 5, "tests": 1}],
+                            "dependencies": [{"from": "tests", "to": "pkg", "imports": 2}],
+                            "entry_points": ["app.py"], "manifests": ["pyproject.toml"],
+                            "map": "pkg/util.py:\n  def clamp(x):\n", "files_shown": 1, "files_total": 1})  # fmt: skip
+    out = await ct.repo_map(c)
+    assert "pkg: 40 lines, 5 definitions, 1 tests (python)" in out and "tests -> pkg (2)" in out
+    assert "Entry points: app.py" in out and "def clamp(x):" in out
+    assert [e["argv"][3] for e in sandboxd.execs[-2:]] == ["architecture", "map"]
+    await ct.repo_map(c, focus=["pkg/util.py"])  # focused: no layout, just the map
+    assert sandboxd.execs[-1]["argv"][3:6] == ["map", "--max-chars=12000", "--focus=pkg/util.py"]
+    assert sandboxd.execs[-2]["argv"][3] == "map"
+
+
+def test_index_tools_are_read_tools():
+    assert {"repo_map", "find_symbol", "find_references", "file_dependencies", "affected_files"} <= {
+        f.__name__ for f in ct.READ_TOOLS
+    }
+
+
 def test_long_output_is_clipped():
     text = "a" * 50_000
     out = ct._clip(text, 1000)
@@ -185,3 +270,13 @@ def test_terminal_requires_same_origin(monkeypatch):
     assert not ok(_ws({"host": "virelo.example.org"}))  # browsers always send Origin on WebSockets
     assert ok(_ws({"authorization": "Bearer vk_abc"}))  # API keys are not ambient credentials
     get_settings.cache_clear()
+
+
+def test_helper_output_and_lines_split_at_newline_only():
+    from virelo.services.sandbox import _helper_result
+
+    text = "x = 'a b'\r\ny = 1\n"
+    res = {"stdout": "noise\n" + json.dumps({"content": text}, ensure_ascii=False) + "\n"}
+    assert _helper_result(res, "read", "file helper") == {"content": text}
+    assert ct._lines(text) == ["x = 'a b'", "y = 1"]
+    assert ct._lines("no newline at end") == ["no newline at end"]

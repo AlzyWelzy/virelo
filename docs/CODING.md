@@ -40,7 +40,9 @@ push branches and open pull requests.
   chat header). The `coder` specialist then works on that project with these
   tools:
   - reading: `list_files`, `read_file`, `search_code`, `git_status`,
-    `git_diff`;
+    `git_diff`, and the code index's `repo_map`, `search_code_by_meaning`,
+    `find_symbol`, `find_references`, `file_dependencies` and
+    `affected_files` ([CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md));
   - writing: `write_file`, `apply_patch`, `run_command`, `git_commit`,
     `git_branch`.
 
@@ -124,7 +126,9 @@ per project:  virelo-sbx-<project id>   gVisor (runsc), uid 10001, read-only roo
     with optimistic SHA-256 checks.
   - `dnsfwd.py`: a DNS forwarder for networked sandboxes. It forwards only to
     the configured upstream resolvers (`VIRELO_SANDBOX_DNS`), so Docker's
-    embedded DNS cannot be used to look up Virelo's service names.
+    embedded DNS cannot be used to look up Virelo's service names. When no
+    upstream answers over UDP it asks over TCP, so it also works on networks
+    that drop DNS over UDP.
   - `askpass.sh`: lets git read the push token from the environment of a single
     command.
   - the project templates.
@@ -283,6 +287,7 @@ API.
 | POST | `/code/projects/{id}/move` | `{src, dst}` |
 | POST | `/code/projects/{id}/search` | `{query, path?, regex?, ignore_case?, globs?, limit?}` |
 | POST | `/code/projects/{id}/run` | `{command, timeout_s?}` (default 120 s, at most 1800). Rate limited to 120 per minute per user; obeys the command policy |
+| POST, GET | `/code/projects/{id}/index…` | The code index: see [CODEBASE_INTELLIGENCE.md](CODEBASE_INTELLIGENCE.md#api). Viewers may use it |
 | GET | `/code/projects/{id}/git/status` | |
 | GET | `/code/projects/{id}/git/diff?path=&staged=` | |
 | GET | `/code/projects/{id}/git/show?path=&ref=HEAD` | File content at a ref |

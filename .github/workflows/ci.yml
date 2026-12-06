@@ -44,6 +44,21 @@ jobs:
       - name: Tests (the live ones skip without a server)
         run: uv run pytest -q tests
 
+  sandbox:
+    name: Sandbox helpers (file helper, code index)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.13" }  # the sandbox image's Python (Debian trixie)
+      - name: Install the code index's pinned parsers and pytest
+        run: |
+          uv venv -q .sandbox-venv
+          uv pip install -q --python .sandbox-venv --require-hashes -r services/sandbox-image/repoindex-requirements.txt
+          uv pip install -q --python .sandbox-venv pytest
+      - name: Tests
+        run: .sandbox-venv/bin/python -m pytest -q services/sandbox-image/tests
+
   database:
     name: Database (migrations, row-level security)
     runs-on: ubuntu-latest

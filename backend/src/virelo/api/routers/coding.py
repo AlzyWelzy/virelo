@@ -32,8 +32,8 @@ from virelo.db.models import Conversation, Job, WorkspaceRole
 from virelo.db.models_coding import DEFAULT_PROJECT_SETTINGS, CodeConversationLink, CodeProject
 from virelo.jobs.handlers.coding import git_identity
 from virelo.jobs.service import create_job, job_out
+from virelo.services import code_search, github
 from virelo.services import coding as ops
-from virelo.services import github
 from virelo.services.audit import audit
 from virelo.services.sandbox import (
     COMMAND_POLICIES,
@@ -122,6 +122,12 @@ class SearchIn(BaseModel):
     ignore_case: bool = False
     globs: list[str] = Field(default_factory=list, max_length=10)
     limit: int = Field(default=100, ge=1, le=500)
+
+
+class AffectedIn(BaseModel):
+    paths: list[str] = Field(default_factory=list, max_length=200)
+    base: str = Field(default="HEAD", max_length=200)
+    depth: int = Field(default=3, ge=1, le=10)
 
 
 class RunIn(BaseModel):
@@ -590,6 +596,144 @@ async def search_code(
             limit=body.limit,
         )
     )
+
+
+# ---------------------------------------------------------------------------- code index (docs/CODEBASE_INTELLIGENCE.md)
+# Read access is enough: the index is derived data kept in the project's .git/virelo folder.
+
+
+async def _index_ctx(project_id: uuid.UUID, p: Principal) -> CodeProject:
+    await rate_limit(f"code-index:{p.user.id}", 120, 60)
+    proj, _ = await _read_ctx(project_id, p)
+    return proj
+
+
+@router.post("/code/projects/{project_id}/index")
+async def index_update(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    """Bring the code index up to date (only changed files are read again) and report what it holds."""
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_update(SandboxClient(), target_for(proj)))
+
+
+@router.get("/code/projects/{project_id}/index/map")
+async def index_map(
+    project_id: uuid.UUID,
+    path: str = Query(default="", max_length=1024),
+    focus: list[str] = Query(default_factory=list, max_length=20),
+    max_chars: int = Query(default=8000, ge=500, le=60_000),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(
+        ops.index_map(SandboxClient(), target_for(proj), path=path, focus=focus, max_chars=max_chars)
+    )
+
+
+@router.get("/code/projects/{project_id}/index/symbol")
+async def index_symbol(
+    project_id: uuid.UUID,
+    name: str = Query(min_length=1, max_length=200),
+    kind: str = Query(default="", max_length=40),
+    limit: int = Query(default=50, ge=1, le=500),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_symbol(SandboxClient(), target_for(proj), name, kind=kind, limit=limit))
+
+
+@router.get("/code/projects/{project_id}/index/references")
+async def index_refs(
+    project_id: uuid.UUID,
+    name: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=200, ge=1, le=2000),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_refs(SandboxClient(), target_for(proj), name, limit=limit))
+
+
+@router.get("/code/projects/{project_id}/index/dependencies")
+async def index_deps(
+    project_id: uuid.UUID,
+    path: str = Query(min_length=1, max_length=1024),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_deps(SandboxClient(), target_for(proj), path))
+
+
+@router.post("/code/projects/{project_id}/index/affected")
+async def index_affected(
+    project_id: uuid.UUID, body: AffectedIn, p: Principal = Depends(current_principal)
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(
+        ops.index_affected(
+            SandboxClient(), target_for(proj), paths=body.paths, base=body.base, depth=body.depth
+        )
+    )
+
+
+@router.get("/code/projects/{project_id}/index/tests")
+async def index_tests(
+    project_id: uuid.UUID,
+    path: str = Query(min_length=1, max_length=1024),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_tests(SandboxClient(), target_for(proj), path))
+
+
+@router.get("/code/projects/{project_id}/index/duplicates")
+async def index_dupes(
+    project_id: uuid.UUID,
+    min_lines: int = Query(default=6, ge=3, le=500),
+    limit: int = Query(default=50, ge=1, le=500),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_dupes(SandboxClient(), target_for(proj), min_lines=min_lines, limit=limit))
+
+
+@router.get("/code/projects/{project_id}/index/architecture")
+async def index_architecture(
+    project_id: uuid.UUID,
+    depth: int = Query(default=2, ge=1, le=4),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_architecture(SandboxClient(), target_for(proj), depth=depth))
+
+
+@router.post("/code/projects/{project_id}/index/semantic")
+async def index_semantic_sync(project_id: uuid.UUID, p: Principal = Depends(current_principal)) -> dict:
+    """Embed the files that changed since the last time (for up to a minute); report how far it is."""
+    proj = await _index_ctx(project_id, p)
+    state = await _sb(code_search.sync(SandboxClient(), target_for(proj), p.user.id, budget_s=60))
+    return state.public()
+
+
+@router.get("/code/projects/{project_id}/index/semantic")
+async def index_semantic_search(
+    project_id: uuid.UUID,
+    q: str = Query(min_length=1, max_length=1000),
+    limit: int = Query(default=10, ge=1, le=50),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    """Search the project's code by meaning: embeddings and names combined, then reranked."""
+    proj = await _index_ctx(project_id, p)
+    return await _sb(code_search.search(SandboxClient(), target_for(proj), p.user.id, q, limit=limit))
+
+
+@router.get("/code/projects/{project_id}/index/search")
+async def index_search(
+    project_id: uuid.UUID,
+    q: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=30, ge=1, le=200),
+    p: Principal = Depends(current_principal),
+) -> dict:
+    proj = await _index_ctx(project_id, p)
+    return await _sb(ops.index_search(SandboxClient(), target_for(proj), q, limit=limit))
 
 
 # ---------------------------------------------------------------------------- commands
