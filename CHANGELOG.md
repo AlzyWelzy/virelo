@@ -37,11 +37,25 @@ version they lead to.
 - VS Code extension (`extensions/vscode`, `docs/VSCODE.md`): inline code completion from the server's
   autocomplete model. It sends context from other open files and cancels as you type, and shows its state in the
   status bar. The key is kept in VS Code's secret storage. Each release attaches it as `virelo-<version>.vsix`.
+- `virelo setup TOOL` (`docs/CODING_TOOLS.md`) writes the configuration for Claude Code, Codex, OpenCode, Kilo
+  Code, Continue, Cline, Qwen Code, Aider and OpenHands. It backs up a file before changing it and changes only
+  Virelo's part. No key goes into another tool's files: tools ask `virelo connect --print-key`, or read it
+  from an environment variable that line fills from the keychain.
+- Client compatibility tests (`infrastructure/tests/clients/clients.sh`): each coding tool, at a pinned version,
+  runs in a throwaway container against the server's gateway on the same small bug-fixing task, configured by
+  `virelo setup`. Roo Code, which has no command line, runs in a pinned VS Code through its extension API. The
+  report counts passing runs and shows what the gateway recorded for each tool (`docs/CLIENT_COMPATIBILITY.md`).
+- CI runs the Python SDK's lint and tests on Python 3.10 and 3.13.
 
 ### Fixed
 
 - Autocomplete requests failed with 400 on vLLM, which accepts at most four stop strings; special tokens were
   dropped from the output, so the format's markers could not stop generation either.
+- Codex could not use the gateway: vLLM refused its namespaced tools and its web search tool with 400. The
+  gateway now passes namespaced tools to the model as functions and gives calls their namespace back. Tools
+  that only OpenAI's servers can run are left out (`docs/MODEL_GATEWAY.md`, Responses API differences).
+- A Responses request that set `reasoning` without an effort (Codex sends `{"summary": "auto"}`) ran without
+  the alias's default effort.
 
 ## [0.2.0] - 2026-12-06
 

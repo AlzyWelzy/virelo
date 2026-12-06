@@ -161,6 +161,8 @@ virelo jobs wait <job-id>               # exit code 0 only if it succeeded (3 on
 virelo connect https://virelo.example.org   # saves a "Models only" key in the system keychain
 virelo connect --status                 # tests the saved connection
 virelo acp                              # coding agent for editors that speak ACP (docs/ACP.md)
+virelo setup codex                      # configure a coding tool for Virelo (docs/CODING_TOOLS.md)
+virelo connect --print-key              # the saved key, for tools that ask a command for it
 ```
 
 `--json` prints machine-readable output. Global options: `--base-url`, `--api-key`, `--workspace` (or the
