@@ -24,6 +24,7 @@ import httpx
 from virelo.config import get_settings
 
 VFS = ["python3", "-I", "/usr/local/lib/virelo/vfs.py"]
+REPOINDEX = ["python3", "-I", "/usr/local/lib/virelo/repoindex.py"]
 # Projects keep their trust settings in code_projects.settings; these keys are understood.
 COMMAND_POLICIES = ("open", "allowlist", "off")
 # Shell operators that an allowlisted command may not contain (it runs without a shell anyway).
@@ -200,20 +201,21 @@ class SandboxClient:
             timeout_s=timeout_s,
             allow_over_quota=args[:1] in (("rm",), ("tree",), ("read",)),
         )
-        out = (res.get("stdout") or "").strip().splitlines()
-        try:
-            data = json.loads(out[-1]) if out else None
-        except ValueError:
-            data = None
-        if not isinstance(data, dict):
-            if res.get("killed") or res.get("timed_out"):
-                raise SandboxError("The sandbox stopped before the file operation finished.", code="killed")
-            raise SandboxError("The file helper in the sandbox gave no answer.", code="helper")
-        if "error" in data:
-            code = str(data.get("code") or "error")
-            status = {"not_found": 404, "conflict": 409, "exists": 409, "too_large": 413}.get(code, 400)
-            raise SandboxError(str(data["error"])[:500], code=code, status=status)
-        return data
+        return _helper_result(res, "file operation", "file helper")
+
+    async def repoindex(self, t: Target, *args: str, timeout_s: int = 120) -> dict[str, Any]:
+        """Run the in-sandbox code index helper (services/sandbox-image/repoindex.py); return its result.
+
+        The helper stops updating the index a little before the time limit and answers from what it has, so
+        a large project is indexed over several calls instead of failing."""
+        argv = [*REPOINDEX, *args, f"--budget-s={max(5, timeout_s - 20)}"]
+        res = await self.exec(t, argv, timeout_s=timeout_s)
+        err = res.get("stderr") or ""
+        if "repoindex.py" in err and ("can't open file" in err or "No such file" in err):
+            raise SandboxError(
+                "The code index needs a newer sandbox image (update Virelo).", code="unavailable", status=503
+            )
+        return _helper_result(res, "code index", "code index helper")
 
     async def git(
         self, t: Target, *args: str, env: dict[str, str] | None = None, timeout_s: int = 60
@@ -258,6 +260,26 @@ class SandboxClient:
 
     def tty_headers(self) -> dict[str, str]:
         return self._headers()
+
+
+def _helper_result(res: dict[str, Any], what: str, helper: str) -> dict[str, Any]:
+    """The JSON object an in-sandbox helper printed last, or SandboxError for its refusal or silence."""
+    out = (res.get("stdout") or "").strip().splitlines()
+    try:
+        data = json.loads(out[-1]) if out else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        if res.get("killed") or res.get("timed_out"):
+            raise SandboxError(f"The sandbox stopped before the {what} finished.", code="killed")
+        raise SandboxError(f"The {helper} in the sandbox gave no answer.", code="helper")
+    if "error" in data:
+        code = str(data.get("code") or "error")
+        status = {"not_found": 404, "conflict": 409, "exists": 409, "too_large": 413, "unavailable": 503}.get(
+            code, 400
+        )
+        raise SandboxError(str(data["error"])[:500], code=code, status=status)
+    return data
 
 
 def sandbox() -> SandboxClient:

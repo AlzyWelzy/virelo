@@ -227,6 +227,165 @@ async def search_code(
     return _clip(UNTRUSTED_NOTE + "\n" + "\n".join(lines) + tail)
 
 
+def _index_note(res: dict[str, Any]) -> str:
+    st = res.get("index") or {}
+    if st.get("complete", True):
+        return ""
+    return f"\n[The code index is still being built ({st.get('pending', 'some')} files to go); this may be incomplete.]"
+
+
+def _sym(d: dict[str, Any]) -> str:
+    where = f"{d['path']}:{d['line']}"
+    inside = f" (in {d['parent']})" if d.get("parent") else ""
+    return f"{where}  {d['kind']} {d['name']}{inside}: {d.get('signature') or ''}"
+
+
+async def repo_map(ctx: RunContext[ChatDeps], focus: list[str] | None = None, path: str = "") -> str:
+    """Outline of the attached code project: its most-used files first, each with its classes and functions.
+
+    Use it to get oriented in an unfamiliar project before reading files.
+
+    Args:
+        focus: Files you are working on; they and the files connected to them by imports come first.
+        path: Only show files under this folder.
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    sb = SandboxClient()
+    head = ""
+    try:
+        if not focus and not path:  # the whole project: say first how it is laid out
+            head = _areas(await ops.index_architecture(sb, c.target, depth=2))
+        res = await ops.index_map(sb, c.target, path=path, focus=focus, max_chars=12_000)
+    except SandboxError as e:
+        return _err(e)
+    more = res.get("files_total", 0) - res.get("files_shown", 0)
+    tail = f"\n[{more} more files not shown; pass path or focus to see others]" if more > 0 else ""
+    body = res.get("map") or "(no source files found)"
+    return _clip(UNTRUSTED_NOTE + "\n" + head + body + tail + _index_note(res))
+
+
+def _areas(arch: dict[str, Any]) -> str:
+    lines = ["Folders (code lines, definitions, tests):"]
+    for a in (arch.get("areas") or [])[:15]:
+        langs = ", ".join(sorted(a.get("languages") or {}, key=lambda k: -a["languages"][k])[:3])
+        lines.append(
+            f"  {a['path']}: {a['code_lines']} lines, {a['definitions']} definitions, {a['tests']} tests ({langs})"
+        )
+    deps = arch.get("dependencies") or []
+    if deps:
+        pairs = "; ".join(f"{d['from']} -> {d['to']} ({d['imports']})" for d in deps[:10])
+        lines.append(f"Imports between folders: {pairs}")
+    for key, label in (("entry_points", "Entry points"), ("manifests", "Build files")):
+        if arch.get(key):
+            lines.append(f"{label}: " + ", ".join(arch[key][:12]))
+    return "\n".join(lines) + "\n\nMost-used files and their definitions:\n"
+
+
+async def find_symbol(ctx: RunContext[ChatDeps], name: str) -> str:
+    """Find where a class, function, method or type is defined in the attached code project.
+
+    Args:
+        name: The exact name, e.g. "UserService" or "parse_args". If nothing has that name, similar names are listed.
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    sb = SandboxClient()
+    try:
+        res = await ops.index_symbol(sb, c.target, name)
+        defs = res.get("definitions") or []
+        if defs:
+            return _clip("\n".join(_sym(d) for d in defs) + _index_note(res))
+        res = await ops.index_search(sb, c.target, name, limit=15)
+    except SandboxError as e:
+        return _err(e)
+    hits = res.get("results") or []
+    if not hits:
+        return f"Nothing named {name!r} is defined in the project's source files." + _index_note(res)
+    return _clip(
+        f"Nothing is named exactly {name!r}. Similar definitions:\n" + "\n".join(_sym(d) for d in hits)
+    )
+
+
+async def find_references(ctx: RunContext[ChatDeps], name: str) -> str:
+    """List where a name is defined and every place in the attached code project that uses it.
+
+    Matches by name (not by type), so unrelated things with the same name are included.
+
+    Args:
+        name: The identifier, e.g. "total_value".
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    try:
+        res = await ops.index_refs(SandboxClient(), c.target, name, limit=300)
+    except SandboxError as e:
+        return _err(e)
+    lines = ["Definitions:"] + [_sym(d) for d in res.get("definitions") or []]
+    if len(lines) == 1:
+        lines.append("(none in the project)")
+    refs = res.get("references") or []
+    lines.append(f"Used in {res.get('files', 0)} file(s):" if refs else "No uses found.")
+    lines += [f"{r['path']}:{r['line']}: {r['text']}" for r in refs]
+    if res.get("truncated"):
+        lines.append("[more uses not shown]")
+    return _clip(UNTRUSTED_NOTE + "\n" + "\n".join(lines) + _index_note(res))
+
+
+async def file_dependencies(ctx: RunContext[ChatDeps], path: str) -> str:
+    """Show what a file of the attached code project imports and which project files import it.
+
+    Args:
+        path: File path relative to the project root.
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    try:
+        res = await ops.index_deps(SandboxClient(), c.target, path)
+    except SandboxError as e:
+        return _err(e)
+    lines = [f"{res['path']} imports:"]
+    for i in res.get("imports") or []:
+        target = ", ".join(i["files"]) if i["files"] else "outside the project (or not resolved)"
+        lines.append(f"  line {i['line']}: {i['module']} -> {target}")
+    if len(lines) == 1:
+        lines.append("  nothing")
+    users = res.get("imported_by") or []
+    lines.append("Imported by:" if users else "Imported by no project file.")
+    lines += [f"  {u['path']}:{u['line']}" for u in users]
+    return _clip("\n".join(lines) + _index_note(res))
+
+
+async def affected_files(ctx: RunContext[ChatDeps], paths: list[str] | None = None) -> str:
+    """Find the files and tests that depend on changed files, to know what to re-check after a change.
+
+    Args:
+        paths: The changed files. Omit to use the project's uncommitted changes (git).
+    """
+    c = await _open(ctx)
+    if isinstance(c, str):
+        return c
+    try:
+        res = await ops.index_affected(SandboxClient(), c.target, paths=paths)
+    except SandboxError as e:
+        return _err(e)
+    changed = res.get("changed") or []
+    if not changed:
+        return "No changed files (no uncommitted changes)."
+    lines = ["Changed: " + ", ".join(changed)]
+    aff = res.get("affected") or []
+    lines.append("Depend on them:" if aff else "No other project file imports them.")
+    lines += [f"  {a['path']} (through {a['via']})" for a in aff]
+    tests = res.get("tests") or []
+    lines.append("Tests to run:" if tests else "No tests found for them.")
+    lines += [f"  {t['path']} ({t['reason']})" for t in tests]
+    return _clip("\n".join(lines) + _index_note(res))
+
+
 async def run_command(ctx: RunContext[ChatDeps], command: str, timeout_s: int = 60) -> str:
     """Run a shell command in the attached project's sandbox (working directory: the project root).
 
@@ -343,6 +502,17 @@ async def git_branch(ctx: RunContext[ChatDeps], name: str, checkout: bool = True
 
 
 # Read-only tools never change the project; the rest do (and are audited).
-READ_TOOLS = [list_files, read_file, search_code, git_status, git_diff]
+READ_TOOLS = [
+    list_files,
+    read_file,
+    search_code,
+    repo_map,
+    find_symbol,
+    find_references,
+    file_dependencies,
+    affected_files,
+    git_status,
+    git_diff,
+]
 WRITE_TOOLS = [write_file, apply_patch, run_command, git_commit, git_branch]
 CODING_TOOLS = [*READ_TOOLS, *WRITE_TOOLS]

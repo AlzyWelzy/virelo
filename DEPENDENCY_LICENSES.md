@@ -168,6 +168,13 @@ httpcore BSD-3-Clause, idna BSD-3-Clause, certifi MPL-2.0, sniffio MIT OR Apache
 PSF-2.0, annotated-types MIT, pydantic-core MIT, click BSD-3-Clause). Tests only: pytest 9.2.0 (MIT),
 pytest-asyncio 1.5.0 (Apache-2.0).
 
+## Code index in the sandbox image (services/sandbox-image/repoindex-requirements.txt)
+
+The sandbox image installs, hash-pinned with `--require-hashes`, the tree-sitter parser library 0.27.0 (MIT)
+and these tree-sitter grammars, all MIT: python 0.25.0, javascript 0.25.0, typescript 0.23.2, go 0.25.0,
+rust 0.24.2, java 0.23.5, c 0.24.2, cpp 0.23.4, ruby 0.23.1, php 0.25.2, c-sharp 0.24.0, bash 0.25.1. They are
+used by `repoindex.py` ([docs/CODEBASE_INTELLIGENCE.md](docs/CODEBASE_INTELLIGENCE.md)).
+
 ## Speech service Qwen3 environment (services/speech/requirements-qwen.txt)
 
 Installed into `/opt/qwen` in the speech image, exact versions, next to the main speech environment (whose

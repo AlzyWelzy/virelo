@@ -33,13 +33,23 @@ RUN apt-get update -qq \
 # System-wide git defaults: /workspace is the user's own repository; never prompt for credentials.
 COPY gitconfig /etc/gitconfig
 COPY bashrc /etc/profile.d/virelo-sandbox.sh
+# The code index's parsers (tree-sitter and its grammars, MIT), hash-pinned, in a folder of their own that only
+# the code index helper puts on its path: projects' own Python environments do not see them.
+COPY repoindex-requirements.txt /tmp/repoindex-requirements.txt
+RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+        --target /usr/local/lib/virelo/pylib -r /tmp/repoindex-requirements.txt \
+    && rm /tmp/repoindex-requirements.txt \
+    && find /usr/local/lib/virelo/pylib -name __pycache__ -prune -exec rm -rf {} +
 # Helpers that sandboxd and the API run inside the sandbox (read-only, root-owned).
-COPY vfs.py dnsfwd.py askpass.sh /usr/local/lib/virelo/
+COPY vfs.py dnsfwd.py askpass.sh repoindex.py /usr/local/lib/virelo/
 COPY templates /usr/local/share/virelo/templates
 RUN chmod 0755 /usr/local/lib/virelo/askpass.sh \
-    && chmod 0644 /usr/local/lib/virelo/vfs.py /usr/local/lib/virelo/dnsfwd.py \
+    && chmod 0644 /usr/local/lib/virelo/vfs.py /usr/local/lib/virelo/dnsfwd.py /usr/local/lib/virelo/repoindex.py \
     && python3 -m py_compile /usr/local/lib/virelo/vfs.py /usr/local/lib/virelo/dnsfwd.py \
-    && rm -rf /usr/local/lib/virelo/__pycache__
+        /usr/local/lib/virelo/repoindex.py \
+    && rm -rf /usr/local/lib/virelo/__pycache__ \
+    && python3 -I /usr/local/lib/virelo/repoindex.py --help >/dev/null \
+    && python3 -I -c "import sys; sys.path.insert(0, '/usr/local/lib/virelo/pylib'); import tree_sitter, tree_sitter_python"
 
 ENV HOME=/home/dev \
     LANG=C.UTF-8 \

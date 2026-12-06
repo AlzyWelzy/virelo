@@ -123,6 +123,110 @@ async def search(
     return await sb.vfs(t, *args, timeout_s=60)
 
 
+# ---------------------------------------------------------------------------- code index
+
+INDEX_TIMEOUT = 120  # the index answers from what it has when a large project needs longer to index
+
+
+def _name(value: str, what: str = "name") -> str:
+    v = (value or "").strip()
+    if not v or len(v) > 200 or any(ord(c) < 32 for c in v):
+        raise SandboxError(f"Invalid {what}.", code="bad_request", status=400)
+    return v
+
+
+async def index_update(sb: SandboxClient, t: Target, timeout_s: int = INDEX_TIMEOUT) -> dict[str, Any]:
+    return await sb.repoindex(t, "update", timeout_s=timeout_s)
+
+
+async def index_map(
+    sb: SandboxClient,
+    t: Target,
+    *,
+    path: str = "",
+    focus: list[str] | None = None,
+    max_chars: int = 8000,
+    timeout_s: int = INDEX_TIMEOUT,
+) -> dict[str, Any]:
+    args = ["map", f"--max-chars={max(500, min(max_chars, 60_000))}"]
+    if path:
+        args.append(f"--path={check_path(path)}")
+    for f in (focus or [])[:20]:
+        args.append(f"--focus={check_path(f, allow_root=False)}")
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
+async def index_symbol(
+    sb: SandboxClient,
+    t: Target,
+    name: str,
+    *,
+    kind: str = "",
+    limit: int = 50,
+    timeout_s: int = INDEX_TIMEOUT,
+) -> dict[str, Any]:
+    args = ["symbol", f"--name={_name(name)}", f"--max={max(1, min(limit, 500))}"]
+    if kind:
+        args.append(f"--kind={_name(kind, 'kind')}")
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
+async def index_refs(
+    sb: SandboxClient, t: Target, name: str, *, limit: int = 200, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    args = ["refs", f"--name={_name(name)}", f"--max={max(1, min(limit, 2000))}"]
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
+async def index_deps(
+    sb: SandboxClient, t: Target, path: str, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    return await sb.repoindex(t, "deps", f"--path={check_path(path, allow_root=False)}", timeout_s=timeout_s)
+
+
+async def index_affected(
+    sb: SandboxClient,
+    t: Target,
+    *,
+    paths: list[str] | None = None,
+    base: str = "HEAD",
+    depth: int = 3,
+    timeout_s: int = INDEX_TIMEOUT,
+) -> dict[str, Any]:
+    if not REF_RE.fullmatch(base or ""):
+        raise SandboxError("Invalid base revision.", code="bad_ref", status=400)
+    args = ["affected", f"--base={base}", f"--depth={max(1, min(depth, 10))}"]
+    for p in (paths or [])[:200]:
+        args.append(f"--path={check_path(p, allow_root=False)}")
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
+async def index_tests(
+    sb: SandboxClient, t: Target, path: str, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    return await sb.repoindex(t, "tests", f"--path={check_path(path, allow_root=False)}", timeout_s=timeout_s)
+
+
+async def index_dupes(
+    sb: SandboxClient, t: Target, *, min_lines: int = 6, limit: int = 50, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    args = ["dupes", f"--min-lines={max(3, min(min_lines, 500))}", f"--max={max(1, min(limit, 500))}"]
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
+async def index_architecture(
+    sb: SandboxClient, t: Target, *, depth: int = 2, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    return await sb.repoindex(t, "architecture", f"--depth={max(1, min(depth, 4))}", timeout_s=timeout_s)
+
+
+async def index_search(
+    sb: SandboxClient, t: Target, query: str, *, limit: int = 30, timeout_s: int = INDEX_TIMEOUT
+) -> dict[str, Any]:
+    args = ["search", f"--query={_name(query, 'search')}", f"--max={max(1, min(limit, 200))}"]
+    return await sb.repoindex(t, *args, timeout_s=timeout_s)
+
+
 async def apply_patch(sb: SandboxClient, t: Target, patch: str, check: bool = False) -> dict[str, Any]:
     data = patch.encode()
     if not data.strip():
