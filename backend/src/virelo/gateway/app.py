@@ -325,8 +325,12 @@ def _apply_defaults(protocol: str, alias: A.Alias, body: dict[str, Any]) -> None
     if effort:
         if protocol == "openai_chat":
             body.setdefault("reasoning_effort", effort)
-        elif protocol == "openai_responses" and "reasoning" not in body:
-            body["reasoning"] = {"effort": effort}
+        elif protocol == "openai_responses":
+            r = body.get("reasoning")
+            if r is None:
+                body["reasoning"] = {"effort": effort}
+            elif isinstance(r, dict) and not r.get("effort"):  # e.g. Codex: {"summary": "auto"}
+                body["reasoning"] = {**r, "effort": effort}
     for k, v in alias.defaults.items():
         if k != "reasoning_effort":
             body.setdefault(k, v)

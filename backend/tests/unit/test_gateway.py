@@ -533,3 +533,15 @@ async def test_proxy_responses_restores_namespace(gw):
     assert events[0]["item"]["namespace"] == "multi_agent_v1" and events[0]["item"]["name"] == "exec_command"
     assert events[1]["response"]["output"][0]["namespace"] == "multi_agent_v1"
     assert events[1]["response"]["model"] == "virelo-coder"
+
+
+async def test_proxy_responses_fills_reasoning_effort(gw):
+    client, seen, _ = gw
+    h = {"authorization": "Bearer vk_good"}
+    base = {"model": "virelo-coder", "input": "hi", "tools": [EXEC]}
+    await client.post("/v1/responses", headers=h, json={**base, "reasoning": {"summary": "auto"}})
+    assert seen[-1]["body"]["reasoning"] == {"summary": "auto", "effort": "medium"}
+    await client.post("/v1/responses", headers=h, json={**base, "reasoning": {"effort": "low"}})
+    assert seen[-1]["body"]["reasoning"] == {"effort": "low"}
+    await client.post("/v1/responses", headers=h, json=base)
+    assert seen[-1]["body"]["reasoning"] == {"effort": "medium"}
