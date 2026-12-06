@@ -2,7 +2,7 @@
 """Model gateway: inference API keys with limits, model aliases, and the request log (docs/MODEL_GATEWAY.md).
 
 - api_keys gains a kind ('api': the Virelo API, as before; 'inference': only the model gateway), an expiry,
-  allowed models and protocols, request and token limits, and an optional workspace scope.
+  allowed models and protocols, and request and token limits.
 - model_aliases maps stable names (virelo-coder, virelo-autocomplete, ...) to whatever model actually serves
   them, so connected IDEs never need reconfiguring when the model behind an alias changes.
 - gateway_requests records one row per gateway request: who, which alias and model, timings, token counts and
@@ -33,7 +33,7 @@ EMPTY_OBJ = sa.text("'{}'::jsonb")
 
 # Seeded aliases. Every one points at a model the installation already runs; the chat model is whatever
 # serves "virelo-chat" (gpt-oss-20b on GPU installations, the llama.cpp model in CPU mode). Administrators can
-# repoint them; virelo-autocomplete is added when a fill-in-the-middle model is installed.
+# repoint them. virelo-autocomplete (the optional fill-in-the-middle model) is added by gateway_02.
 ALIASES = [
     ("virelo-general", "llm", "virelo-chat", "General assistant model", {}, 10),
     ("virelo-coder", "llm", "virelo-chat", "Coding agents and IDE chat", {"reasoning_effort": "medium"}, 20),

@@ -29,6 +29,7 @@ TASK_RUNTIME: dict[str, dict[str, Any]] = {
     "chat": {"service": "llm", "kinds": []},
     "embedding": {"service": "embed", "kinds": ["knowledge.ingest"]},
     "rerank": {"service": "rerank", "kinds": []},
+    "code_completion": {"service": "coder", "kinds": []},  # optional (install.sh --autocomplete)
     "image": {"service": "comfyui", "kinds": ["image.generate"]},
     "image-edit": {"service": "comfyui", "kinds": ["image.edit"]},
     "upscale": {"service": "comfyui", "kinds": ["image.upscale"]},

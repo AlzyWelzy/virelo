@@ -387,7 +387,7 @@ async def proxy(
         upstream_path = path
         if transform:
             try:
-                body, upstream_path = transform(body, alias.defaults)
+                body, upstream_path = transform(body, {**alias.defaults, "_served_root": alias.served_root})
             except ValueError as e:
                 raise GatewayError(400, str(e), "invalid_request") from None
         lim = limiter(alias.upstream)

@@ -55,6 +55,7 @@ class Alias:
     capabilities: dict[str, Any] = field(default_factory=dict)
     context_length: int | None = None
     available: bool = False
+    served_root: str | None = None  # the model directory or repository the upstream serves (vLLM's `root`)
 
 
 _aliases: tuple[float, dict[str, Alias]] = (0.0, {})
@@ -120,7 +121,8 @@ async def _served_models(upstream: str) -> dict[str, dict[str, Any]] | None:
                 r.raise_for_status()
                 result = {
                     m["id"]: {
-                        "context_length": m.get("max_model_len") or (m.get("meta") or {}).get("n_ctx_train")
+                        "context_length": m.get("max_model_len") or (m.get("meta") or {}).get("n_ctx_train"),
+                        "root": m.get("root"),
                     }
                     for m in r.json().get("data", [])
                 }
@@ -156,6 +158,7 @@ async def all_aliases() -> dict[str, Alias]:
         a.available = info is not None
         if info:
             a.context_length = info.get("context_length")
+            a.served_root = info.get("root") or info.get("model_id")
     return aliases
 
 

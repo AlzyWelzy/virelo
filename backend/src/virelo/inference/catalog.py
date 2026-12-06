@@ -53,6 +53,22 @@ CATALOG: list[dict[str, Any]] = [
         include=["Qwen3.5-4B-Q4_K_M.gguf"],
         notes="CPU-only installations.",
     ),
+    # inline code completion (optional: install.sh --autocomplete)
+    dict(
+        id="qwen2.5-coder-1.5b",
+        task="code_completion",
+        repo="Qwen/Qwen2.5-Coder-1.5B",
+        backend="vllm",
+        license="Apache-2.0",
+        size_gb=3.1,
+        vram_gb=3.0,
+        gpu=0,
+        default_for_task=True,
+        notes=(
+            "Autocomplete (fill-in-the-middle) next to the chat model on GPU 0, FP8 weights. Chosen by benchmark "
+            "among the free-licensed code models that fit there (docs/AUTOCOMPLETE.md)."
+        ),
+    ),
     # knowledge
     dict(
         id="bge-m3",

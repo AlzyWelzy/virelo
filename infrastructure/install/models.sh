@@ -101,8 +101,21 @@ pull_media_models() {
   return 0
 }
 
+# The autocomplete model, when install.sh --autocomplete turned it on (coder.env names it).
+pull_autocomplete_model() {
+  autocomplete_on || return 0
+  local f repo path
+  f=$(coder_env_file); repo=$(kv_get "$f" VIRELO_CODER_REPO); path=$(kv_get "$f" VIRELO_CODER_PATH)
+  [[ -f $VIRELO_DATA_DIR/models/${path#/models/}/config.json ]] && { ok "Autocomplete model present: $path"; return 0; }
+  [[ -n $repo ]] || { warn "Autocomplete model $path is not downloaded and coder.env names no VIRELO_CODER_REPO"; return 0; }
+  step "Downloading the autocomplete model ($repo)"
+  ensure_backend_image
+  compose run --rm --no-deps migrate virelo-cli models pull "$repo"
+}
+
 pull_models() {
   pull_default_model
   pull_support_models
+  pull_autocomplete_model
   pull_media_models
 }

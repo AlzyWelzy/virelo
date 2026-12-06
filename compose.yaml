@@ -313,6 +313,38 @@ services:
       start_period: 900s
     logging: *logging
 
+  # Inline code completion (fill-in-the-middle), optional: sudo ./install.sh --autocomplete adds the profile
+  # and writes coder.env. It shares GPU 0 with the chat model, whose share install.sh lowers to make room
+  # (docs/AUTOCOMPLETE.md). Only the model gateway calls it.
+  coder:
+    profiles: [autocomplete]
+    image: vllm/vllm-openai:${VLLM_VERSION:-v0.34.0}
+    restart: unless-stopped
+    environment:
+      HF_HOME: /models/hf
+      HF_HUB_OFFLINE: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+    entrypoint: ["/bin/bash", "/virelo/coder-entrypoint.sh"]
+    # Started after the chat model is up: two vLLM servers measuring free memory at the same moment on one GPU
+    # would each count the other's allocations as their own.
+    depends_on:
+      llm: { condition: service_healthy }
+    volumes:
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/models:/models:ro
+      - ./infrastructure/inference/coder-entrypoint.sh:/virelo/coder-entrypoint.sh:ro
+      - ${VIRELO_DATA_DIR:-/srv/virelo}/config/coder.env:/virelo/coder.env:ro
+    ipc: host
+    devices: ["nvidia.com/gpu=${VIRELO_CODER_GPU:-0}"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)\""]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 600s
+    logging: *logging
+
   llm-cpu:
     profiles: [cpu]
     image: ghcr.io/ggml-org/llama.cpp:${LLAMACPP_VERSION:-server-b12973}

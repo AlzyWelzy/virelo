@@ -99,7 +99,7 @@ jobs:
           infrastructure/tests/scripts/run.sh
           # restore.sh and uninstall.sh refuse to run without root; their tests use a scratch directory.
           sudo -E env "PATH=$PATH" bash infrastructure/tests/scripts/test_admin_scripts.sh
-      - name: compose file is valid (GPU profile, CPU profile, release images)
+      - name: compose file is valid (GPU, CPU and autocomplete profiles, release images)
         run: |
           docker compose version
           printf 'POSTGRES_PASSWORD=x\nVIRELO_DB_APP_PASSWORD=x\nSEAWEEDFS_ACCESS_KEY=x\nSEAWEEDFS_SECRET_KEY=x\nGRAFANA_ADMIN_PASSWORD=x\nVIRELO_SESSION_SECRET=x\nVIRELO_PUBLIC_URL=http://localhost:8080\n' > /tmp/ci.env
@@ -107,9 +107,11 @@ jobs:
             echo "profile: $profile"
             docker compose --env-file /tmp/ci.env -f compose.yaml --profile "$profile" config -q
           done
+          echo "profile: gpu + autocomplete"
+          docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile autocomplete config -q
           VIRELO_IMAGE_TAG=0.0.0 docker compose --env-file /tmp/ci.env -f compose.yaml -f compose.release.yaml --profile gpu config -q
           # Every third-party image is pinned to a version (no latest / floating tags).
-          floating=$(docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu config --images \
+          floating=$(docker compose --env-file /tmp/ci.env -f compose.yaml --profile gpu --profile cpu --profile autocomplete config --images \
             | grep -vE '^virelo/' | grep -E ':(latest|server|main|stable)$|^[^:]+$' || true)
           if [ -n "$floating" ]; then echo "Unpinned images:"; echo "$floating"; exit 1; fi
 

@@ -26,6 +26,7 @@ FORCE_GPU=0
 RELEASE=""
 FROM_SOURCE=0
 MEDIA_MODELS=""
+AUTOCOMPLETE=""
 
 usage() {
   cat <<EOF
@@ -43,6 +44,10 @@ Usage: sudo ./install.sh [options]
   --use-release VERSION      Run the signed release images of VERSION (e.g. 1.2.3) instead of building
                              Virelo's images here; their cosign signatures are verified first. Remembered.
   --build-from-source        Build the images from this checkout again (undoes --use-release)
+  --autocomplete             Run a small code model for inline completion in editors on GPU 0, next to the
+                             chat model (two GPUs needed; docs/AUTOCOMPLETE.md). Remembered; undo with
+                             --no-autocomplete
+  --no-autocomplete          Stop and remove the autocomplete model
   --media-models             Download the image, video and speech models (~101 GB) even if disk is tight
   --no-media-models          Never download them (default: only on GPU hosts with enough free disk)
   --host-only                Prepare the host only; do not start Virelo
@@ -63,6 +68,8 @@ while [[ $# -gt 0 ]]; do
     --gpu) FORCE_GPU=1; shift ;;
     --use-release) RELEASE=$(opt_value "$@"); shift 2 ;;
     --build-from-source) FROM_SOURCE=1; shift ;;
+    --autocomplete) AUTOCOMPLETE=1; shift ;;
+    --no-autocomplete) AUTOCOMPLETE=0; shift ;;
     --media-models) MEDIA_MODELS=1; shift ;;
     --no-media-models) MEDIA_MODELS=0; shift ;;
     --host-only) HOST_ONLY=1; shift ;;
@@ -279,6 +286,8 @@ prepare_data_dirs() {
   env_set VIRELO_CPU_ONLY "$FORCED_CPU"
   if (( CPU_ONLY )); then env_set VIRELO_PROFILES cpu; env_set VIRELO_GPU_COUNT 0
   else env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"; fi
+  [[ -z $AUTOCOMPLETE ]] || env_set VIRELO_AUTOCOMPLETE "$AUTOCOMPLETE"
+  apply_autocomplete $(( ! CPU_ONLY ))
   [[ -z $MEDIA_MODELS ]] || env_set VIRELO_MEDIA_MODELS "$MEDIA_MODELS"
   env_default VIRELO_MEDIA_MODELS auto
   # Images: signed release images (--use-release) or local builds.
