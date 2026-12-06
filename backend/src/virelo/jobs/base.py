@@ -86,8 +86,16 @@ KINDS: dict[str, JobKind] = {}
 _ENDING_WORKSPACE: ContextVar[uuid.UUID | None] = ContextVar("virelo_ending_job_workspace", default=None)
 
 
+# The id of that job: for hooks whose row records the job that runs it (a newer job may have taken over).
+_ENDING_JOB: ContextVar[uuid.UUID | None] = ContextVar("virelo_ending_job_id", default=None)
+
+
 def ending_job_workspace() -> uuid.UUID | None:
     return _ENDING_WORKSPACE.get()
+
+
+def ending_job_id() -> uuid.UUID | None:
+    return _ENDING_JOB.get()
 
 
 def owned_by_ending_job(row_workspace_id: uuid.UUID | None) -> bool:

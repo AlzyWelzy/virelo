@@ -403,6 +403,86 @@ class Checkpoint(Model):
 
 
 @dataclass
+class TeamTask(Model):
+    """One agent's task in a coding team (docs/CODING_TEAMS.md).
+
+    `status`: pending, running, reviewing, approved, merging, merged, blocked, failed or cancelled. `owns` are
+    the path patterns of the files it may change; `session_id` and `branch` are its coding session's."""
+
+    id: str = ""
+    key: str = ""
+    position: int = 0
+    role: str = ""
+    title: str = ""
+    instructions: str = ""
+    acceptance: str = ""
+    owns: list[str] = field(default_factory=list)
+    depends_on: list[str] = field(default_factory=list)
+    status: str = ""
+    session_id: str | None = None
+    branch: str | None = None
+    run_id: str | None = None
+    rounds: int = 0
+    retries: int = 0
+    changed: list[str] = field(default_factory=list)
+    violations: list[str] = field(default_factory=list)
+    review: dict[str, Any] = field(default_factory=dict)
+    result: str = ""
+    merged_commit: str = ""
+    error: str = ""
+    started_at: str | None = None
+    finished_at: str | None = None
+
+    @property
+    def latest_run(self) -> Run | None:
+        r = self.raw.get("latest_run")
+        return Run.from_dict(r) if isinstance(r, dict) else None
+
+
+@dataclass
+class Team(Model):
+    """A coding team: several agents on one goal, each task on its own branch, merged into `branch`.
+
+    `status`: planning, planned, running, needs_attention, done, failed or cancelled. `tasks` is filled by
+    `team()` (not by `teams()`, which gives `task_counts`). `qa` is the QA report once it ran."""
+
+    TERMINAL: ClassVar[frozenset[str]] = frozenset({"planned", "needs_attention", "done", "failed", "cancelled"})
+
+    id: str = ""
+    workspace_id: str = ""
+    project_id: str = ""
+    title: str = ""
+    goal: str = ""
+    base_branch: str = ""
+    branch: str = ""
+    base_commit: str = ""
+    status: str = ""
+    max_parallel: int = 2
+    review: bool = True
+    qa_command: str = ""
+    integration_session_id: str | None = None
+    job_id: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    qa: dict[str, Any] = field(default_factory=dict)
+    note: str = ""
+    error: str = ""
+    task_counts: dict[str, int] = field(default_factory=dict)
+    created_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    finished_at: str | None = None
+
+    @property
+    def tasks(self) -> list[TeamTask]:
+        return TeamTask.from_list(self.raw.get("tasks") or [])
+
+    @property
+    def stopped(self) -> bool:
+        """True when the team is not working (it waits for you, finished, failed or was cancelled)."""
+        return self.status in self.TERMINAL
+
+
+@dataclass
 class Process(Model):
     """A background process of a coding project or session (docs/PREVIEWS.md)."""
 

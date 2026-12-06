@@ -150,17 +150,19 @@ class SessionIn(BaseModel):
         return v.strip()
 
 
-@router.post("/code/projects/{project_id}/sessions", status_code=201)
-async def create_session(
-    project_id: uuid.UUID, body: SessionIn, request: Request, p: Principal = Depends(current_principal)
-) -> dict:
-    await rate_limit(f"code-session:{p.user.id}", 30, 3600)
+async def open_session(
+    p: Principal,
+    proj: CodeProject,
+    *,
+    title: str,
+    base_branch: str | None = None,
+    branch: str | None = None,
+    ip: str = "",
+    **audit_details: Any,
+) -> CodeSession:
+    """Create a session: its branch and worktree in the sandbox, its conversation, the row and the audit entry.
+    The caller has checked that `p` may change the project. Also used by coding teams."""
     async with db_session(p.user.id) as s:
-        proj = await s.get(CodeProject, project_id)
-        if proj is None:
-            raise HTTPException(404, "Project not found")
-        _need_writer(await my_role(s, proj.workspace_id, p.user.id))
-        _need_ready(proj)
         active = await s.scalar(
             select(func.count())
             .select_from(CodeSession)
@@ -170,10 +172,10 @@ async def create_session(
         raise HTTPException(409, f"This project has {active} active sessions. Archive one first.")
     sid = uuid.uuid4()
     main = target_for(proj)
-    base = body.base_branch or (await _sb(ops.git_branches(SandboxClient(), main)))["current"]
+    base = base_branch or (await _sb(ops.git_branches(SandboxClient(), main)))["current"]
     if not base:
         raise HTTPException(409, "The project's checkout is not on a branch: choose the base branch.")
-    branch = body.branch or f"virelo/{_slug(body.title)}-{sid.hex[:6]}"
+    branch = branch or f"virelo/{_slug(title)}-{sid.hex[:6]}"
     try:
         ops.check_branch(branch)
         ops.check_branch(base)
@@ -182,7 +184,7 @@ async def create_session(
     base_commit = await _sb(git.create_worktree(SandboxClient(), main, sid, branch, base))
     try:
         async with db_session(p.user.id) as s:
-            conv = Conversation(workspace_id=proj.workspace_id, title=body.title, created_by=p.user.id)
+            conv = Conversation(workspace_id=proj.workspace_id, title=title, created_by=p.user.id)
             s.add(conv)
             await s.flush()
             s.add(
@@ -198,7 +200,7 @@ async def create_session(
                 workspace_id=proj.workspace_id,
                 project_id=proj.id,
                 conversation_id=conv.id,
-                title=body.title,
+                title=title,
                 branch=branch,
                 base_branch=base,
                 base_commit=base_commit,
@@ -212,16 +214,34 @@ async def create_session(
                 target_type="code_session",
                 target_id=sid,
                 workspace_id=proj.workspace_id,
-                ip=client_ip(request),
+                ip=ip,
                 project=str(proj.id),
                 branch=branch,
                 base=base,
+                **audit_details,
             )
             await s.flush()
             await s.refresh(cs)
     except Exception:
         await git.delete_git(SandboxClient(), main, sid, branch)
         raise
+    return cs
+
+
+@router.post("/code/projects/{project_id}/sessions", status_code=201)
+async def create_session(
+    project_id: uuid.UUID, body: SessionIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    await rate_limit(f"code-session:{p.user.id}", 30, 3600)
+    async with db_session(p.user.id) as s:
+        proj = await s.get(CodeProject, project_id)
+        if proj is None:
+            raise HTTPException(404, "Project not found")
+        _need_writer(await my_role(s, proj.workspace_id, p.user.id))
+        _need_ready(proj)
+    cs = await open_session(
+        p, proj, title=body.title, base_branch=body.base_branch, branch=body.branch, ip=client_ip(request)
+    )
     out: dict[str, Any] = {"session": session_out(cs)}
     if body.prompt and body.prompt.strip():
         sent = await chat.send_message(cs.conversation_id, chat.MessageIn(content=body.prompt), p)

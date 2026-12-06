@@ -47,6 +47,7 @@ from virelo.api.routers import (
 )
 from virelo.api.routers import coding as coding_router
 from virelo.api.routers import coding_sessions as coding_sessions_router
+from virelo.api.routers import coding_teams as coding_teams_router
 from virelo.api.routers import ops as ops_router
 from virelo.jobs import handlers as _job_handlers  # noqa: F401  (registers job kinds)
 
@@ -158,6 +159,7 @@ def create_app() -> FastAPI:
         evals.router,
         coding_router.router,
         coding_sessions_router.router,
+        coding_teams_router.router,
         hub.router,
         admin_hub.router,
         creative.router,

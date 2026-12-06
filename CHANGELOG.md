@@ -40,9 +40,20 @@ version they lead to.
   gets `start_process`, `process_log`, `list_processes`, `list_ports` and `stop_process`, and the CLI gets
   `virelo process start|list|logs|stop` and `virelo ports`. Archiving or deleting a session stops its
   processes.
+- Coding teams (`docs/CODING_TEAMS.md`): several coding agents on one goal. A planner splits the goal into up
+  to 8 tasks (or you give them), each with a role, the files it owns and the tasks it waits for. Each task runs
+  in its own session and branch, up to 4 at once. When it finishes, Virelo checks that it changed only files it
+  owns, has a reviewer model read the diff, and merges it into the team's branch. Conflicts go to an integration
+  agent, which must keep both sides. A QA agent and an optional QA command check the merged result. Failed
+  tasks can be retried or approved by hand. Teams run as a durable job that picks up where it stopped after a
+  restart. The IDE gets a Teams tab, the CLI gets `virelo team new|list|show|plan|start|watch|cancel|retry|approve|qa|delete`,
+  and the SDK gets `client.coding.create_team(...)` and friends. Migration `coding_04`.
 
 ### Changed
 
+- `code_sessions (id, workspace_id)` is unique, so a team's sessions can be required to be in the team's
+  workspace (composite foreign keys).
+- Job hooks that run when a job ends can tell which job ended (`ending_job_id()`).
 - The sandbox daemon's terminal takes a working directory and extra environment variables.
 - The sandbox daemon has a relay endpoint for previews, limited by `SANDBOX_MAX_RELAYS` (default 64).
 

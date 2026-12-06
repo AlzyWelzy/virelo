@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The coding-team engine (services/coding_team_engine.py) driven step by step, with real git on a temporary
+repository and scripted agents in place of chat runs. The database helpers are replaced by an in-memory store, so
+these tests check the engine's decisions: start order, ownership, review rounds, merges, conflicts, QA."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace as NS
+from typing import Any
+
+import pytest
+
+from tests.unit.test_coding_sessions_git import LocalSandbox, git
+from virelo.db.models import RunStatus
+from virelo.services import coding_sessions as cs
+from virelo.services import coding_team_engine as engine
+from virelo.services.sandbox import Target
+
+Agent = Callable[[Path, str], tuple[str, RunStatus]]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def write(wt: Path, path: str, text: str) -> None:
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text(text)
+
+
+class World:
+    """The team, its tasks, sessions and runs in memory; agents are functions (worktree, prompt) -> answer."""
+
+    def __init__(self, repo: Path, monkeypatch: pytest.MonkeyPatch, tasks: list[dict], **team: Any) -> None:
+        self.repo, self.sb = repo, LocalSandbox(repo)
+        self.main = Target(uuid.uuid4(), uuid.uuid4())
+        self.team = NS(
+            id=uuid.uuid4(), workspace_id=self.main.workspace_id, project_id=self.main.project_id,
+            title="T", goal="Build it", base_branch="main", branch="virelo/team", base_commit="",
+            status="running", max_parallel=2, review=True, qa_command="", integration_session_id=None,
+            qa={}, note="", error="", finished_at=None,
+        )  # fmt: skip
+        for k, v in team.items():
+            setattr(self.team, k, v)
+        self.tasks = [
+            NS(
+                id=uuid.uuid4(),
+                position=i,
+                key=t["key"],
+                role=t.get("role", "backend"),
+                title=t["key"],
+                instructions="Do it.",
+                acceptance="",
+                owns=t["owns"],
+                depends_on=t.get("deps", []),
+                status="pending",
+                session_id=None,
+                run_id=None,
+                rounds=0,
+                retries=0,
+                changed=[],
+                violations=[],
+                review={},
+                result="",
+                merged_commit="",
+                error="",
+                started_at=None,
+                finished_at=None,
+            )
+            for i, t in enumerate(tasks)
+        ]
+        self.sessions: dict[uuid.UUID, NS] = {}
+        self.keys: dict[uuid.UUID, str] = {}  # session -> task key ("integration")
+        self.runs: dict[uuid.UUID, list[tuple[NS, str]]] = {}
+        self.agents: dict[str, Agent] = {}
+        self.prompts: dict[str, list[str]] = {}
+        self.audits: list[tuple[str, dict]] = []
+        self.reviews: list[str] = []
+        self.reviewer: Callable[[str, str], tuple[bool, str]] = lambda key, diff: (True, "")
+        self.busy: set[str] = set()  # agents whose turn is still running
+        user = NS(id=uuid.uuid4(), name="T", email="t@example.org")
+        p = NS(user=user)
+
+        async def _load(uid, tid):
+            return self.team, self.tasks, NS(id=self.main.project_id, settings={})
+
+        async def _actor(uid):
+            return p
+
+        async def _update_task(uid, task_id, **values):
+            t = next(x for x in self.tasks if x.id == task_id)
+            for k, v in values.items():
+                setattr(t, k, v)
+
+        async def _update_team(uid, team_id, **values):
+            for k, v in values.items():
+                setattr(self.team, k, v)
+
+        async def _session(uid, sid):
+            return self.sessions.get(sid) if sid else None
+
+        async def _latest(uid, conv):
+            runs = self.runs.get(conv) or []
+            if not runs:
+                return None, ""
+            r, answer = runs[-1]
+            key = self.keys[next(s.id for s in self.sessions.values() if s.conversation_id == conv)]
+            if key in self.busy:
+                return NS(id=r.id, status=RunStatus.running, error=""), ""
+            return r, answer
+
+        async def _audit(uid, team, action, **details):
+            self.audits.append((action, details))
+
+        async def _send(p_, session, text):
+            key = self.keys[session.id]
+            self.prompts.setdefault(key, []).append(text)
+            answer, status = self.agents[key](self.worktree(session.id), text)
+            r = NS(id=uuid.uuid4(), status=status, error="" if status == RunStatus.succeeded else "boom")
+            self.runs.setdefault(session.conversation_id, []).append((r, answer))
+            return r.id
+
+        async def _open_session(p_, proj, team, title, base, branch):
+            sid = uuid.uuid4()
+            base_commit = await cs.create_worktree(self.sb, self.main, sid, branch, base)
+            s = NS(
+                id=sid, branch=branch, base_commit=base_commit, conversation_id=uuid.uuid4(), status="active"
+            )
+            self.sessions[sid] = s
+            self.keys[sid] = title.split(" · ", 1)[1]
+            return s
+
+        for name, fn in {
+            "_load": _load, "_actor": _actor, "_update_task": _update_task, "_update_team": _update_team,
+            "_session": _session, "_latest": _latest, "_audit": _audit, "_send": _send,
+            "_open_session": _open_session,
+        }.items():  # fmt: skip
+            monkeypatch.setattr(engine, name, fn)
+        monkeypatch.setattr(engine, "target_for", lambda proj: self.main)
+
+    def worktree(self, sid: uuid.UUID) -> Path:
+        return self.repo / ".git" / "virelo" / "worktrees" / str(sid)
+
+    def task(self, key: str) -> NS:
+        return next(t for t in self.tasks if t.key == key)
+
+    async def _review(self, *, task, diff, truncated, summary):
+        key = task.split(" ", 2)[1]
+        self.reviews.append(key)
+        ok, notes = self.reviewer(key, diff)
+        return NS(approve=ok, notes=notes)
+
+    def step(self) -> bool:
+        return run(engine.step(self.team.id, uuid.uuid4(), sb=self.sb, reviewer=self._review))
+
+    def until_done(self, limit: int = 30) -> int:
+        for i in range(limit):
+            if self.step():
+                return i + 1
+        raise AssertionError(f"not done after {limit} steps: {[(t.key, t.status) for t in self.tasks]}")
+
+    def show(self, path: str, branch: str | None = None) -> str:
+        return git(self.repo, "show", f"{branch or self.team.branch}:{path}")
+
+
+def coder(files: dict[str, str], summary: str = "Done.") -> Agent:
+    def act(wt: Path, prompt: str):
+        for path, text in files.items():
+            write(wt, path, text)
+        return summary, RunStatus.succeeded
+
+    return act
+
+
+def qa(verdict: str = "PASS") -> Agent:
+    return lambda wt, prompt: (f"Checked.\nQA: {verdict}", RunStatus.succeeded)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "ws"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    write(r, "app/main.py", "x = 1\n")
+    write(r, "web/index.ts", "let x = 1\n")
+    write(r, "shared.txt", "one\n")
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "init")
+    return r
+
+
+def test_two_tasks_with_a_dependency_review_and_qa(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "api", "owns": ["app/"]}, {"key": "ui", "owns": ["web/"], "deps": ["api"], "role": "frontend"}],
+        qa_command="make test",
+    )  # fmt: skip
+    w.agents = {
+        "api": coder({"app/items.py": "ITEMS = []\n"}, "Added app/items.py with ITEMS."),
+        "ui": coder({"web/items.ts": "export const items = []\n"}),
+        "integration": qa("PASS"),
+    }
+    rounds = {"ui": 0}
+
+    def reviewer(key: str, diff: str):
+        if key == "ui" and rounds["ui"] == 0:
+            rounds["ui"] += 1
+            return False, "Add a test."
+        return True, ""
+
+    w.reviewer = reviewer
+    ran: list[str] = []
+
+    async def run_command(sb, t, settings, command, **kw):
+        ran.append(command)
+        return NS(exit_code=0, stdout="ok", stderr="", refused="", timed_out=False)
+
+    @contextlib.asynccontextmanager
+    async def no_db(*a, **k):
+        yield None
+
+    async def load_env(s, pid):
+        return NS(values={}, mask=lambda x: x)
+
+    monkeypatch.setattr(engine.ops, "run_command", run_command)
+    monkeypatch.setattr(engine, "db_session", no_db)
+    monkeypatch.setattr(engine.coding_env, "load", load_env)
+
+    # First step: the integration session, and only api starts (ui waits for it).
+    assert w.step() is False
+    assert w.team.integration_session_id is not None and w.team.base_commit
+    assert [t.status for t in w.tasks] == ["running", "pending"]
+    w.until_done()
+
+    assert w.team.status == "done", (w.team.note, w.team.error)
+    assert [t.status for t in w.tasks] == ["merged", "merged"]
+    assert w.reviews == ["api", "ui", "ui"]  # ui was sent back once
+    assert w.task("ui").rounds == 1 and "Add a test." in w.prompts["ui"][1]
+    # ui started from the team branch with api merged, and was told api's summary.
+    assert "Added app/items.py with ITEMS." in w.prompts["ui"][0]
+    assert w.show("app/items.py") == "ITEMS = []\n" and w.show("web/items.ts") == "export const items = []\n"
+    assert w.task("api").changed == ["app/items.py"] and w.task("api").merged_commit
+    assert w.team.qa["passed"] is True and w.team.qa["verdict"] == "PASS" and ran == ["make test"]
+    assert [a for a, _ in w.audits] == ["coding.team.merge", "coding.team.merge", "coding.team.qa"]
+    assert git(repo, "show", "main:app/main.py") == "x = 1\n"  # the base branch is not touched
+
+
+def test_ownership_is_enforced(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False)
+
+    def api(wt: Path, prompt: str):
+        if "do not own" in prompt:  # put the stray file back
+            git(wt, "checkout", w.task("api").session_base, "--", "web/index.ts")
+        else:
+            write(wt, "app/a.py", "a = 1\n")
+            write(wt, "web/index.ts", "hacked\n")
+        return "Done.", RunStatus.succeeded
+
+    w.agents = {"api": api, "integration": qa("PASS")}
+    w.step()
+    w.task("api").session_base = w.sessions[w.task("api").session_id].base_commit
+    w.step()  # finished: the stray file is found, the agent is asked to fix it
+    assert w.task("api").violations == ["web/index.ts"] and w.task("api").rounds == 1
+    w.until_done()
+    assert w.team.status == "done" and w.task("api").status == "merged"
+    assert w.show("web/index.ts") == "let x = 1\n" and w.show("app/a.py") == "a = 1\n"
+
+
+def test_ownership_failure_blocks_dependents(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "api", "owns": ["app/"]}, {"key": "ui", "owns": ["web/"], "deps": ["api"]}],
+        review=False,
+    )  # fmt: skip
+    w.agents = {"api": coder({"shared.txt": "mine\n"}), "ui": coder({}), "integration": qa()}
+    w.until_done()
+    assert w.task("api").status == "failed" and "does not own" in w.task("api").error
+    assert w.task("api").rounds == engine.teams.MAX_ROUNDS
+    assert w.task("ui").status == "blocked" and w.task("ui").session_id is None
+    assert w.team.status == "needs_attention" and "api, ui" in w.team.note
+
+
+def test_conflict_goes_to_the_integration_agent(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "a", "owns": ["shared.txt", "app/"]}, {"key": "b", "owns": ["shared.txt", "web/"]}],
+        review=False,
+    )  # fmt: skip
+
+    def integration(wt: Path, prompt: str):
+        if "QA" in prompt.split("\n", 1)[0] or "QA agent" in prompt:
+            return "QA: PASS", RunStatus.succeeded
+        branch = prompt.split("Merge branch ", 1)[1].split(" ", 1)[0]
+        with contextlib.suppress(Exception):
+            git(wt, "merge", "--no-ff", branch)
+        write(wt, "shared.txt", "one\nfrom a\nfrom b\n")
+        git(wt, "add", "-A")
+        git(wt, "commit", "-q", "--no-edit")
+        return "Merged both.", RunStatus.succeeded
+
+    w.agents = {
+        "a": coder({"shared.txt": "one\nfrom a\n"}),
+        "b": coder({"shared.txt": "one\nfrom b\n"}),
+        "integration": integration,
+    }
+    w.until_done()
+    assert w.team.status == "done", w.team.note
+    assert [t.status for t in w.tasks] == ["merged", "merged"]
+    assert w.show("shared.txt") == "one\nfrom a\nfrom b\n"
+    conflict = [d for a, d in w.audits if a == "coding.team.conflict"]
+    assert conflict == [{"task": "b", "files": ["shared.txt"]}]
+    assert w.task("b").review["conflicts"] == ["shared.txt"]
+
+
+def test_unresolved_conflict_fails_the_task(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "a", "owns": ["shared.txt"]}, {"key": "b", "owns": ["shared.txt"]}],
+        review=False,
+    )  # fmt: skip
+
+    def integration(wt: Path, prompt: str):
+        branch = prompt.split("Merge branch ", 1)[1].split(" ", 1)[0]
+        with contextlib.suppress(Exception):
+            git(wt, "merge", "--no-ff", branch)  # ...and leaves the conflict there
+        return "I could not combine them.", RunStatus.succeeded
+
+    w.agents = {
+        "a": coder({"shared.txt": "a\n"}),
+        "b": coder({"shared.txt": "b\n"}),
+        "integration": integration,
+    }
+    w.until_done()
+    assert w.task("a").status == "merged" and w.task("b").status == "failed"
+    assert "could not combine" in w.task("b").error
+    assert run(engine.teams.worktree_clean(w.sb, cs.session_target(w.main, w.team.integration_session_id)))
+    assert w.team.status == "needs_attention"
+
+
+def test_failed_turn_is_continued_once(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False)
+    calls = {"n": 0}
+
+    def api(wt: Path, prompt: str):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return "", RunStatus.failed
+        write(wt, "app/x.py", "x\n")
+        return "Done.", RunStatus.succeeded
+
+    w.agents = {"api": api, "integration": qa("FAIL")}
+    w.until_done()
+    assert w.task("api").status == "merged" and w.task("api").retries == 1
+    assert "before you finished" in w.prompts["api"][1]
+    # QA said FAIL: the team needs attention, with the report kept.
+    assert w.team.status == "needs_attention" and w.team.qa["passed"] is False
+    assert w.team.qa["verdict"] == "FAIL" and "QA did not pass" in w.team.note
+
+
+def test_waits_for_busy_agents_and_respects_parallel_limit(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": k, "owns": [f"{k}/"]} for k in ("a", "b", "c")],
+        review=False, max_parallel=2,
+    )  # fmt: skip
+    w.agents = {k: coder({f"{k}/f.txt": k}) for k in ("a", "b", "c")} | {"integration": qa()}
+    w.busy = {"a", "b"}
+    w.step()
+    w.step()
+    assert [t.status for t in w.tasks] == ["running", "running", "pending"]
+    w.busy = set()
+    w.until_done()
+    assert w.team.status == "done" and all(t.status == "merged" for t in w.tasks)
+
+
+def test_no_changes_is_merged_without_review(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "docs", "owns": ["docs/"]}])
+    w.agents = {"docs": coder({}, "Nothing to change."), "integration": qa()}
+    w.until_done()
+    assert w.task("docs").status == "merged" and w.task("docs").review == {"skipped": "no changes"}
+    assert w.reviews == []
+
+
+def test_dirty_integration_worktree_holds_merges(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False)
+    w.agents = {"api": coder({"app/x.py": "x\n"}), "integration": qa()}
+    w.step()
+    write(w.worktree(w.team.integration_session_id), "app/main.py", "edited by hand\n")
+    w.step()
+    assert w.task("api").status == "approved" and w.team.note.startswith("Waiting: the integration session")
+    git(w.worktree(w.team.integration_session_id), "checkout", "--", "app/main.py")
+    w.until_done()
+    assert w.team.status == "done" and w.team.note == ""
+
+
+def test_halts_when_access_is_lost(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}])
+
+    async def _load(uid, tid):
+        raise engine.Halt("The person who started the team can no longer change the project.")
+
+    monkeypatch.setattr(engine, "_load", _load)
+    assert w.step() is True
+    assert w.team.status == "failed" and "no longer change" in w.team.error

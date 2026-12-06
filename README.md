@@ -181,7 +181,8 @@ API reference: `/docs/api`. More: [docs/operations.md](docs/operations.md).
   GPU assignment and memory planning; CPU-only mode
 - [docs/administration.md](docs/administration.md): users, approvals, quotas, email
 - Features: [AGENT_GUIDE.md](docs/AGENT_GUIDE.md), [CREATIVE.md](docs/CREATIVE.md),
-  [CODING.md](docs/CODING.md), [CODING_SESSIONS.md](docs/CODING_SESSIONS.md), [PREVIEWS.md](docs/PREVIEWS.md),
+  [CODING.md](docs/CODING.md), [CODING_SESSIONS.md](docs/CODING_SESSIONS.md), [CODING_TEAMS.md](docs/CODING_TEAMS.md),
+  [PREVIEWS.md](docs/PREVIEWS.md),
   [AUTOMATION.md](docs/AUTOMATION.md),
   [SOCIAL_INTEGRATIONS.md](docs/SOCIAL_INTEGRATIONS.md), [COMMUNITY_HUB.md](docs/COMMUNITY_HUB.md),
   [COLLABORATION.md](docs/COLLABORATION.md), [IDENTITY.md](docs/IDENTITY.md),

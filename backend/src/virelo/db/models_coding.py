@@ -15,6 +15,7 @@ from typing import Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -161,6 +162,93 @@ class CodeSession(Base):
             name="code_sessions_project_ws_fkey",
         ),
         Index("code_sessions_project_updated_idx", "project_id", "updated_at"),
+    )
+
+
+class CodeTeam(Base):
+    """A coding team (migration coding_04, docs/CODING_TEAMS.md): one goal split into tasks, each done by an agent
+    in its own coding session, reviewed and merged into the team's integration branch, then checked as a whole."""
+
+    __tablename__ = "code_teams"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID] = mapped_column()
+    title: Mapped[str] = mapped_column(String(300))
+    goal: Mapped[str] = mapped_column(Text)
+    base_branch: Mapped[str] = mapped_column(String(200))
+    branch: Mapped[str] = mapped_column(String(200))  # the integration branch
+    base_commit: Mapped[str] = mapped_column(String(64), default="")
+    # planning | planned | running | needs_attention | done | failed | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="planning")
+    max_parallel: Mapped[int] = mapped_column(Integer, default=2)
+    review: Mapped[bool] = mapped_column(Boolean, default=True)
+    qa_command: Mapped[str] = mapped_column(Text, default="")
+    # (integration_session_id, workspace_id) references code_sessions, like the tasks' sessions.
+    integration_session_id: Mapped[uuid.UUID | None] = mapped_column()
+    job_id: Mapped[uuid.UUID | None] = mapped_column()
+    warnings: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    qa: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    note: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["code_projects.id", "code_projects.workspace_id"],
+            ondelete="CASCADE",
+            name="code_teams_project_ws_fkey",
+        ),
+        UniqueConstraint("id", "workspace_id", name="code_teams_id_ws_key"),
+        Index("code_teams_project_updated_idx", "project_id", "updated_at"),
+    )
+
+
+class CodeTeamTask(Base):
+    """One agent's part of a coding team's goal: a role, instructions, the files it owns and the tasks it waits
+    for; its coding session, review and merge state (migration coding_04)."""
+
+    __tablename__ = "code_team_tasks"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    team_id: Mapped[uuid.UUID] = mapped_column()
+    position: Mapped[int] = mapped_column(Integer)
+    key: Mapped[str] = mapped_column(String(40))
+    role: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(300))
+    instructions: Mapped[str] = mapped_column(Text)
+    acceptance: Mapped[str] = mapped_column(Text, default="")
+    owns: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    depends_on: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    # pending | running | reviewing | approved | merging | merged | blocked | failed | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    # (session_id, workspace_id) references code_sessions; deleting the session clears session_id only.
+    session_id: Mapped[uuid.UUID | None] = mapped_column()
+    run_id: Mapped[uuid.UUID | None] = mapped_column()
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+    retries: Mapped[int] = mapped_column(Integer, default=0)
+    changed: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    violations: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    review: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    result: Mapped[str] = mapped_column(Text, default="")
+    merged_commit: Mapped[str] = mapped_column(String(64), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["team_id", "workspace_id"],
+            ["code_teams.id", "code_teams.workspace_id"],
+            ondelete="CASCADE",
+            name="code_team_tasks_team_ws_fkey",
+        ),
+        UniqueConstraint("team_id", "key", name="code_team_tasks_team_key_key"),
+        Index("code_team_tasks_team_idx", "team_id", "position"),
     )
 
 

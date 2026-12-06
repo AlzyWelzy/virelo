@@ -256,6 +256,10 @@ Coding sessions (an agent on its own branch and worktree) are under `/code/proje
 `/archive`, `/unarchive`). Project variables are under `/code/projects/{id}/env`. Every project route takes
 `?session=<id>` to work on a session's worktree. See [CODING_SESSIONS.md](CODING_SESSIONS.md#api).
 
+Coding teams (several agents on one goal) are under `/code/projects/{id}/teams` and `/code/teams/{id}`
+(`/tasks`, `/start`, `/cancel`, `/qa`, `/tasks/{key}/retry`, `/tasks/{key}/approve`). See
+[CODING_TEAMS.md](CODING_TEAMS.md#api).
+
 Background processes are under `/code/projects/{id}/processes` (`/{pid}/log`, `/{pid}/stop`), listening ports
 at `/code/projects/{id}/ports`, and previews at `POST /code/projects/{id}/forward` (check and audit) and the
 WebSocket `/code/projects/{id}/forward?port=` (one TCP connection to that port in the sandbox; an API key or a

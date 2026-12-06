@@ -24,7 +24,7 @@ with workflow.unsafe.imports_passed_through():
 
     from virelo.db import db_session
     from virelo.db.models import Job, RunStatus
-    from virelo.jobs.base import _ENDING_WORKSPACE, KINDS, JobContext, JobFailed
+    from virelo.jobs.base import _ENDING_JOB, _ENDING_WORKSPACE, KINDS, JobContext, JobFailed
     from virelo.services.events import emit_event
 
 
@@ -151,11 +151,13 @@ async def job_end(end: JobEnd) -> None:
     kind = KINDS.get(kind_name)
     if end.status != "succeeded" and kind and kind.on_unsuccessful:
         token = _ENDING_WORKSPACE.set(ws_id)  # hooks check their row is in this workspace
+        job_token = _ENDING_JOB.set(uuid.UUID(end.job_id))
         try:
             await kind.on_unsuccessful(kind.input_model.model_validate(raw_input), end.status, end.error)
         except Exception:  # cleanup must never make recording the outcome fail
             activity.logger.exception("on_unsuccessful hook failed for job %s", end.job_id)
         finally:
+            _ENDING_JOB.reset(job_token)
             _ENDING_WORKSPACE.reset(token)
 
 

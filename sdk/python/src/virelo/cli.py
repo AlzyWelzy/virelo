@@ -17,7 +17,7 @@ import typer
 
 from virelo._core import VireloError, config_path, load_config, normalise_base_url, save_config
 from virelo.client import Client
-from virelo.models import Process
+from virelo.models import Process, Team
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Virelo from the command line.")
 jobs_app = typer.Typer(no_args_is_help=True, help="Background jobs.")
@@ -32,6 +32,11 @@ process_app = typer.Typer(
     no_args_is_help=True, help="Background processes of a coding project: dev servers, watchers (docs/PREVIEWS.md)."
 )
 app.add_typer(process_app, name="process")
+team_app = typer.Typer(
+    no_args_is_help=True,
+    help="Coding teams: several agents on one goal, each task reviewed and merged (docs/CODING_TEAMS.md).",
+)
+app.add_typer(team_app, name="team")
 
 JsonOpt = Annotated[bool, typer.Option("--json", help="Print JSON instead of a table.")]
 WsOpt = Annotated[str | None, typer.Option("--workspace", "-w", help="Workspace id (default: your first).")]
@@ -1020,6 +1025,219 @@ def preview(
         asyncio.run(main())
     except KeyboardInterrupt:
         info(f"Stopped ({fwd.total} connections).")
+
+
+# ---------------------------------------------------------------------------- coding teams
+
+TeamArg = Annotated[str, typer.Argument(help="Team id (see `virelo team list PROJECT`).")]
+TaskArg = Annotated[str, typer.Argument(help="The task's key (see `virelo team show TEAM`).")]
+
+
+def _counts(counts: dict[str, int]) -> str:
+    return ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no tasks"
+
+
+def _show_team(t: Team) -> None:
+    typer.secho(t.title, bold=True)
+    typer.echo(f"id            {t.id}\nproject       {t.project_id}")
+    typer.echo(f"branch        {t.branch} (from {t.base_branch}{' at ' + t.base_commit[:12] if t.base_commit else ''})")
+    typer.echo(f"status        {t.status}" + (f": {t.error}" if t.error else ""))
+    if t.note:
+        typer.echo(f"note          {t.note}")
+    if t.integration_session_id:
+        typer.echo(f"integration   session {t.integration_session_id}")
+    for w in t.warnings:
+        typer.secho(f"warning       {w}", fg="yellow")
+    tasks = t.tasks
+    if tasks:
+        typer.echo()
+        table(
+            [
+                [
+                    x.key,
+                    x.role,
+                    x.status + (f" (round {x.rounds})" if x.rounds else ""),
+                    ", ".join(x.depends_on),
+                    x.title[:50],
+                ]
+                for x in tasks
+            ],
+            ["TASK", "ROLE", "STATUS", "WAITS FOR", "TITLE"],
+        )
+        for x in tasks:
+            if x.error:
+                typer.secho(f"{x.key}: {x.error}", fg="red", err=True)
+    if t.qa:
+        verdict = "passed" if t.qa.get("passed") else ("running" if t.qa.get("status") == "running" else "did not pass")
+        typer.echo(f"\nQA            {verdict}")
+        cmd = t.qa.get("command")
+        if isinstance(cmd, dict):
+            typer.echo(f"QA command    {cmd.get('command')}: exit {cmd.get('exit_code')}")
+
+
+def _read_tasks(path: str) -> list[dict[str, Any]]:
+    """Tasks from a JSON file (`-` for stdin): a list, or an object with a "tasks" list."""
+    text = sys.stdin.read() if path == "-" else Path(path).read_text()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        fail(f"{path}: not JSON ({e})")
+    tasks = data.get("tasks") if isinstance(data, dict) else data
+    if not isinstance(tasks, list):
+        fail(f'{path}: give a list of tasks, or an object with a "tasks" list.')
+    return tasks
+
+
+def _wait_team(c: Client, team_id: str) -> Team:
+    seen: dict[str, str] = {}
+
+    def update(t: Team) -> None:
+        if seen.get("") != t.status:
+            info(f"team {t.status}")
+            seen[""] = t.status
+        for x in t.tasks:
+            if seen.get(x.key) != x.status:
+                info(f"  {x.key}: {x.status}" + (f" ({x.error})" if x.error else ""))
+                seen[x.key] = x.status
+
+    return c.coding.wait_team(team_id, timeout=24 * 3600, poll_interval=5, on_update=update)
+
+
+@team_app.command("new")
+def team_new(
+    project: ProjectArg,
+    title: Annotated[str, typer.Argument(help="A short name for the team's work.")],
+    goal: Annotated[
+        str | None, typer.Option("--goal", "-g", help="What the team should achieve (or on stdin).")
+    ] = None,
+    tasks_file: Annotated[
+        str | None, typer.Option("--tasks", help="JSON file with the tasks (`-` for stdin); default: planned.")
+    ] = None,
+    base: Annotated[str | None, typer.Option("--base", help="Branch to start from (default: the checkout's).")] = None,
+    parallel: Annotated[int, typer.Option("--parallel", min=1, max=4, help="Agents at work at once.")] = 2,
+    review: Annotated[bool, typer.Option(help="Have each task's changes reviewed before merging.")] = True,
+    qa_command: Annotated[str, typer.Option("--qa-command", help="A command QA runs, e.g. the tests.")] = "",
+    start: Annotated[bool, typer.Option(help="Start at once; --no-start: plan and wait for `team start`.")] = True,
+    wait: Annotated[bool, typer.Option(help="Follow the team until it stops.")] = False,
+    as_json: JsonOpt = False,
+) -> None:
+    """Start a team on a goal; without --tasks a planner splits the goal into tasks."""
+    text = (goal or "").strip()
+    if not text and tasks_file != "-" and not sys.stdin.isatty():
+        text = sys.stdin.read().strip()
+    if not text:
+        fail("Give the goal with --goal (or on stdin).")
+    tasks = _read_tasks(tasks_file) if tasks_file else None
+    c = client()
+    t = run(
+        lambda: c.coding.create_team(
+            project, title, text, tasks=tasks, base_branch=base, max_parallel=parallel, review=review,
+            qa_command=qa_command, start=start,
+        )
+    )  # fmt: skip
+    if wait:
+        t = run(lambda: _wait_team(c, t.id))
+    if as_json:
+        print_json(t)
+    else:
+        info(f"team {t.id} on branch {t.branch} ({t.status})")
+        if wait:
+            _show_team(t)
+
+
+@team_app.command("list")
+def team_list(project: ProjectArg, limit: int = 50, as_json: JsonOpt = False) -> None:
+    """List a project's teams, most recently changed first."""
+    rows = run(lambda: client().coding.teams(project, limit=limit))
+    if as_json:
+        print_json(rows)
+        return
+    table(
+        [[t.id, t.title[:40], t.status, _counts(t.task_counts), (t.updated_at or "")[:19]] for t in rows],
+        ["ID", "TITLE", "STATUS", "TASKS", "UPDATED"],
+    )
+
+
+@team_app.command("show")
+def team_show(team: TeamArg, as_json: JsonOpt = False) -> None:
+    """Show a team, its tasks and its QA result."""
+    t = run(lambda: client().coding.team(team))
+    print_json(t) if as_json else _show_team(t)
+
+
+@team_app.command("plan")
+def team_plan(
+    team: TeamArg,
+    tasks_file: Annotated[str, typer.Argument(help="JSON file with the tasks (`-` for stdin).")],
+    as_json: JsonOpt = False,
+) -> None:
+    """Replace the plan of a team that has not started."""
+    tasks = _read_tasks(tasks_file)
+    t = run(lambda: client().coding.set_team_tasks(team, tasks))
+    print_json(t) if as_json else _show_team(t)
+
+
+@team_app.command("start")
+def team_start(team: TeamArg, wait: Annotated[bool, typer.Option(help="Follow it until it stops.")] = False) -> None:
+    """Start a planned team, or carry on with one that needs attention."""
+    c = client()
+    t = run(lambda: c.coding.start_team(team))
+    info(f"team {t.id}: {t.status}")
+    if wait:
+        _show_team(run(lambda: _wait_team(c, team)))
+
+
+@team_app.command("watch")
+def team_watch(team: TeamArg) -> None:
+    """Follow a team until it stops working; exit 1 unless it is done."""
+    t = run(lambda: _wait_team(client(), team))
+    _show_team(t)
+    if t.status != "done":
+        raise typer.Exit(1)
+
+
+@team_app.command("cancel")
+def team_cancel(team: TeamArg) -> None:
+    """Stop the team, its agents and its unfinished tasks (branches and sessions stay)."""
+    t = run(lambda: client().coding.cancel_team(team))
+    typer.echo(f"Team {t.id}: {t.status}.")
+
+
+@team_app.command("retry")
+def team_retry(
+    team: TeamArg,
+    task: TaskArg,
+    instructions: Annotated[
+        str | None, typer.Option("--instructions", "-i", help="Added to the task's instructions.")
+    ] = None,
+    start: Annotated[bool, typer.Option(help="Carry on with the team at once.")] = True,
+) -> None:
+    """Run a failed, blocked or cancelled task again, in a new session."""
+    t = run(lambda: client().coding.retry_task(team, task, instructions=instructions, start=start))
+    typer.echo(f"Task {task} will run again; team {t.status}.")
+
+
+@team_app.command("approve")
+def team_approve(
+    team: TeamArg, task: TaskArg, start: Annotated[bool, typer.Option(help="Carry on with the team at once.")] = True
+) -> None:
+    """Approve a failed task's changes yourself: the team merges them as they are."""
+    t = run(lambda: client().coding.approve_task(team, task, start=start))
+    typer.echo(f"Task {task} approved; team {t.status}.")
+
+
+@team_app.command("qa")
+def team_qa(team: TeamArg) -> None:
+    """Run QA again once every task is merged."""
+    t = run(lambda: client().coding.rerun_team_qa(team))
+    typer.echo(f"QA runs again; team {t.status}.")
+
+
+@team_app.command("delete")
+def team_delete(team: TeamArg) -> None:
+    """Delete a team that is not at work (its sessions and branches stay)."""
+    run(lambda: client().coding.delete_team(team))
+    typer.echo("Deleted.")
 
 
 @app.command("config-path", hidden=True)
