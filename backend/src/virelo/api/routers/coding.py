@@ -1075,7 +1075,7 @@ async def terminal(
             target_id=proj.id,
             workspace_id=proj.workspace_id,
             ip=client_ip(ws),  # type: ignore[arg-type]
-            **({"session": str(session)} if session else {}),
+            **({"coding_session": str(session)} if session else {}),
         )
     try:
         t = await _target(proj, p, session)
