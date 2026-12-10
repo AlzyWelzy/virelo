@@ -47,6 +47,9 @@ def test_stale_queued_model_is_reset_on_sync(owner_db):  # noqa: F811
     admin = _admin(owner_db)
     models = admin.get("/api/admin/models", params={"sync": "true"}).json()
     candidates = [m for m in models if m["status"] in ("available", "failed")]
+    # On a server with every model installed, borrow the upscaler for a moment (put back below): its files stay,
+    # so the sync may also find it installed again.
+    candidates = candidates or [m for m in models if m["status"] == "installed" and m["task"] == "upscale"]
     assert candidates, models
     target = candidates[0]
     with owner_db.begin() as c:
