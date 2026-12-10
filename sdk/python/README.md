@@ -168,7 +168,7 @@ virelo connect codex                    # configure a tool: claude, codex, vscod
 virelo disconnect codex                 # undo it (backups are kept); `virelo disconnect` removes both keys
 virelo models                           # the aliases your key can use
 virelo model use virelo-reasoner        # the default model for tools and `virelo acp`
-virelo acp                              # coding agent for editors that speak ACP (docs/ACP.md)
+virelo acp                              # coding agent for editors that speak ACP (docs/ACP_INTEGRATION.md)
 virelo connect --print-key              # the saved key, for tools that ask a command for it
 virelo sessions                         # coding sessions across the workspace's projects
 virelo resume SESSION                   # continue one; `virelo cancel ID` stops a turn, team, job or chat turn

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """`virelo acp`: a coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim
-and Emacs plugins, ...). docs/ACP.md.
+and Emacs plugins, ...). docs/ACP_INTEGRATION.md.
 
 The editor starts this process and talks JSON-RPC 2.0 to it over stdin/stdout, one message per line. The agent
 runs on the developer's machine: it reads and edits files in the project and runs commands there, through the
@@ -694,8 +694,10 @@ def _diff(p: Path, old: str | None, new: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------- entry point
 
 
-def serve(base_url: str | None, api_key: str | None, model: str) -> None:
-    """Run the agent on stdin/stdout until the editor closes stdin."""
+def serve(base_url: str | None, api_key: str | None, model: str, *, remote: bool = False,
+          project: str | None = None) -> None:  # fmt: skip
+    """Run the agent on stdin/stdout until the editor closes stdin. With `remote`, run the bridge to coding
+    sessions on the server instead (acp_remote.py); base_url and api_key are then the account's."""
     out = sys.stdout.buffer
 
     def send(data: bytes) -> None:
@@ -707,7 +709,24 @@ def serve(base_url: str | None, api_key: str | None, model: str) -> None:
     async def main() -> None:
         loop = asyncio.get_running_loop()
         conn = Connection(send)
-        agent = Agent(conn, base_url, api_key, model)
+        agent: Any
+        if remote:
+            from virelo._core import VireloError
+            from virelo.acp_remote import RemoteAgent
+            from virelo.aio import AsyncClient
+
+            client: AsyncClient | None = None
+            error = ""
+            try:
+                client = AsyncClient(base_url, api_key)
+                if not client.api_key:
+                    await client.aclose()
+                    client, error = None, "Not signed in: run `virelo login` in a terminal first."
+            except VireloError as e:
+                error = f"{e} Run `virelo login` in a terminal first."
+            agent = RemoteAgent(conn, client, project, error)
+        else:
+            agent = Agent(conn, base_url, api_key, model)
         done = asyncio.Event()
 
         def reader() -> None:  # a thread: works the same for pipes on every platform

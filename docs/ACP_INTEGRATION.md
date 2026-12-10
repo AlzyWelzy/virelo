@@ -1,9 +1,19 @@
 # Coding agent for editors (Agent Client Protocol)
 
 `virelo acp` is a coding agent that editors speaking the [Agent Client Protocol](https://agentclientprotocol.com)
-(ACP) can start: Zed, JetBrains IDEs, Neovim (CodeCompanion) and Emacs (agent-shell). It runs on your computer
-and works in the project you have open. It reads and searches files, edits them, and runs commands there. The
-model runs on your Virelo server and is reached through the [model gateway](MODEL_GATEWAY.md).
+(ACP) can start: Zed, JetBrains IDEs, Neovim (CodeCompanion) and Emacs (agent-shell). It works in one of two
+ways:
+
+| | `virelo acp` (local) | `virelo acp --remote` |
+| --- | --- | --- |
+| Where the agent works | the project open on your computer | a [coding session](CODING_SESSIONS.md) of the project on the Virelo server, on its own branch |
+| What runs on your computer | the agent's tool loop (reading, editing, commands) | only a relay: ACP messages in, Virelo API calls out |
+| Key | a **Models only** key (`virelo connect`) | your account key (`virelo login`) |
+| Sessions | last as long as the editor's agent process | kept on the server: list, load and continue them later, from any device |
+| Your local files | edited, with your permission | not changed; you see what each turn changed on the branch |
+
+In both, the model runs on your Virelo server. ACP is how the editor talks to the agent; it is not a model API
+(tools that only need a model use the [model gateway](MODEL_GATEWAY.md)).
 
 ## Set up
 
@@ -93,6 +103,34 @@ adapter whose command is `{ "virelo", "acp" }`. Follow that page's custom-adapte
   usable.
 - Sessions live as long as the agent process. Reloading an earlier session is not supported.
 
+## Working on the server (`--remote`)
+
+`virelo acp --remote` gives the editor Virelo's server-side coding agent, the one in the web IDE's coding
+sessions, with the project's code index, sandbox and specialists. The command on your computer only relays
+messages, authenticated with the account key from `virelo login`. No model, agent or tool runs locally.
+
+```json
+{ "agent_servers": { "Virelo (server)": { "type": "custom", "command": "virelo", "args": ["acp", "--remote"], "env": {} } } }
+```
+
+(Zed's `settings.json`; JetBrains and the others take the same command and arguments.)
+
+- **Which project.** The folder the editor opens decides it: the project whose GitHub repository is the
+  folder's `origin` remote, else a project with the folder's name. Otherwise name one:
+  `"args": ["acp", "--remote", "--project", "shop"]`.
+- **Sessions are coding sessions.** A new editor thread starts a coding session on a new branch, named after
+  your first message; its ACP session id is the coding session's id. The editor can list a project's
+  sessions, load one (its conversation is replayed) or resume one. The same sessions are in the web IDE and
+  `virelo session`. Closing a thread in the editor only stops following it.
+- **While a turn runs**, the editor shows the agent's thinking and answer as they stream, each tool call with
+  its kind and file, and each task handed to a specialist as a plan entry.
+- **Your files stay as they are.** The agent edits and commits in the session's worktree on the server. At
+  the end of each turn the editor gets one *edit* entry with the files that turn changed on the branch and the
+  diff. Pull the branch, or merge it from the web IDE, to use the work.
+- **Cancel** stops the turn on the server. Loading a session whose turn is still running follows that turn.
+- **Not passed on:** the editor's MCP servers (the agent says so in its first answer), the editor's file
+  system and terminal, and modes. The server's own limits apply ([CODING_SESSIONS.md](CODING_SESSIONS.md)).
+
 ## Usage and limits
 
 Each model request goes through the gateway. It counts toward your daily allowance and the key's own limits,
@@ -113,5 +151,10 @@ the server's message in the editor.
   - cancellation, and the error messages.
 - `sdk/python/tests/test_acp_live.py`, run against a live server with gpt-oss-20b behind `virelo-coder`: the
   agent fixed a bug in a small project, ran its test through the permission flow and reported the result.
+- `sdk/python/tests/test_acp_remote.py`: the same library drives `virelo acp --remote` against a fake Virelo
+  API: the capabilities (load, list, resume, close); the project found by git remote, folder name and
+  `--project`; a turn streamed as thoughts, text, tool calls and plan entries; the turn's changes reported as
+  one edit; the session renamed after the first prompt; list, load with replay, resume without replay, close;
+  cancellation, a failed turn, MCP servers declined, an unknown project, and a missing or refused key.
 - Not yet tested inside each editor's own user interface. [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md)
   records which clients have been tried.
