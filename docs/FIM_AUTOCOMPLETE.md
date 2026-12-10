@@ -3,9 +3,9 @@
 Editors can ask Virelo to complete code at the cursor: `POST /v1/ide/completions` on the
 [model gateway](MODEL_GATEWAY.md#autocomplete-post-v1idecompletions), under the model alias
 `virelo-autocomplete`. The [VS Code extension](VS_CODE_EXTENSION.md) uses it. A small code model trained for
-fill-in-the-middle answers, served by its own vLLM server (`coder`) on GPU 0 next to the chat model.
+fill-in-the-middle answers, served by its own vLLM server (`coder`) on the second GPU, next to the embedding, speech and media services.
 
-It is optional, because it takes memory from the chat model.
+It is optional, because it takes memory that image and video generation could use.
 
 ## Turn it on
 
@@ -13,24 +13,27 @@ It is optional, because it takes memory from the chat model.
 sudo ./install.sh --autocomplete      # remembered by update.sh; undo with --no-autocomplete
 ```
 
-This needs two GPUs: GPU 0 then holds both language models, and GPU 1 keeps the embedding, speech and media
-services. The installer:
+This needs two GPUs: GPU 0 keeps the chat model to itself, and the autocomplete model runs on the second GPU
+(`VIRELO_MEDIA_GPU`, written as `VIRELO_CODER_GPU`) with the embedding, speech and media services. The
+installer:
 
 1. writes `/srv/virelo/config/coder.env` (the model and its memory);
 2. adds the `autocomplete` compose profile;
 3. downloads the model (about 3 GB);
-4. gives the chat model a smaller share of GPU 0 (`VIRELO_LLM_GPU_MEMORY` in `llm.env`, see below);
+4. has ComfyUI keep the model's memory free on that GPU (`COMFYUI_RESERVE_VRAM`, see below);
 5. starts the `coder` service after the chat model is up.
 
 `virelo-autocomplete` shows as available in `GET /v1/models` once the server answers. `--no-autocomplete`
-stops and removes the `coder` container and gives the chat model its full share again.
+stops and removes the `coder` container and gives ComfyUI that memory back.
 
 ## The model: Qwen2.5-Coder-1.5B, FP8
 
-The model has to fit on GPU 0 beside gpt-oss-20b with the chat model's 64K context. On a 24 GB L4, the chat
-model needs at least 15.6 GiB for weights and working memory, plus 1.9 GiB for one 64K-token request. That leaves
+The benchmark below picked a model small enough to fit on GPU 0 beside gpt-oss-20b with the chat model's 64K
+context, which was the first plan. On a 24 GB L4, the chat model needs at least 15.6 GiB for weights and working memory, plus 1.9 GiB for one 64K-token request. That leaves
 about 4 GiB for the autocomplete server in total: weights, KV cache, CUDA graphs and context. Only
-free-licensed base models trained for fill-in-the-middle were considered.
+free-licensed base models trained for fill-in-the-middle were considered. Deployed that way, it did not start:
+the chat model's process uses about 0.75 GiB more than its share, so only 2.6 GiB was free. It now runs on the
+second GPU (see Memory).
 
 Benchmark, run on the reference server (one L4, vLLM 0.34, the gateway's own prompt builder, temperature 0):
 
@@ -53,28 +56,22 @@ FP8 weights, quantised by vLLM when it loads the model, were as accurate as BF16
 need half the memory. The larger models do not fit beside the chat model on a 24 GB card. With one GPU free for
 them, they could be used by changing `coder.env` (below). Their quality was not measured on this server.
 
-## Memory on GPU 0
+## Memory
 
 The `coder` server's KV cache is set in bytes: `VIRELO_CODER_KV_BYTES`, 512 MiB, about 18,700 tokens, enough for
 16 requests at once of up to 8,192 tokens. Its whole footprint, measured at 2.7 GiB, is recorded as
-`VIRELO_CODER_VRAM_GB=3.0` with some margin. The installer gives the chat model what is left:
+`VIRELO_CODER_VRAM_GB=3.0` with some margin.
 
-```
-chat share = (GPU memory - coder - 0.3 GiB) / GPU memory     # 0.85 on an L4, capped at 0.90
-```
+It runs on the second GPU. ComfyUI loads image and video models there on demand and keeps
+`COMFYUI_RESERVE_VRAM` GB free for the other services. The installer raises that from 8 to 8 plus the
+autocomplete model's need, rounded up: 11 GB. The chat model keeps its full share of GPU 0 (0.90).
 
-| On a 24 GB L4 | Without autocomplete | With autocomplete |
-| --- | --- | --- |
-| Chat KV cache | 4.95 GiB: 173,000 tokens | about 3.2 GiB: 2.6× fewer long requests at once, still 64K each |
-| Chat speed, 1 request (256 tokens) | 59.4 tokens/s | measured after deployment (below) |
-| Chat speed, 4 at once | 149 tokens/s in total | measured after deployment (below) |
-
-Measured on the reference server with `virelo-cli models bench`. A hand-set `VIRELO_LLM_GPU_MEMORY` is kept
-as it is (the installer says so).
+A hand-set `VIRELO_LLM_GPU_MEMORY`, `VIRELO_CODER_GPU` or `COMFYUI_RESERVE_VRAM` is kept as it is (the
+installer says so).
 
 ## Switching models
 
-Edit `/srv/virelo/config/coder.env`, then run `sudo ./install.sh` to re-plan GPU 0 and restart:
+Edit `/srv/virelo/config/coder.env`, then run `sudo ./install.sh` to re-plan the GPUs and restart:
 
 ```sh
 VIRELO_CODER_REPO=Qwen/Qwen2.5-Coder-7B          # downloaded by the installer

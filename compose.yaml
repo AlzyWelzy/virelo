@@ -315,7 +315,7 @@ services:
     logging: *logging
 
   # Inline code completion (fill-in-the-middle), optional: sudo ./install.sh --autocomplete adds the profile
-  # and writes coder.env. It shares GPU 0 with the chat model, whose share install.sh lowers to make room
+  # and writes coder.env. It runs on the media GPU (VIRELO_CODER_GPU), where ComfyUI keeps room for it
   # (docs/FIM_AUTOCOMPLETE.md). Only the model gateway calls it.
   coder:
     profiles: [autocomplete]
@@ -336,7 +336,7 @@ services:
       - ./infrastructure/inference/coder-entrypoint.sh:/virelo/coder-entrypoint.sh:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/config/coder.env:/virelo/coder.env:ro
     ipc: host
-    devices: ["nvidia.com/gpu=${VIRELO_CODER_GPU:-0}"]
+    devices: ["nvidia.com/gpu=${VIRELO_CODER_GPU:-1}"]
     networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)\""]

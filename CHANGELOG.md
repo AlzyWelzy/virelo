@@ -21,6 +21,12 @@ version they lead to.
   (`VIRELO_GATEWAY_BAD_KEY_LIMIT`, 30 a minute), and its key cache now drops its oldest entries when full
   instead of emptying.
 - Only `Bearer vk_...` headers skip the cross-site (Origin) check, on the API and the terminal WebSocket.
+### Fixed
+
+- Autocomplete: the `coder` model now runs on the second GPU, next to the media services, and ComfyUI keeps
+  its memory free there (`COMFYUI_RESERVE_VRAM` 8 → 11 GB on an L4). On GPU 0 it did not start: the chat
+  model's process uses ~0.75 GiB more than its 0.85 share, leaving 2.6 of the 3.3 GiB it needs. The chat
+  model gets its full 0.90 share of GPU 0 back.
 
 ### Docs
 
