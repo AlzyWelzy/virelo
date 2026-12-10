@@ -49,7 +49,7 @@ def test_configure_verifies_and_saves(wired, tmp_path):
     from virelo._core import config_path
 
     cfg = json.loads(config_path().read_text())
-    assert cfg == {"base_url": "https://virelo.test", "api_key": "vk_saved"}
+    assert cfg == {"base_url": "https://virelo.test", "api_key": "vk_saved", "api_key_store": "file"}
     r = runner.invoke(cli.app, ["configure", "--base-url", BASE, "--api-key", "nope", "--no-verify"])
     assert r.exit_code == 1 and "start with vk_" in r.output
 

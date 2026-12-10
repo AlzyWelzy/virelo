@@ -11,11 +11,12 @@ You need a **Models only** API key (Settings → API keys) and Virelo's command 
 virelo connect https://virelo.example.org
 ```
 
-Then let `virelo setup` write each tool's configuration:
+Then let `virelo connect TOOL` (or `virelo setup TOOL`, the same) write each tool's configuration:
 
 ```sh
-virelo setup codex            # or claude-code, opencode, kilo, continue, cline, qwen-code, aider, openhands
-virelo setup codex --print    # show what it would write, change nothing
+virelo connect codex          # or claude, opencode, kilo, continue, cline, qwen-code, aider, openhands, vscode, roo
+virelo connect codex --print  # show what it would write, change nothing
+virelo disconnect codex       # undo it; backups are kept
 ```
 
 It backs up a file before changing it (`<name>.virelo-backup-<time>`), changes only Virelo's part of it, and
@@ -24,7 +25,8 @@ never writes the key into another tool's files: tools that can run a command for
 fills the variable from the keychain. For those, start the tool from a shell where you ran
 `eval "$(virelo setup TOOL --env)"`.
 
-`virelo-coder` is the model for agents (`--model` picks another alias; `GET /v1/models` lists them, see
+`virelo-coder` is the model for agents (`--model` picks another alias, `virelo model use ALIAS` changes the
+default, and `virelo models` lists them; see
 [MODEL_GATEWAY.md](MODEL_GATEWAY.md#model-aliases)). Below, `https://virelo.example.org` stands for your
 server and `vk_...` for a key, for those who prefer to write the configuration by hand.
 
@@ -205,8 +207,8 @@ imports it without declaring it.
 
 ## Roo Code (VS Code)
 
-Roo Code is a VS Code extension with no command line, so `virelo setup` does not configure it. Set its API
-provider in Roo Code's settings:
+Roo Code is a VS Code extension with no command line, and it keeps its settings in VS Code's extension
+storage, so `virelo connect roo` only prints these values. Set its API provider in Roo Code's settings:
 
 | Setting | Value |
 | --- | --- |

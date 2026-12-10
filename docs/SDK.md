@@ -60,15 +60,17 @@ with Client() as v:
 The `virelo` command line is in the same package:
 
 ```bash
-virelo configure                             # saves URL and key to ~/.config/virelo/config.json (mode 0600)
+virelo login https://virelo.example.org      # checks a Full API key and keeps it in the system keychain
 virelo chat "Summarise the latest uploads"   # streams the answer; without a message: interactive
 virelo upload notes.md --collection <id> --wait
 virelo search "fog signal code" -k 3
 virelo jobs list --status running
 virelo jobs wait <job-id>                    # exit code 0 only if the job succeeded
 virelo connect https://virelo.example.org    # a models key for editors, kept in the system keychain
+virelo connect claude                        # set up a coding tool or editor (docs/VIRELO_CLI.md, docs/CODING_TOOLS.md)
+virelo status                                # server, account, keys (never shown), default model, tools
+virelo test                                  # end-to-end check with a short answer from the model
 virelo acp                                   # the coding agent editors start (docs/ACP.md)
-virelo setup claude-code                     # configure a coding tool for Virelo (docs/CODING_TOOLS.md)
 virelo session new PROJECT "Fix the parser" --prompt "..."   # an agent on its own branch (docs/CODING_SESSIONS.md)
 virelo session diff SESSION                  # what it changed; also send, watch, checkpoint, restore, fork…
 virelo env set PROJECT API_TOKEN             # a project variable, typed hidden or piped on stdin
@@ -77,8 +79,9 @@ virelo preview PROJECT 3000                  # open it at http://127.0.0.1:3000;
 virelo team new PROJECT "Items" --goal "..." --wait   # several agents on one goal (docs/CODING_TEAMS.md)
 ```
 
-`--json` gives machine-readable output. See [the SDK README](../sdk/python/README.md) for every method and
-option.
+`--json` gives machine-readable output. Signing in, connecting tools, models, workspaces, `sessions`, `resume`
+and `cancel` are described in [VIRELO_CLI.md](VIRELO_CLI.md). See [the SDK README](../sdk/python/README.md) for every method
+and option.
 
 ## TypeScript SDK
 

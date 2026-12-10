@@ -11,6 +11,12 @@ version they lead to.
 
 ### Added
 
+- `virelo login`, `connect TOOL`, `disconnect`, `models`, `model use`, `status`, `test`, `workspace list|create|use`,
+  `sessions`, `resume` and `cancel` (`docs/VIRELO_CLI.md`). The account key is kept in the system keychain like the
+  models key, with the private config file as the fallback, and no command prints a key. `connect TOOL` also
+  knows `claude`, `vscode` (the variables the Virelo extension reads) and `roo` (the values for its settings
+  panel). `disconnect TOOL` undoes a tool's setup and keeps backups. The SDK client reads a key that
+  `virelo login` saved in the keychain.
 - Coding sessions (`docs/CODING_SESSIONS.md`): a coding agent on the server with its own conversation, git
   branch and worktree. Several can run at once on one project without touching each other or the project's
   checkout, and you can stop and pick one up later from any device. Each session has:

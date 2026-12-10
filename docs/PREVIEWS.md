@@ -29,7 +29,7 @@ In a session (`?session=<id>`), the panel shows the session's processes. They ru
 
 ### From the command line
 
-`pip install virelo`, then `virelo configure` (see [SDK.md](SDK.md)):
+`pip install virelo`, then `virelo login` (see [VIRELO_CLI.md](VIRELO_CLI.md)):
 
 ```bash
 virelo process start PROJECT --name web -- npm run dev -- --port 3000

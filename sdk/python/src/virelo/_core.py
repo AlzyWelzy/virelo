@@ -169,8 +169,12 @@ def resolve_settings(base_url: str | None, api_key: str | None, workspace_id: st
     cfg = load_config()
     url = base_url or os.environ.get("VIRELO_BASE_URL") or cfg.get("base_url")
     if not url:
-        raise VireloError("No Virelo URL: pass base_url=, set VIRELO_BASE_URL or run `virelo configure`.")
+        raise VireloError("No Virelo URL: pass base_url=, set VIRELO_BASE_URL or run `virelo login`.")
     key = api_key or os.environ.get("VIRELO_API_KEY") or cfg.get("api_key")
+    if not key and cfg.get("api_key_store") == "keychain":  # `virelo login` keeps it in the system keychain
+        from virelo.credentials import account_key
+
+        key = account_key(normalise_base_url(url))
     ws = workspace_id or os.environ.get("VIRELO_WORKSPACE") or cfg.get("workspace_id")
     return Settings(normalise_base_url(url), key, ws)
 

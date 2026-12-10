@@ -33,7 +33,8 @@ export VIRELO_BASE_URL=https://virelo.example.org
 export VIRELO_API_KEY=vk_...
 ```
 
-Or pass `base_url=` and `api_key=` to the client, or run `virelo configure` once.
+Or pass `base_url=` and `api_key=` to the client, or run `virelo login` once (the key is then read from the
+system keychain).
 
 ## Quick start
 
@@ -146,7 +147,10 @@ server could not be reached.
 ## Command line
 
 ```bash
-virelo configure                       # asks for the URL and key, checks them, saves ~/.config/virelo/config.json (0600)
+virelo login https://virelo.example.org     # asks for a Full API key, checks it, keeps it in the system keychain
+virelo status                           # server, account, models key (never shown), default model, tools set up
+virelo test                             # end-to-end check, with a short answer from the model
+virelo workspace create "Side project" --use
 virelo whoami
 virelo workspaces
 virelo chat "Summarise the latest uploads"      # streams the answer
@@ -160,9 +164,14 @@ virelo jobs submit knowledge.ingest --input '{"document_id": "..."}' --wait
 virelo jobs wait <job-id>               # exit code 0 only if it succeeded (3 on timeout)
 virelo connect https://virelo.example.org   # saves a "Models only" key in the system keychain
 virelo connect --status                 # tests the saved connection
+virelo connect codex                    # configure a tool: claude, codex, vscode, continue, aider, cline, roo, ...
+virelo disconnect codex                 # undo it (backups are kept); `virelo disconnect` removes both keys
+virelo models                           # the aliases your key can use
+virelo model use virelo-reasoner        # the default model for tools and `virelo acp`
 virelo acp                              # coding agent for editors that speak ACP (docs/ACP.md)
-virelo setup codex                      # configure a coding tool for Virelo (docs/CODING_TOOLS.md)
 virelo connect --print-key              # the saved key, for tools that ask a command for it
+virelo sessions                         # coding sessions across the workspace's projects
+virelo resume SESSION                   # continue one; `virelo cancel ID` stops a turn, team, job or chat turn
 virelo session new PROJECT "Fix the parser" --prompt "..."   # an agent on its own branch (docs/CODING_SESSIONS.md)
 virelo process start PROJECT -n web -- npm run dev           # a dev server in the sandbox (docs/PREVIEWS.md)
 virelo preview PROJECT 3000                                  # open it on this computer
@@ -170,7 +179,9 @@ virelo team new PROJECT "Items" --goal "..." --wait          # several agents on
 ```
 
 `--json` prints machine-readable output. Global options: `--base-url`, `--api-key`, `--workspace` (or the
-`VIRELO_*` environment variables). The config file location can be changed with `VIRELO_CONFIG`.
+`VIRELO_*` environment variables). The config file location can be changed with `VIRELO_CONFIG`. Signing in
+and connecting tools are described in [docs/VIRELO_CLI.md](../../docs/VIRELO_CLI.md). `virelo configure` still works and does
+the same as `virelo login`.
 
 ## Development
 
