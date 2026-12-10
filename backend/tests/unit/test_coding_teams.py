@@ -216,3 +216,8 @@ def test_git_helpers(repo: Path):
     assert not run(teams.worktree_clean(sb, tt["team"]))
     assert run(teams.merge_conflicts(sb, main, "team", "no-such-branch")) is None
     assert run(teams.head(sb, main, "no-such-branch")) == ""
+
+
+def test_prompts_say_to_change_the_files_with_tools():
+    assert "with your tools" in teams.review_fix_prompt("Use ints.")
+    assert "code you only show in\nyour answer is not applied" in teams.review_fix_prompt("Use ints.")
