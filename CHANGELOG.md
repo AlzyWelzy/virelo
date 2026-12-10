@@ -9,7 +9,7 @@ version they lead to.
 
 ## [Unreleased]
 
-## [0.4.0] - release candidate
+## [0.4.0] - 2026-12-10
 
 ### Added
 
@@ -506,8 +506,8 @@ First public version: milestones M1 to M7.
   Paddle), plans, subscription credits, Keycloak and a central account
   system. See [FOSS_CONVERSION_GAP_REPORT.md](FOSS_CONVERSION_GAP_REPORT.md).
 
-[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.3.0...HEAD
-[0.4.0]: https://github.com/AlzyWelzy/virelo/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.4.0
 [0.3.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.3.0
 [0.2.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.2.0
 [0.1.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.1.0
