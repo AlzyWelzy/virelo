@@ -16,14 +16,16 @@ from types import SimpleNamespace
 
 import pyotp
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from tests.unit.test_auth_flows import FakeDB, _no_audit, _request, fake_db_session
 from virelo.api import deps
 from virelo.api.routers import admin, auth, workspaces, workspaceui
+from virelo.config import get_settings
 from virelo.db.models import (
+    ApiKey,
     EmailToken,
     User,
     UserStatus,
@@ -556,3 +558,62 @@ async def test_password_change_and_totp_disable_are_rate_limited(monkeypatch):
         await auth.totp_disable(auth.CodeIn(code="123456"), _request(), p)
     assert e.value.status_code == 429
     assert keys == [f"pw-change:{u.id}", f"mfa-disable:{u.id}"]
+
+
+# ---------------------------------------------------------------------------- API keys
+
+
+async def test_changing_the_password_revokes_api_keys(monkeypatch):
+    user = SimpleNamespace(id=uuid.uuid4(), password_hash="old")
+    db = FakeDB({User: user})
+    seen: dict = {}
+
+    async def record(*a, **kw) -> None:
+        seen.update(kw)
+
+    async def no_limit(*a, **kw) -> None:
+        return None
+
+    monkeypatch.setattr(auth, "db_session", fake_db_session(db))
+    monkeypatch.setattr(auth, "audit", record)
+    monkeypatch.setattr(auth, "rate_limit", no_limit)
+    monkeypatch.setattr(auth, "verify_password", lambda h, pw: True)
+    monkeypatch.setattr(auth, "hash_password", lambda pw: "new")
+    p = deps.Principal(user=user, session=SimpleNamespace(id="s1"))  # type: ignore[arg-type]
+    out = await auth.change_password(
+        auth.ChangePasswordIn(current_password="x" * 10, new_password="Correct-horse-9"), _request(), p
+    )
+    assert out == {"ok": True, "api_keys_revoked": 0}
+    assert any(q.startswith("UPDATE api_keys SET revoked_at") for q in db.executed)
+    assert "api_keys_revoked" in seen
+
+
+async def test_an_api_key_can_revoke_only_itself(monkeypatch):
+    p = _key_principal()
+    p.api_key_id = uuid.uuid4()
+    other = SimpleNamespace(id=uuid.uuid4(), user_id=p.user.id, revoked_at=None)
+    monkeypatch.setattr(auth, "db_session", fake_db_session(FakeDB({ApiKey: other})))
+    monkeypatch.setattr(auth, "audit", _no_audit)
+    with pytest.raises(HTTPException) as e:
+        await auth.revoke_api_key(other.id, _request("DELETE"), p)
+    assert e.value.status_code == 403
+    assert other.revoked_at is None
+    own = SimpleNamespace(id=p.api_key_id, user_id=p.user.id, revoked_at=None)
+    monkeypatch.setattr(auth, "db_session", fake_db_session(FakeDB({ApiKey: own})))
+    await auth.revoke_api_key(own.id, _request("DELETE"), p)
+    assert own.revoked_at is not None
+
+
+def _origin_request(auth_header: str) -> Request:
+    headers = [(b"authorization", auth_header.encode()), (b"origin", b"https://evil.example")]
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": headers, "query_string": b""})
+
+
+def test_only_virelo_keys_skip_the_origin_check(monkeypatch):
+    monkeypatch.setenv("VIRELO_PUBLIC_URL", "https://virelo.example.org")
+    get_settings.cache_clear()
+    deps.check_origin(_origin_request("Bearer vk_abc"))
+    with pytest.raises(HTTPException) as e:
+        deps.check_origin(_origin_request("Bearer something-else"))
+    assert e.value.status_code == 403
+    get_settings.cache_clear()

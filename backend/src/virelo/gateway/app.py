@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 from virelo import __version__
+from virelo.api.deps import client_ip
 from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models_gateway import GatewayRequest
@@ -370,9 +371,9 @@ async def proxy(
     stream = False
     try:
         try:
-            key = await authenticate(request.headers)
+            key = await authenticate(request.headers, client_ip(request))
         except AuthError as e:
-            raise GatewayError(e.status, e.message, "invalid_api_key") from None
+            raise GatewayError(e.status, e.message, "invalid_api_key", e.headers) from None
         if not key.may_use_protocol(protocol):
             raise GatewayError(403, f"This key may not use the {protocol} endpoint.", "protocol_not_allowed")
         body = await _body(request)
@@ -694,10 +695,10 @@ def create_app() -> FastAPI:
 
     async def _listed(request: Request, protocol: str) -> tuple[KeyContext, list[A.Alias]] | JSONResponse:
         try:
-            key = await authenticate(request.headers)
+            key = await authenticate(request.headers, client_ip(request))
         except AuthError as e:
             return error_response(
-                protocol, GatewayError(e.status, e.message, "invalid_api_key"), uuid.uuid4().hex
+                protocol, GatewayError(e.status, e.message, "invalid_api_key", e.headers), uuid.uuid4().hex
             )
         items = sorted(
             (a for a in (await A.all_aliases()).values() if key.may_use_model(a.alias)),
@@ -774,9 +775,11 @@ def create_app() -> FastAPI:
     async def _owned_response(request: Request, response_id: str, method: str, suffix: str = ""):
         trace = uuid.uuid4().hex
         try:
-            key = await authenticate(request.headers)
+            key = await authenticate(request.headers, client_ip(request))
         except AuthError as e:
-            return error_response("openai_responses", GatewayError(e.status, e.message), trace)
+            return error_response(
+                "openai_responses", GatewayError(e.status, e.message, headers=e.headers), trace
+            )
         owner = await (await _valkey()).get(f"gw:resp:{response_id}")
         if owner != str(key.user_id):
             return error_response(
@@ -846,9 +849,9 @@ async def rerank_proxy(request: Request, to_tei) -> Response:
     m = Meter(protocol="rerank", alias="", served="")
     try:
         try:
-            key = await authenticate(request.headers)
+            key = await authenticate(request.headers, client_ip(request))
         except AuthError as e:
-            raise GatewayError(e.status, e.message, "invalid_api_key") from None
+            raise GatewayError(e.status, e.message, "invalid_api_key", e.headers) from None
         if not key.may_use_protocol("rerank"):
             raise GatewayError(403, "This key may not use the rerank endpoint.", "protocol_not_allowed")
         body = await _body(request)

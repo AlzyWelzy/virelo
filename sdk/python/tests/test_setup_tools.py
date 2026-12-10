@@ -22,7 +22,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.setenv("VIRELO_BASE_URL", URL)
-    monkeypatch.setenv("VIRELO_API_KEY", "vk_test")
+    monkeypatch.setenv("VIRELO_INFERENCE_KEY", "vk_test")
     monkeypatch.setattr(S, "key_command", lambda: ["virelo", "connect", "--print-key"])
     monkeypatch.setattr(cli, "_context_length", lambda *a: None)  # no server here
     return tmp_path
@@ -113,7 +113,7 @@ def test_env_only_and_print_change_nothing(home):
 def test_unknown_tool_and_not_connected(home, monkeypatch):
     r = runner.invoke(cli.app, ["setup", "cursor"])
     assert r.exit_code == 1 and "Unknown tool" in r.output
-    monkeypatch.delenv("VIRELO_API_KEY")
+    monkeypatch.delenv("VIRELO_INFERENCE_KEY")
     monkeypatch.delenv("VIRELO_BASE_URL")
     r = runner.invoke(cli.app, ["setup", "codex"])
     assert r.exit_code == 1 and "virelo connect" in r.output
@@ -122,3 +122,13 @@ def test_unknown_tool_and_not_connected(home, monkeypatch):
 def test_print_key(home):
     r = runner.invoke(cli.app, ["connect", "--print-key"])
     assert r.exit_code == 0 and r.output == "vk_test\n"
+
+
+def test_tools_never_get_the_account_key(home, monkeypatch):
+    # VIRELO_API_KEY is the account key: tools are not handed it.
+    monkeypatch.delenv("VIRELO_INFERENCE_KEY")
+    monkeypatch.setenv("VIRELO_API_KEY", "vk_account")
+    r = runner.invoke(cli.app, ["connect", "--print-key"])
+    assert r.exit_code == 1 and "vk_account" not in r.output and '"Models only"' in r.output
+    r = runner.invoke(cli.app, ["setup", "codex"])
+    assert r.exit_code == 1 and "Settings → API keys" in r.output

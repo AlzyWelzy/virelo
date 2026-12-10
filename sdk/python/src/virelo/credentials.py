@@ -5,9 +5,10 @@ config file, readable by the current user only.
 
 Two keys, each per server URL:
 
-- the **models key** (`virelo connect`), for coding tools and editors: looked up in VIRELO_INFERENCE_KEY (or
-  VIRELO_API_KEY), the keychain, the config file's `inference_key`, then the account key, which the model
-  gateway accepts as well;
+- the **models key** (`virelo connect`), for coding tools and editors: looked up in VIRELO_INFERENCE_KEY, the
+  keychain, then the config file's `inference_key`. The CLI's own model commands (`virelo models`, `virelo test`,
+  `virelo acp`) also fall back to VIRELO_API_KEY and the account key, which the gateway accepts as well; what is
+  handed to other tools (`virelo connect --print-key`, `virelo connect TOOL`) never does;
 - the **account key** (`virelo login`), for everything else the CLI does: looked up in VIRELO_API_KEY, the
   keychain (entry "<url> account"), then the config file's `api_key`.
 
@@ -54,11 +55,13 @@ def store(base_url: str, key: str) -> str:
     return str(path)
 
 
-def load(base_url: str | None = None) -> tuple[str | None, str | None]:
-    """(base_url, key) for the model gateway, or None for what is not configured."""
+def load(base_url: str | None = None, *, models_only: bool = False) -> tuple[str | None, str | None]:
+    """(base_url, key) for the model gateway, or None for what is not configured.
+
+    With models_only, never the account key (nor VIRELO_API_KEY): for keys handed to other programs."""
     cfg = load_config()
     url = base_url or os.environ.get("VIRELO_BASE_URL") or cfg.get("gateway_url") or cfg.get("base_url")
-    if key := os.environ.get("VIRELO_INFERENCE_KEY") or os.environ.get("VIRELO_API_KEY"):
+    if key := os.environ.get("VIRELO_INFERENCE_KEY") or (not models_only and os.environ.get("VIRELO_API_KEY")):
         return url, key
     if url and cfg.get("inference_key_store") == "keychain" and (kr := _keyring()) is not None:
         try:
@@ -66,6 +69,8 @@ def load(base_url: str | None = None) -> tuple[str | None, str | None]:
                 return url, key
         except Exception:
             pass
+    if models_only:
+        return url, cfg.get("inference_key")
     return url, cfg.get("inference_key") or account_key(url)
 
 

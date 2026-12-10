@@ -16,8 +16,10 @@ Both are created under **Settings → API keys** in Virelo ([API_KEY_SECURITY.md
 | **Full API** | `virelo login` | the CLI's own commands: sessions, teams, jobs, workspaces, chat |
 | **Models only** | `virelo connect URL` | coding tools and editors, `virelo acp`, `virelo models`, `virelo test` |
 
-You can use the account key for everything, because the model gateway accepts it too. A models-only key is the
-safer choice for tools, because it cannot reach anything else.
+Coding tools and editors are only ever given the models key: `virelo connect --print-key` and
+`virelo connect TOOL` never fall back to the account key, so a tool cannot reach your files, chats or settings.
+The CLI's own model commands (`virelo models`, `virelo test`, `virelo acp`) can use the account key when no
+models key is saved, because the model gateway accepts it too.
 
 Both keys are kept in the **system keychain**: the macOS Keychain, the Windows Credential Manager, or the
 Secret Service on a Linux desktop. Without a keychain, for example on a server with no desktop session, they go
@@ -49,7 +51,8 @@ virelo disconnect                           # remove both keys from this compute
 
 ### `virelo connect TOOL`
 
-If you are not connected yet, it first asks for the URL and a models key. Then it writes the tool's
+If no models key is saved yet, it first asks for the URL and a models key (without a terminal to ask in, it
+stops and says to run `virelo connect URL` or pass `--key`). Then it writes the tool's
 configuration, as `virelo setup TOOL` does:
 
 - It never writes the key into the tool's files.
@@ -114,7 +117,7 @@ stay as they are.
 | Server, default model, default workspace | `~/.config/virelo/config.json` (`VIRELO_CONFIG` moves it) |
 
 `VIRELO_BASE_URL`, `VIRELO_API_KEY`, `VIRELO_INFERENCE_KEY` and `VIRELO_WORKSPACE` take precedence over what is
-saved, for CI and containers.
+saved, for CI and containers. Tools are given only `VIRELO_INFERENCE_KEY`, never `VIRELO_API_KEY`.
 
 ## How it was tested
 

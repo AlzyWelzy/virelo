@@ -11,16 +11,21 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 
+from virelo.api.deps import count_hit, limit_reached
+from virelo.config import get_settings
 from virelo.db import db_session
 from virelo.db.models import ApiKey, User, UserStatus
 from virelo.security.tokens import token_hash
 
 CACHE_S = 5.0
+CACHE_MAX = 10000
+FAIL_WINDOW_S = 60
 PROTOCOLS = (
     "openai_chat",
     "openai_responses",
@@ -52,10 +57,11 @@ class KeyContext:
 
 
 class AuthError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, headers: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.headers = headers or {}
 
 
 def key_from_headers(headers) -> str | None:
@@ -65,7 +71,8 @@ def key_from_headers(headers) -> str | None:
     return (headers.get("x-api-key") or "").strip() or None
 
 
-_cache: dict[str, tuple[float, KeyContext | None, str]] = {}
+# Least recently used first, so a full cache drops its oldest entries rather than everything.
+_cache: OrderedDict[str, tuple[float, KeyContext | None, str]] = OrderedDict()
 _last_used_written: dict[uuid.UUID, float] = {}
 
 
@@ -99,24 +106,46 @@ async def _lookup(key: str) -> tuple[KeyContext | None, str]:
         )
 
 
-async def authenticate(headers) -> KeyContext:
+def _remember(digest: str, entry: tuple[float, KeyContext | None, str]) -> None:
+    _cache[digest] = entry
+    _cache.move_to_end(digest)
+    while len(_cache) > CACHE_MAX:
+        _cache.popitem(last=False)
+
+
+async def _refuse(ip: str, message: str) -> AuthError:
+    # Count wrong keys per address, so nobody can try keys at full speed.
+    if ip:
+        await count_hit(f"gw-badkey:{ip}", FAIL_WINDOW_S)
+    return AuthError(401, message)
+
+
+async def authenticate(headers, ip: str = "") -> KeyContext:
     key = key_from_headers(headers)
     if not key:
         raise AuthError(401, "Missing API key. Send 'Authorization: Bearer <key>' or 'x-api-key: <key>'.")
-    if not key.startswith("vk_") or len(key) > 200:
-        raise AuthError(401, "Invalid API key.")
     digest = token_hash(key)
     hit = _cache.get(digest)
     now = time.monotonic()
+    if hit and hit[1] is not None and now - hit[0] < CACHE_S:
+        _cache.move_to_end(digest)
+        return hit[1]
+    # Anything other than a known good key: refuse an address that already sent too many wrong ones.
+    if ip and await limit_reached(f"gw-badkey:{ip}", get_settings().gateway_bad_key_limit, FAIL_WINDOW_S):
+        raise AuthError(
+            429,
+            "Too many invalid API keys from this address. Try again shortly.",
+            {"retry-after": str(FAIL_WINDOW_S)},
+        )
+    if not key.startswith("vk_") or len(key) > 200:
+        raise await _refuse(ip, "Invalid API key.")
     if hit and now - hit[0] < CACHE_S:
         ctx, why = hit[1], hit[2]
     else:
         ctx, why = await _lookup(key)
-        _cache[digest] = (now, ctx, why)
-        if len(_cache) > 10000:
-            _cache.clear()
+        _remember(digest, (now, ctx, why))
     if ctx is None:
-        raise AuthError(401, why)
+        raise await _refuse(ip, why)
     return ctx
 
 

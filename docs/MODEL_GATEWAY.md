@@ -120,7 +120,7 @@ Errors come in the shape of the protocol that was called, so SDKs show them prop
 | 403 | the key may not use this endpoint |
 | 404 | unknown model, or one the key may not use |
 | 413 | body over `VIRELO_GATEWAY_MAX_BODY_MB` (32 MB) |
-| 429 | requests-per-minute, key tokens-per-day or account daily allowance reached (`Retry-After` is set) |
+| 429 | too many wrong keys from one address, requests-per-minute, key tokens-per-day or account daily allowance reached (`Retry-After` is set) |
 | 503 | the model server is busy (`Retry-After`) or not running |
 
 Every response carries `x-request-id`; send your own to correlate logs.
@@ -163,6 +163,7 @@ tokens, time to first token (p50, p95) and errors. Prometheus scrapes `gateway:8
 | `VIRELO_GATEWAY_SLOTS_EMBED`, `_RERANK` | 8 | to embeddings and reranking |
 | `VIRELO_GATEWAY_SLOTS_PER_USER` | 6 | slots one user may hold per model server |
 | `VIRELO_GATEWAY_MAX_BODY_MB` | 32 | largest request body |
+| `VIRELO_GATEWAY_BAD_KEY_LIMIT` | 30 | wrong API keys one address may send per minute before it gets `429` |
 | `VIRELO_GATEWAY_LOG_DAYS` | 30 | request log retention |
 | `VIRELO_CODER_BASE_URL` | `http://coder:8000/v1` | the autocomplete model server |
 

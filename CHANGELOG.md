@@ -9,6 +9,19 @@ version they lead to.
 
 ## [Unreleased]
 
+### Security
+
+- Changing your password now also revokes all your API keys, as a password reset already did; the audit entry
+  records how many.
+- An API key can revoke only itself, not its owner's other keys.
+- `virelo connect --print-key` and `virelo connect TOOL` (and `virelo setup`) never hand coding tools the
+  account key or `VIRELO_API_KEY`: they need a "Models only" key, and ask for one or say how to make one.
+- `virelo acp`'s search skips files reached through symlinks that point outside the project.
+- The model gateway answers `429` with `Retry-After` to an address that sends too many wrong API keys
+  (`VIRELO_GATEWAY_BAD_KEY_LIMIT`, 30 a minute), and its key cache now drops its oldest entries when full
+  instead of emptying.
+- Only `Bearer vk_...` headers skip the cross-site (Origin) check, on the API and the terminal WebSocket.
+
 ### Docs
 
 - Developer guides in `docs/`: OpenAI Chat Completions, OpenAI Responses and Anthropic Messages compatibility;

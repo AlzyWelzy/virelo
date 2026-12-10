@@ -201,6 +201,21 @@ async def test_paths_outside_the_project_are_refused(model: FakeModel, tmp_path:
     assert "outside the project folder" in result and "s3cret" not in result
 
 
+async def test_search_skips_symlinks_out_of_the_project(model: FakeModel, tmp_path: Path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "secret.txt").write_text("token=s3cret\n")
+    (tmp_path / "proj" / "inside.txt").write_text("token=fine\n")
+    (tmp_path / "proj" / "link.txt").symlink_to(tmp_path / "secret.txt")
+    model.script = [[("search", {"pattern": "token="})], "ok"]
+    editor = Editor()
+    async with await start(model, tmp_path, editor) as (conn, _proc):
+        await conn.initialize(protocol_version=1)
+        s = await conn.new_session(cwd=str(tmp_path / "proj"), mcp_servers=[])
+        await conn.prompt(session_id=s.session_id, prompt=[text("find tokens")])
+    result = model.requests[1]["messages"][-1]["content"]
+    assert "token=fine" in result and "s3cret" not in result
+
+
 async def test_read_only_mode_offers_no_write_tools(model: FakeModel, tmp_path: Path):
     model.script = ["Looks fine."]
     editor = Editor()

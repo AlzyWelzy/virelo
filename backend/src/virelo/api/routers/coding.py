@@ -1142,7 +1142,7 @@ async def attach_project(
 
 def _ws_origin_ok(ws: WebSocket) -> bool:
     """Cross-site WebSocket hijacking guard: browsers always send Origin; it must be this site."""
-    if ws.headers.get("authorization", "").startswith("Bearer "):
+    if ws.headers.get("authorization", "").startswith("Bearer vk_"):
         return True
     origin = ws.headers.get("origin")
     if not origin:

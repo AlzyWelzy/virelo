@@ -535,8 +535,18 @@ async def change_password(
             raise HTTPException(400, "Current password is incorrect.")
         user.password_hash = hash_password(body.new_password)
         await s.execute(delete(Session).where(Session.user_id == user.id, Session.id != p.session.id))
-        await audit(s, "auth.password_changed", actor=user.id, ip=client_ip(request))
-    return {"ok": True}
+        # Keys made with the old password may be in someone else's hands too: revoke them all.
+        revoked = (
+            await s.execute(
+                update(ApiKey)
+                .where(ApiKey.user_id == user.id, ApiKey.revoked_at.is_(None))
+                .values(revoked_at=func.now())
+            )
+        ).rowcount or 0
+        await audit(
+            s, "auth.password_changed", actor=user.id, ip=client_ip(request), api_keys_revoked=revoked
+        )
+    return {"ok": True, "api_keys_revoked": revoked}
 
 
 # ---------------------------------------------------------------------------- MFA (TOTP)
@@ -789,6 +799,9 @@ async def revoke_api_key(
         k = await s.get(ApiKey, key_id)
         if not k or k.user_id != p.user.id:
             raise HTTPException(404, "Not found")
+        # A key may revoke itself, but not the owner's other keys.
+        if p.via_api_key and p.api_key_id != k.id:
+            raise HTTPException(403, "An API key can only revoke itself; sign in to the web app.")
         if k.revoked_at is None:
             k.revoked_at = datetime.now(UTC)
             await audit(

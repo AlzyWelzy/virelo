@@ -617,6 +617,10 @@ class Agent:
                     continue
                 f = Path(dirpath) / fn
                 try:
+                    # A symlink may point outside the project: search only what is inside it.
+                    real = f.resolve()
+                    if not any(real == r or r in real.parents for r in s.roots):
+                        continue
                     if f.stat().st_size > MAX_READ_BYTES:
                         continue
                     with f.open(errors="replace") as fh:

@@ -346,7 +346,7 @@ def gw(monkeypatch):
         return httpx.Response(200, json={"model": body["model"], "choices": [{"message": {"content": "hi"}}],
                                          "usage": {"prompt_tokens": 4, "completion_tokens": 1}})  # fmt: skip
 
-    async def authenticate(headers):
+    async def authenticate(headers, ip=""):
         if headers.get("authorization") != "Bearer vk_good" and headers.get("x-api-key") != "vk_good":
             raise AuthError(401, "Invalid API key.")
         return KEY
@@ -601,3 +601,60 @@ async def test_proxy_responses_fills_reasoning_effort(gw):
     assert seen[-1]["body"]["reasoning"] == {"effort": "low"}
     await client.post("/v1/responses", headers=h, json=base)
     assert seen[-1]["body"]["reasoning"] == {"effort": "medium"}
+
+
+# ---------------------------------------------------------------------------- wrong keys
+
+
+@pytest.fixture
+def key_env(monkeypatch):
+    from virelo.gateway import keys
+
+    counts: dict[str, int] = {}
+
+    async def hit(key, window_s):
+        counts[key] = counts.get(key, 0) + 1
+        return counts[key]
+
+    async def reached(key, limit, window_s):
+        return counts.get(key, 0) >= limit
+
+    async def lookup(key):
+        if key == "vk_good":
+            return KeyContext(key_id=uuid.uuid4(), user_id=uuid.uuid4(), kind="api", is_superadmin=False), ""
+        return None, "Invalid or revoked API key."
+
+    monkeypatch.setattr(keys, "count_hit", hit)
+    monkeypatch.setattr(keys, "limit_reached", reached)
+    monkeypatch.setattr(keys, "_lookup", lookup)
+    monkeypatch.setenv("VIRELO_GATEWAY_BAD_KEY_LIMIT", "3")
+    from virelo.config import get_settings
+
+    get_settings.cache_clear()
+    keys.forget_cache()
+    yield keys
+    keys.forget_cache()
+    get_settings.cache_clear()
+
+
+async def test_too_many_wrong_keys_from_one_address_get_429(key_env):
+    for i in range(3):
+        with pytest.raises(AuthError) as e:
+            await key_env.authenticate({"authorization": f"Bearer vk_bad{i}"}, "1.2.3.4")
+        assert e.value.status == 401
+    with pytest.raises(AuthError) as e:
+        await key_env.authenticate({"authorization": "Bearer vk_good"}, "1.2.3.4")
+    assert e.value.status == 429 and e.value.headers["retry-after"] == "60"
+    # Another address is unaffected.
+    assert (await key_env.authenticate({"authorization": "Bearer vk_good"}, "5.6.7.8")).kind == "api"
+
+
+async def test_a_full_key_cache_drops_its_oldest_entries(key_env, monkeypatch):
+    monkeypatch.setattr(key_env, "CACHE_MAX", 2)
+    await key_env.authenticate({"authorization": "Bearer vk_good"}, "")
+    for i in range(2):
+        with pytest.raises(AuthError):
+            await key_env.authenticate({"authorization": f"Bearer vk_bad{i}"}, "")
+    assert len(key_env._cache) == 2
+    assert key_env.token_hash("vk_good") not in key_env._cache
+    assert key_env.token_hash("vk_bad1") in key_env._cache
