@@ -20,8 +20,19 @@ from tests.e2e.test_coding import wait_job
 from tests.e2e.test_gateway import new_key, wait_key_cache
 from tests.e2e.test_m1_flow import owner_db, reset_rate_limits, signup_and_activate  # noqa: F401  (fixtures)
 from tests.e2e.test_m2_flow import admin_client
+from virelo.config import get_settings
 
 pytestmark = pytest.mark.skipif(not os.environ.get("VIRELO_E2E_HANDOFF"), reason="run by sdk-live.sh")
+
+
+def _clear_limits() -> None:
+    """What the reset_rate_limits fixture does, between sign-ups."""
+    import redis
+
+    r = redis.from_url(get_settings().valkey_url)
+    for k in r.scan_iter("rl:*"):
+        r.delete(k)
+    r.close()
 
 
 def test_sdk_handoff(owner_db):  # noqa: F811
@@ -41,7 +52,7 @@ def test_sdk_handoff(owner_db):  # noqa: F811
     # gateway-load.sh asks for more users, each with a models-only key, to load the gateway as several people.
     load_keys = [models_key]
     for i in range(int(os.environ.get("VIRELO_E2E_HANDOFF_USERS", "1")) - 1):
-        reset_rate_limits()  # sign-ups are limited per address, and every test sign-up comes from one
+        _clear_limits()  # sign-ups are limited per address, and every test sign-up comes from one
         _, other = signup_and_activate(owner_db, admin, f"load{i}")
         load_keys.append(new_key(other, name="gateway-load", kind="inference"))
     wait_key_cache()
