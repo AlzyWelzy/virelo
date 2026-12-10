@@ -208,11 +208,17 @@ def _views(tasks: list[CodeTeamTask]) -> dict[str, teams.TaskView]:
     }
 
 
-def _task_text(t: CodeTeamTask) -> str:
-    return (
+def _task_text(t: CodeTeamTask, views: dict | None = None) -> str:
+    text = (
         f"Task {t.key} ({t.role}): {t.title}\n\n{t.instructions}\n\nDone when: {t.acceptance or '(not stated)'}"
         f"\n\nFiles it owns: {', '.join(t.owns)}"
     )
+    deps = [views[d] for d in t.depends_on if views and d in views]
+    if deps:  # their code is already on this branch but not in the diff
+        text += "\n\nAlready merged before it (not in the diff; what their agents reported):\n" + "\n".join(
+            f"- {d.key}: {d.title}. {teams.clip(d.result or 'no summary', 1500)}" for d in deps
+        )
+    return text
 
 
 # ---------------------------------------------------------------------------- the step
@@ -522,7 +528,7 @@ async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, id
     await _update_task(uid, t.id, status="reviewing", changed=changed, violations=restored, result=result)
     diff, truncated = await teams.diff_text(sb, tt, cs.base_commit)
     try:
-        verdict = await reviewer(task=_task_text(t), diff=diff, truncated=truncated, summary=result)
+        verdict = await reviewer(task=_task_text(t, views), diff=diff, truncated=truncated, summary=result)
     except Exception as e:  # the model is down or gave no valid answer: try again on the next step
         log.warning("team %s task %s: review failed: %s", team.id, t.key, e)
         return
