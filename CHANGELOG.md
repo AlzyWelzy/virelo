@@ -9,66 +9,7 @@ version they lead to.
 
 ## [Unreleased]
 
-### Fixed
-
-- `virelo test` tries the chat request again (up to 3 times) when the connection to the gateway never opened, for example a TLS handshake timeout, and reads the model list through the same retrying helper as the other commands.
-
-- Coding teams: a task whose branch has no changes is asked once to make them with its tools before it is
-  taken as needing no change. In a live run an agent answered with the code instead of writing it, and the
-  task was merged empty.
-
-### Fixed
-
-- Coding teams: the reviewer of a task that waited for others is told what those tasks merged (their agents'
-  summaries), and is told it cannot open files and must decide from what it has. In a live run a reviewer
-  refused a correct task with "We need to inspect app/mathutil.py", the file an earlier task had merged.
-
-### Changed
-
-- Coding teams: task and review prompts tell the agent to change the files itself with its tools. In a live
-  run an agent answered a review with file contents for someone else to paste, and the task failed.
-
-### Security
-
-- Changing your password now also revokes all your API keys, as a password reset already did; the audit entry
-  records how many.
-- An API key can revoke only itself, not its owner's other keys.
-- `virelo connect --print-key` and `virelo connect TOOL` (and `virelo setup`) never hand coding tools the
-  account key or `VIRELO_API_KEY`: they need a "Models only" key, and ask for one or say how to make one.
-- `virelo acp`'s search skips files reached through symlinks that point outside the project.
-- The model gateway answers `429` with `Retry-After` to an address that sends too many wrong API keys
-  (`VIRELO_GATEWAY_BAD_KEY_LIMIT`, 30 a minute), and its key cache now drops its oldest entries when full
-  instead of emptying.
-- Only `Bearer vk_...` headers skip the cross-site (Origin) check, on the API and the terminal WebSocket.
-### Fixed
-
-- Autocomplete: the `coder` model now runs on the second GPU, next to the media services, and ComfyUI keeps
-  its memory free there (`COMFYUI_RESERVE_VRAM` 8 → 11 GB on an L4). On GPU 0 it did not start: the chat
-  model's process uses ~0.75 GiB more than its 0.85 share, leaving 2.6 of the 3.3 GiB it needs. The chat
-  model gets its full 0.90 share of GPU 0 back.
-### Fixed
-
-- Coding teams: a QA run that stopped before its verdict, while the QA command passed, is checked again instead
-  of being sent to "fix" a working branch; a QA fix round that breaks a command which passed before it is
-  undone (`coding.team.qa.undo`).
-### Fixed
-
-- `virelo connect`/`setup`: the model list is fetched up to three times when a request times out. A stalled
-  request on the public route made `virelo setup openhands` fail in the live client tests.
-### Fixed
-
-- Coding agents' `apply_patch`: a patch whose paths carry `a/` and `b/` prefixes is applied only with the
-  prefixes stripped. When that failed (for example a "new file" patch for a file that exists), the fallback
-  without stripping created files such as `b/app/x.py`, which coding teams then had to put back.
-
-### Docs
-
-- Developer guides in `docs/`: OpenAI Chat Completions, OpenAI Responses and Anthropic Messages compatibility;
-  model compatibility; MCP integration; remote workspaces and persistent sessions; setup pages for Codex,
-  Claude Code, Continue, Cline, Roo Code, Aider, JetBrains IDEs and Zed. All are linked from
-  `docs/DEVELOPER_PLATFORM.md`.
-- Renamed `docs/VSCODE.md` to `docs/VS_CODE_EXTENSION.md` and `docs/AUTOCOMPLETE.md` to
-  `docs/FIM_AUTOCOMPLETE.md`.
+## [0.4.0] - release candidate
 
 ### Added
 
@@ -122,6 +63,8 @@ version they lead to.
 
 ### Changed
 
+- Coding teams: task and review prompts tell the agent to change the files itself with its tools. In a live
+  run an agent answered a review with file contents for someone else to paste, and the task failed.
 - The `coder` specialist gets 24 model requests and 32 tool calls per delegation when it works on a code
   project (other delegations keep 12 and 16), and the supervisor is told to delegate again when the coder stops
   before the task is done. A team's task agent could run out of steps while applying review notes.
@@ -141,6 +84,25 @@ version they lead to.
 
 ### Fixed
 
+- `virelo test` tries the chat request again (up to 3 times) when the connection to the gateway never opened, for example a TLS handshake timeout, and reads the model list through the same retrying helper as the other commands.
+- Coding teams: a task whose branch has no changes is asked once to make them with its tools before it is
+  taken as needing no change. In a live run an agent answered with the code instead of writing it, and the
+  task was merged empty.
+- Coding teams: the reviewer of a task that waited for others is told what those tasks merged (their agents'
+  summaries), and is told it cannot open files and must decide from what it has. In a live run a reviewer
+  refused a correct task with "We need to inspect app/mathutil.py", the file an earlier task had merged.
+- Autocomplete: the `coder` model now runs on the second GPU, next to the media services, and ComfyUI keeps
+  its memory free there (`COMFYUI_RESERVE_VRAM` 8 → 11 GB on an L4). On GPU 0 it did not start: the chat
+  model's process uses ~0.75 GiB more than its 0.85 share, leaving 2.6 of the 3.3 GiB it needs. The chat
+  model gets its full 0.90 share of GPU 0 back.
+- Coding teams: a QA run that stopped before its verdict, while the QA command passed, is checked again instead
+  of being sent to "fix" a working branch; a QA fix round that breaks a command which passed before it is
+  undone (`coding.team.qa.undo`).
+- `virelo connect`/`setup`: the model list is fetched up to three times when a request times out. A stalled
+  request on the public route made `virelo setup openhands` fail in the live client tests.
+- Coding agents' `apply_patch`: a patch whose paths carry `a/` and `b/` prefixes is applied only with the
+  prefixes stripped. When that failed (for example a "new file" patch for a file that exists), the fallback
+  without stripping created files such as `b/app/x.py`, which coding teams then had to put back.
 - `infrastructure/tests/e2e.sh` passes `E2E_SKIP_LLM` into the test container, so `E2E_SKIP_LLM=1` skips the
   tests that need the language model as documented.
 - Sandboxes without internet access had no loopback device under gVisor, so nothing in them could listen on or
@@ -149,6 +111,28 @@ version they lead to.
 - The Python SDK depends on `websockets` (for `virelo preview`).
 - Project variables can't be named `PROCS_ROOT`, `PROCS_DIR` or `PROCS_LOG_MAX`; the process helper uses them.
 - CI runs the sandbox daemon's tests.
+
+### Security
+
+- Changing your password now also revokes all your API keys, as a password reset already did; the audit entry
+  records how many.
+- An API key can revoke only itself, not its owner's other keys.
+- `virelo connect --print-key` and `virelo connect TOOL` (and `virelo setup`) never hand coding tools the
+  account key or `VIRELO_API_KEY`: they need a "Models only" key, and ask for one or say how to make one.
+- `virelo acp`'s search skips files reached through symlinks that point outside the project.
+- The model gateway answers `429` with `Retry-After` to an address that sends too many wrong API keys
+  (`VIRELO_GATEWAY_BAD_KEY_LIMIT`, 30 a minute), and its key cache now drops its oldest entries when full
+  instead of emptying.
+- Only `Bearer vk_...` headers skip the cross-site (Origin) check, on the API and the terminal WebSocket.
+
+### Docs
+
+- Developer guides in `docs/`: OpenAI Chat Completions, OpenAI Responses and Anthropic Messages compatibility;
+  model compatibility; MCP integration; remote workspaces and persistent sessions; setup pages for Codex,
+  Claude Code, Continue, Cline, Roo Code, Aider, JetBrains IDEs and Zed. All are linked from
+  `docs/DEVELOPER_PLATFORM.md`.
+- Renamed `docs/VSCODE.md` to `docs/VS_CODE_EXTENSION.md` and `docs/AUTOCOMPLETE.md` to
+  `docs/FIM_AUTOCOMPLETE.md`.
 
 ## [0.3.0] - 2026-12-06
 
@@ -518,7 +502,8 @@ First public version: milestones M1 to M7.
   Paddle), plans, subscription credits, Keycloak and a central account
   system. See [FOSS_CONVERSION_GAP_REPORT.md](FOSS_CONVERSION_GAP_REPORT.md).
 
-[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.2.0...HEAD
-[0.3.0]: https://github.com/AlzyWelzy/virelo/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/AlzyWelzy/virelo/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/AlzyWelzy/virelo/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.3.0
 [0.2.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.2.0
 [0.1.0]: https://github.com/AlzyWelzy/virelo/releases/tag/v0.1.0
