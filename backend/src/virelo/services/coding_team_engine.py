@@ -514,6 +514,16 @@ async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, id
             return
         restored = violations
         await _audit(uid, team, "coding.team.restore", task=t.key, files=violations[:20])
+    if not changed and t.rounds < teams.MAX_ROUNDS and not (t.review or {}).get("no_changes_asked"):
+        # Models sometimes answer with the code instead of writing it: say so once before taking "no changes".
+        run_id = await _send(p, cs, teams.no_changes_prompt())
+        if run_id is not None:
+            await _update_task(
+                uid, t.id, status="running", result=result, rounds=t.rounds + 1, run_id=run_id,
+                review={"no_changes_asked": True},
+            )  # fmt: skip
+            t.status = "running"
+            return
     if not changed:
         await _update_task(
             uid, t.id, status="merged", changed=[], violations=restored, result=result, finished_at=_now(),

@@ -11,6 +11,12 @@ version they lead to.
 
 ### Fixed
 
+- Coding teams: a task whose branch has no changes is asked once to make them with its tools before it is
+  taken as needing no change. In a live run an agent answered with the code instead of writing it, and the
+  task was merged empty.
+
+### Fixed
+
 - Coding teams: the reviewer of a task that waited for others is told what those tasks merged (their agents'
   summaries), and is told it cannot open files and must decide from what it has. In a live run a reviewer
   refused a correct task with "We need to inspect app/mathutil.py", the file an earlier task had merged.

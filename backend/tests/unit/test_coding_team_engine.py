@@ -491,6 +491,22 @@ def test_no_changes_is_merged_without_review(repo: Path, monkeypatch):
     w.until_done()
     assert w.task("docs").status == "merged" and w.task("docs").review == {"skipped": "no changes"}
     assert w.reviews == []
+    assert len(w.prompts["docs"]) == 2 and "Your branch has no changes" in w.prompts["docs"][1]  # asked once
+
+
+def test_code_shown_instead_of_written_is_asked_for_again(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False)
+
+    def api(wt: Path, prompt: str):
+        if "Your branch has no changes" in prompt:
+            write(wt, "app/add.py", "def add(a, b):\n    return a + b\n")
+            return "Wrote app/add.py.", RunStatus.succeeded
+        return "Here is the code:\n```python\ndef add(a, b): ...\n```", RunStatus.succeeded
+
+    w.agents = {"api": api, "integration": qa()}
+    w.until_done()
+    assert w.task("api").status == "merged" and w.task("api").changed == ["app/add.py"]
+    assert w.show("app/add.py").startswith("def add")
 
 
 def test_dirty_integration_worktree_holds_merges(repo: Path, monkeypatch):

@@ -121,6 +121,9 @@ blocked      failed
   others, it is asked to put them back, up to 2 times. After that Virelo puts them back itself, in a commit on
   the task's branch: files that existed get their old content again, and new files are removed. The task shows
   which files, and the rest of its work goes on to review. If they cannot be put back, the task fails.
+- **No changes.** If its branch has no changes, the agent is told so once (code shown only in its answer is not
+  applied) and asked to make them with its tools. If it still changes nothing, the task is merged as a task that
+  needed no change, without review.
 - **Review.** A reviewer model reads the task and the diff (up to 40,000 characters) and approves it or writes
   notes. With notes, the agent is asked to fix its work, up to 2 times. After that the task fails, and you can
   approve it anyway. A task that changed nothing is merged without review.
