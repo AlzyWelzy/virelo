@@ -107,7 +107,7 @@ REPO=$VIRELO_DATA_DIR/backups/restic
 PASSFILE=$VIRELO_SECRETS_DIR/restic.password
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
 # A new machine (install.sh, then restore) has no restic yet: install it, as backup.sh does.
-have restic || { step "Installing restic"; apt-get update -q >/dev/null; apt_install restic; } \
+have restic || { step "Installing restic"; apt_get update -q >/dev/null; apt_install restic; } \
   || fail "could not install restic (sudo apt install restic)"
 if (( OFFSITE )); then
   # Restore from the off-site repository: put your saved backup-offsite.env and restic-offsite.password in

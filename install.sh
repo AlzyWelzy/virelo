@@ -109,7 +109,7 @@ preflight() {
   info "CPU: $(nproc) cores · RAM: ${mem_gb} GB · free disk at $VIRELO_DATA_DIR: ${disk_gb} GB"
   (( mem_gb >= 15 )) || warn "Less than 16 GB RAM: only CPU mode with small models will work."
   (( disk_gb >= 60 )) || warn "Less than 60 GB free: models will not fit."
-  apt-get update -q >/dev/null
+  apt_get update -q >/dev/null
   apt_install ca-certificates curl gnupg jq git pciutils openssl rsync coreutils tar restic
   if (( FORCED_CPU )); then info "CPU mode chosen with --cpu-only (use --gpu to switch back)"
   elif nvidia_gpu_present; then ok "NVIDIA GPU hardware detected"; else info "No NVIDIA GPU detected: CPU mode"; CPU_ONLY=1; fi
@@ -128,7 +128,7 @@ install_docker() {
     if curl -fsI "https://download.docker.com/linux/$id/dists/$codename/Release" >/dev/null; then
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$id $codename stable" \
         >/etc/apt/sources.list.d/docker.list
-      apt-get update -q >/dev/null
+      apt_get update -q >/dev/null
       apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
       ok "Installed Docker CE from Docker's repository"
     else
@@ -192,7 +192,7 @@ install_nvidia_container_toolkit() {
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
       >/etc/apt/sources.list.d/nvidia-container-toolkit.list
-    apt-get update -q >/dev/null
+    apt_get update -q >/dev/null
     apt_install nvidia-container-toolkit
   fi
   # GPUs are handed to containers through CDI (Container Device Interface), NVIDIA's current method.
@@ -227,7 +227,7 @@ install_gvisor() {
     curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor --yes -o /usr/share/keyrings/gvisor-archive-keyring.gpg
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
       >/etc/apt/sources.list.d/gvisor.list
-    apt-get update -q >/dev/null
+    apt_get update -q >/dev/null
     apt_install runsc
   fi
   if ! docker info 2>/dev/null | grep -q runsc; then

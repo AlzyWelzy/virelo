@@ -78,8 +78,12 @@ cdi_fix_hint() {
   else echo "sudo nvidia-ctk cdi generate --output=$CDI_ETC_SPEC && sudo systemctl restart docker"; fi
 }
 
+# apt-get that waits for the package lock (unattended-upgrades often holds it for minutes after boot)
+# instead of failing at once.
+apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${VIRELO_APT_LOCK_TIMEOUT:-900}" "$@"; }
+
 apt_install() {
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" >/dev/null
+  apt_get install -y -q --no-install-recommends "$@" >/dev/null
 }
 
 random_secret() { head -c "${1:-32}" /dev/urandom | base64 | tr -d '\n/+=' | head -c "${2:-48}"; }

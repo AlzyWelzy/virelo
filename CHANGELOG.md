@@ -9,6 +9,13 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- `install.sh`, `update.sh`, `backup.sh` and `restore.sh` wait up to 15 minutes for the package lock
+  (`VIRELO_APT_LOCK_TIMEOUT`) instead of failing when unattended-upgrades holds it, as it often does after boot.
+- `update.sh` makes sure every image of the release in use is on the machine (downloading and verifying any
+  that are missing) before it changes anything, so the rollback it prints cannot fail on a missing image.
+
 ## [0.4.0] - release candidate
 
 ### Added
