@@ -5,6 +5,7 @@
 #
 #   infrastructure/tests/gateway-load.sh
 #   VIRELO_LOAD_USERS=8 VIRELO_LOAD_LEVELS=1,8,32 VIRELO_LOAD_ENDPOINTS=chat infrastructure/tests/gateway-load.sh
+#   infrastructure/tests/gateway-load.sh --local   # through this server's Traefik, without the public route
 #
 # Needs a running stack and Docker. The users and their models-only keys are made by
 # backend/tests/e2e/test_sdk_handoff.py and removed when the run ends. Results: stdout and $out/run.log.
@@ -14,6 +15,11 @@ source "$here/../install/lib.sh"
 
 url=${VIRELO_LIVE_BASE_URL:-$(env_get VIRELO_PUBLIC_URL)}
 [[ -n $url ]] || fail "no public URL in .env; set VIRELO_LIVE_BASE_URL"
+target=$url host="" net=()
+if [[ ${1:-} == --local ]]; then  # Traefik listens on 127.0.0.1:VIRELO_HTTP_PORT and routes by host name
+  host=${url#*://}; host=${host%%/*}
+  port=$(env_get VIRELO_HTTP_PORT); target="http://127.0.0.1:${port:-8080}" net=(--network host)
+fi
 out=$(mktemp -d /tmp/virelo-gateway-load.XXXXXX)
 mkdir -p "$out/handoff" && chmod 700 "$out"
 info "Server: $url  Logs: $out"
@@ -38,7 +44,8 @@ done
 ( umask 077; jq -r '"VIRELO_LOAD_KEYS=\(.load_keys | join(","))"' "$out/handoff/live.json" >"$out/keys.env" )
 mask=$(jq -r '.load_keys | map("s/" + . + "/[key]/g") | join(";")' "$out/handoff/live.json")
 status=0
-docker run --rm --user "$(id -u):$(id -g)" --env-file "$out/keys.env" -e VIRELO_LIVE_BASE_URL="$url" \
+docker run --rm "${net[@]}" --user "$(id -u):$(id -g)" --env-file "$out/keys.env" -e VIRELO_LIVE_BASE_URL="$target" \
+  -e VIRELO_LOAD_HOST="$host" \
   -e VIRELO_LOAD_LEVELS -e VIRELO_LOAD_ROUNDS -e VIRELO_LOAD_CHAT_TOKENS -e VIRELO_LOAD_ENDPOINTS \
   -v "$here/gateway_load.py:/gateway_load.py:ro" -w /tmp python:3.12-slim-bookworm \
   sh -c 'python3 -m venv /tmp/v && /tmp/v/bin/pip install -q --no-cache-dir --disable-pip-version-check httpx==0.28.1 && /tmp/v/bin/python /gateway_load.py' \
