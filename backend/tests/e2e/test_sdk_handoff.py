@@ -3,7 +3,8 @@
 throwaway container.
 
 Skipped unless VIRELO_E2E_HANDOFF is set; sdk-live.sh sets it and mounts the hand-off directory at /handoff.
-One user with an API key, a models-only key and a ready coding project (from the python template). Writes /handoff/live.json and
+One user with an API key, a models-only key and a ready coding project (from the python template), and with
+VIRELO_E2E_HANDOFF_USERS=N, N-1 more users with a models-only key each (gateway-load.sh). Writes /handoff/live.json and
 waits for /handoff/done; the user and everything it owns are removed afterwards like every other e2e account.
 """
 
@@ -37,8 +38,21 @@ def test_sdk_handoff(owner_db):  # noqa: F811
     assert wait_job(user, proj["job"]["id"])["status"] == "succeeded"
     key = new_key(user, name="sdk-live")
     models_key = new_key(user, name="sdk-live-models", kind="inference")
+    # gateway-load.sh asks for more users, each with a models-only key, to load the gateway as several people.
+    load_keys = [models_key]
+    for i in range(int(os.environ.get("VIRELO_E2E_HANDOFF_USERS", "1")) - 1):
+        reset_rate_limits()  # sign-ups are limited per address, and every test sign-up comes from one
+        _, other = signup_and_activate(owner_db, admin, f"load{i}")
+        load_keys.append(new_key(other, name="gateway-load", kind="inference"))
     wait_key_cache()
-    _write("live.json", {"key": key, "models_key": models_key, "project": proj["id"], "workspace": ws}, owner)
+    live = {
+        "key": key,
+        "models_key": models_key,
+        "project": proj["id"],
+        "workspace": ws,
+        "load_keys": load_keys,
+    }
+    _write("live.json", live, owner)
     deadline = time.time() + int(os.environ.get("VIRELO_E2E_HANDOFF_TIMEOUT", "14400"))
     while not (HANDOFF / "done").exists():
         assert time.time() < deadline, "sdk-live.sh did not finish in time"
