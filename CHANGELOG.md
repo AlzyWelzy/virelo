@@ -9,6 +9,12 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- Coding teams: the reviewer of a task that waited for others is told what those tasks merged (their agents'
+  summaries), and is told it cannot open files and must decide from what it has. In a live run a reviewer
+  refused a correct task with "We need to inspect app/mathutil.py", the file an earlier task had merged.
+
 ### Changed
 
 - Coding teams: task and review prompts tell the agent to change the files itself with its tools. In a live

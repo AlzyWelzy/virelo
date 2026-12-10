@@ -81,6 +81,7 @@ class World:
         self.prompts: dict[str, list[str]] = {}
         self.audits: list[tuple[str, dict]] = []
         self.reviews: list[str] = []
+        self.review_tasks: list[str] = []
         self.reviewer: Callable[[str, str], tuple[bool, str]] = lambda key, diff: (True, "")
         self.busy: set[str] = set()  # agents whose turn is still running
         user = NS(id=uuid.uuid4(), name="T", email="t@example.org")
@@ -152,6 +153,7 @@ class World:
     async def _review(self, *, task, diff, truncated, summary):
         key = task.split(" ", 2)[1]
         self.reviews.append(key)
+        self.review_tasks.append(task)
         ok, notes = self.reviewer(key, diff)
         return NS(approve=ok, notes=notes)
 
@@ -243,6 +245,12 @@ def test_two_tasks_with_a_dependency_review_and_qa(repo: Path, monkeypatch):
     assert w.task("ui").rounds == 1 and "Add a test." in w.prompts["ui"][1]
     # ui started from the team branch with api merged, and was told api's summary.
     assert "Added app/items.py with ITEMS." in w.prompts["ui"][0]
+    # Its reviewer, who sees only ui's diff, is told what api already merged.
+    assert (
+        "Already merged before it" in w.review_tasks[1]
+        and "Added app/items.py with ITEMS." in w.review_tasks[1]
+    )
+    assert "Already merged" not in w.review_tasks[0]
     assert w.show("app/items.py") == "ITEMS = []\n" and w.show("web/items.ts") == "export const items = []\n"
     assert w.task("api").changed == ["app/items.py"] and w.task("api").merged_commit
     assert w.team.qa["passed"] is True and w.team.qa["verdict"] == "PASS" and ran == ["make test"]
