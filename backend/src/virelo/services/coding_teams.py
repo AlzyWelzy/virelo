@@ -271,6 +271,12 @@ Make these changes yourself, in the files, with your tools, and only in files yo
 your answer is not applied. Run the tests, commit, and finish with your summary again."""
 
 
+def no_changes_prompt() -> str:
+    return """Your branch has no changes: no file was created, changed or deleted. Code you show in your answer is
+not applied. If your task needs changes, make them now in the files, with your tools, then run the tests, commit
+and finish with your summary again. If it truly needs no change, say why in one sentence."""
+
+
 def continue_prompt(status: str) -> str:
     return (
         f"Your previous turn ended ({status}) before you finished. Continue your task where you left off, commit "
