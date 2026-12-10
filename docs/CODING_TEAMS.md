@@ -150,7 +150,11 @@ end with `QA: PASS` or `QA: FAIL`. Then:
 The team is **done** when the agent said PASS and the command exited 0. Otherwise the QA agent gets one
 **fix round**: it is told what failed (the end of the command's output, or its own FAIL report) and asked to fix
 it, commit, and end with `QA: PASS` or `QA: FAIL` again. Then the command runs again. A command that the
-project's policy refused gets no fix round. If QA still does not pass, the team **needs attention**, and its
+project's policy refused gets no fix round. When the QA agent's run stopped before it gave a verdict (an
+error or a limit) and the command passed, nothing is known to be broken, so the round asks it to check again
+rather than to fix. When a fix round breaks a command that passed before it, its commits are undone: the
+branch goes back to where the command passed (audited as `coding.team.qa.undo`), and the command runs again
+there. If QA still does not pass, the team **needs attention**, and its
 window shows the agent's report, the command's output, and the report from before the fix round.
 
 ## Limits and costs
@@ -214,7 +218,7 @@ Audited actions:
 - `coding.team.create`, `plan`, `start`, `cancel`, `qa.rerun`, `task.retry`, `task.approve`, `delete`;
 - `coding.team.merge` (`task`, `commit`, and `resolved_by` when the integration agent merged), `conflict`
   (`task`, `files`), `restore` (`task`, `files` put back), `qa` (`passed`, `commit`, and `fixing` when it
-  goes to a fix round);
+  goes to a fix round), `qa.undo` (`commit` the branch went back to);
 - the sessions it creates are audited as `coding.session.create` with `team`.
 
 ## How it works
@@ -259,7 +263,8 @@ Audited actions:
   - `test_coding_team_engine.py`: drives the engine step by step with real git and scripted agents. It covers
     dependencies and their order, review rounds, ownership fixes, files put back (names git would read as
     patterns too), blocked tasks, conflicts resolved and unresolved, a failed turn continued, the parallel
-    limit, a dirty team worktree holding merges, QA pass and fail, the QA command, the QA fix round, a refused
+    limit, a dirty team worktree holding merges, QA pass and fail, the QA command, the QA fix round, a stopped QA run checked again, a breaking fix
+    undone, a refused
     QA command, and losing access.
 - **SDK:** `sdk/python/tests/test_teams.py` covers the client, the async client and `virelo team`.
 - **RLS:** `tests/sql/rls_coding.sql` covers teams and tasks for members, viewers and other workspaces,

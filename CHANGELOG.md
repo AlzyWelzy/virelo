@@ -27,6 +27,11 @@ version they lead to.
   its memory free there (`COMFYUI_RESERVE_VRAM` 8 → 11 GB on an L4). On GPU 0 it did not start: the chat
   model's process uses ~0.75 GiB more than its 0.85 share, leaving 2.6 of the 3.3 GiB it needs. The chat
   model gets its full 0.90 share of GPU 0 back.
+### Fixed
+
+- Coding teams: a QA run that stopped before its verdict, while the QA command passed, is checked again instead
+  of being sent to "fix" a working branch; a QA fix round that breaks a command which passed before it is
+  undone (`coding.team.qa.undo`).
 
 ### Docs
 
