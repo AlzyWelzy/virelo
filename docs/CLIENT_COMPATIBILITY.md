@@ -39,7 +39,7 @@ On CPU installations (llama.cpp server b12973), `/v1/chat/completions`, `/v1/com
 | Inside Zed, JetBrains, Neovim, Emacs | Not yet tested in the editors' own user interfaces. |
 ## Virelo's VS Code extension
 
-[VSCODE.md](VSCODE.md). Tested in VS Code stable (downloaded by `@vscode/test-electron`, headless, 2026-12-06)
+[VS_CODE_EXTENSION.md](VS_CODE_EXTENSION.md). Tested in VS Code stable (downloaded by `@vscode/test-electron`, headless, 2026-12-06)
 against the reference server's `virelo-autocomplete` (Qwen2.5-Coder-1.5B, FP8): suggestions shown and accepted
 with the inline-suggestion commit command (what Tab runs), including a name only defined in another open file.
 

@@ -141,7 +141,7 @@ apply_gpu_settings() { # apply_gpu_settings LLM_ENV
 
 # ------------------------------------------------------------------ autocomplete (optional, GPU mode)
 # A small fill-in-the-middle code model on GPU 0 next to the chat model, for inline completion in editors
-# (docs/AUTOCOMPLETE.md). Turned on with install.sh --autocomplete (VIRELO_AUTOCOMPLETE=1 in virelo.env), which
+# (docs/FIM_AUTOCOMPLETE.md). Turned on with install.sh --autocomplete (VIRELO_AUTOCOMPLETE=1 in virelo.env), which
 # adds the compose profile `autocomplete`; it needs a second GPU for the media services, because GPU 0 then
 # holds both language models.
 AUTOCOMPLETE_REPO=Qwen/Qwen2.5-Coder-1.5B
@@ -150,7 +150,7 @@ write_coder_env() { # the default autocomplete model; an existing coder.env is k
   local f; f=$(coder_env_file)
   [[ -f $f ]] && return 0
   cat >"$f" <<CODER
-# Autocomplete model (fill-in-the-middle), served by vLLM on GPU 0 next to the chat model. docs/AUTOCOMPLETE.md
+# Autocomplete model (fill-in-the-middle), served by vLLM on GPU 0 next to the chat model. docs/FIM_AUTOCOMPLETE.md
 # has the benchmark behind this choice and how to switch. After a change: sudo ./install.sh (re-plans GPU 0).
 VIRELO_CODER_REPO=$AUTOCOMPLETE_REPO
 VIRELO_CODER_PATH=/models/$AUTOCOMPLETE_REPO

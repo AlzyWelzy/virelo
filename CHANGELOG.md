@@ -9,6 +9,15 @@ version they lead to.
 
 ## [Unreleased]
 
+### Docs
+
+- Developer guides in `docs/`: OpenAI Chat Completions, OpenAI Responses and Anthropic Messages compatibility;
+  model compatibility; MCP integration; remote workspaces and persistent sessions; setup pages for Codex,
+  Claude Code, Continue, Cline, Roo Code, Aider, JetBrains IDEs and Zed. All are linked from
+  `docs/DEVELOPER_PLATFORM.md`.
+- Renamed `docs/VSCODE.md` to `docs/VS_CODE_EXTENSION.md` and `docs/AUTOCOMPLETE.md` to
+  `docs/FIM_AUTOCOMPLETE.md`.
+
 ### Added
 
 - `virelo acp --remote` (`docs/ACP_INTEGRATION.md`, renamed from `ACP.md`): editors that speak ACP get the server's
@@ -110,11 +119,11 @@ version they lead to.
   and stdio MCP servers from the editor are supported. The model runs on Virelo through the model gateway.
 - `virelo connect`: saves a models key for the agent in the system keychain (or a user-only file where there is
   none), after checking it against the server.
-- Autocomplete model (`docs/AUTOCOMPLETE.md`): `sudo ./install.sh --autocomplete` runs Qwen2.5-Coder-1.5B
+- Autocomplete model (`docs/FIM_AUTOCOMPLETE.md`): `sudo ./install.sh --autocomplete` runs Qwen2.5-Coder-1.5B
   (FP8, chosen by benchmark) on GPU 0 next to the chat model, as the `virelo-autocomplete` alias. The chat
   model keeps its 64K context with a smaller share of GPU 0. It needs two GPUs. The gateway recognises the
   fill-in-the-middle format from the served model, and the formats include Mellum and Granite Code.
-- VS Code extension (`extensions/vscode`, `docs/VSCODE.md`): inline code completion from the server's
+- VS Code extension (`extensions/vscode`, `docs/VS_CODE_EXTENSION.md`): inline code completion from the server's
   autocomplete model. It sends context from other open files and cancels as you type, and shows its state in the
   status bar. The key is kept in VS Code's secret storage. Each release attaches it as `virelo-<version>.vsix`.
 - `virelo setup TOOL` (`docs/CODING_TOOLS.md`) writes the configuration for Claude Code, Codex, OpenCode, Kilo

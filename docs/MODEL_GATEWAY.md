@@ -135,8 +135,8 @@ Every response carries `x-request-id`; send your own to correlate logs.
 The response is `{"id", "object": "ide.completion", "model", "completion", "finish_reason", "usage"}`, where
 `completion` is the text to insert at the cursor. `model` defaults to `virelo-autocomplete`. The gateway builds
 the fill-in-the-middle prompt in the format of the model family set on the alias (`defaults.fim`:
-`qwen2.5-coder`, `starcoder2` or `deepseek-coder`). For families with a repository format (Qwen2.5-Coder,
-StarCoder2) it includes up to eight context files. It also drops a tail
+`qwen2.5-coder`, `starcoder2`, `mellum`, `granite-code` or `deepseek-coder`). For every family except
+DeepSeek-Coder it includes up to eight context files. It also drops a tail
 that repeats the text after the cursor. This endpoint answers `503 model_unavailable` until an autocomplete model
 is installed (see [models.md](models.md)).
 

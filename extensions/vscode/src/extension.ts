@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Virelo for VS Code: inline code completion from a self-hosted Virelo server (docs/VSCODE.md).
+// Virelo for VS Code: inline code completion from a self-hosted Virelo server (docs/VS_CODE_EXTENSION.md).
 // The key is kept in VS Code's secret storage (the OS keychain); nothing is sent anywhere but that server.
 
 import * as vscode from "vscode";

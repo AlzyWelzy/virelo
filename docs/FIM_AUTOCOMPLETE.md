@@ -2,7 +2,7 @@
 
 Editors can ask Virelo to complete code at the cursor: `POST /v1/ide/completions` on the
 [model gateway](MODEL_GATEWAY.md#autocomplete-post-v1idecompletions), under the model alias
-`virelo-autocomplete`. The [VS Code extension](VSCODE.md) uses it. A small code model trained for
+`virelo-autocomplete`. The [VS Code extension](VS_CODE_EXTENSION.md) uses it. A small code model trained for
 fill-in-the-middle answers, served by its own vLLM server (`coder`) on GPU 0 next to the chat model.
 
 It is optional, because it takes memory from the chat model.

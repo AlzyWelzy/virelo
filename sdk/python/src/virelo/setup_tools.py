@@ -270,7 +270,7 @@ def plan(tool: str, base_url: str, model: str = "virelo-coder", fast_model: str 
         p.env.update({"VIRELO_BASE_URL": shlex.quote(base_url), "VIRELO_INFERENCE_KEY": _key_expr()})
         p.run = "code ."
         p.notes.append(
-            "The Virelo extension (inline completion, docs/VSCODE.md) must be installed: "
+            "The Virelo extension (inline completion, docs/VS_CODE_EXTENSION.md) must be installed: "
             "code --install-extension virelo-<version>.vsix, with the .vsix from the release. Or, in VS Code, run "
             '"Virelo: Connect to a Virelo server" and paste the key from `virelo connect --print-key`.'
         )

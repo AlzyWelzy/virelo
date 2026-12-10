@@ -10,7 +10,7 @@
     "url": "https://github.com/AlzyWelzy/virelo",
     "directory": "extensions/vscode"
   },
-  "homepage": "https://github.com/AlzyWelzy/virelo/blob/main/docs/VSCODE.md",
+  "homepage": "https://github.com/AlzyWelzy/virelo/blob/main/docs/VS_CODE_EXTENSION.md",
   "engines": {
     "vscode": "^1.90.0"
   },

@@ -316,7 +316,7 @@ services:
 
   # Inline code completion (fill-in-the-middle), optional: sudo ./install.sh --autocomplete adds the profile
   # and writes coder.env. It shares GPU 0 with the chat model, whose share install.sh lowers to make room
-  # (docs/AUTOCOMPLETE.md). Only the model gateway calls it.
+  # (docs/FIM_AUTOCOMPLETE.md). Only the model gateway calls it.
   coder:
     profiles: [autocomplete]
     image: vllm/vllm-openai:${VLLM_VERSION:-v0.34.0}

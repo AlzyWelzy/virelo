@@ -65,7 +65,7 @@ configuration, as `virelo setup TOOL` does:
 
 Two editors are set up differently:
 
-- **`vscode`**: the [Virelo extension](VSCODE.md) for inline completion. Nothing is written to VS Code's
+- **`vscode`**: the [Virelo extension](VS_CODE_EXTENSION.md) for inline completion. Nothing is written to VS Code's
   files. The command prints the two variables the extension reads, `VIRELO_BASE_URL` and
   `VIRELO_INFERENCE_KEY` (the second filled from the keychain), for the shell you start `code` from. You can
   also run **Virelo: Connect to a Virelo server** in VS Code, which keeps the key in VS Code's secret storage.

@@ -11,6 +11,6 @@ collects no telemetry.
 
 The status bar item shows the state (on, off, busy, key refused) and opens a menu. Settings are under
 `virelo.*`. The server needs its autocomplete model installed (`sudo ./install.sh --autocomplete`). See
-[docs/VSCODE.md](https://github.com/AlzyWelzy/virelo/blob/main/docs/VSCODE.md).
+[docs/VS_CODE_EXTENSION.md](https://github.com/AlzyWelzy/virelo/blob/main/docs/VS_CODE_EXTENSION.md).
 
 Licence: AGPL-3.0-or-later.

@@ -45,7 +45,7 @@ Usage: sudo ./install.sh [options]
                              Virelo's images here; their cosign signatures are verified first. Remembered.
   --build-from-source        Build the images from this checkout again (undoes --use-release)
   --autocomplete             Run a small code model for inline completion in editors on GPU 0, next to the
-                             chat model (two GPUs needed; docs/AUTOCOMPLETE.md). Remembered; undo with
+                             chat model (two GPUs needed; docs/FIM_AUTOCOMPLETE.md). Remembered; undo with
                              --no-autocomplete
   --no-autocomplete          Stop and remove the autocomplete model
   --media-models             Download the image, video and speech models (~101 GB) even if disk is tight

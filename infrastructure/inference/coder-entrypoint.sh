@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Starts vLLM with the inline-completion (fill-in-the-middle) model chosen in /virelo/coder.env, written by
-# install.sh --autocomplete (docs/AUTOCOMPLETE.md). It shares a GPU with the chat model, so its memory is set
+# install.sh --autocomplete (docs/FIM_AUTOCOMPLETE.md). It shares a GPU with the chat model, so its memory is set
 # in bytes rather than as a share of the GPU:
 #   VIRELO_CODER_PATH        local model directory, e.g. /models/Qwen/Qwen2.5-Coder-1.5B
 #   VIRELO_CODER_MAX_LEN     context length (tokens)
