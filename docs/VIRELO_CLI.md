@@ -129,4 +129,5 @@ saved, for CI and containers.
   Every test checks that no key appears in the output.
 - `sdk/python/tests/test_setup_tools.py` covers each tool's configuration. Every tool configuration is also run
   against a real server by `infrastructure/tests/clients/clients.sh` ([CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md)).
-- The commands were run against the reference server through its public URL, with throwaway accounts.
+- `sdk/python/tests/test_cli_live.py` runs the commands against a real server, through its public URL and
+  with a throwaway account: `infrastructure/tests/sdk-live.sh` ([SDK.md](SDK.md)).
