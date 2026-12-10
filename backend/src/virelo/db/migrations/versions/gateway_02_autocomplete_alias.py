@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Model gateway: the virelo-autocomplete alias (inline code completion, docs/AUTOCOMPLETE.md).
+"""Model gateway: the virelo-autocomplete alias (inline code completion, docs/FIM_AUTOCOMPLETE.md).
 
 It names the `coder` upstream, the optional fill-in-the-middle model server (`sudo ./install.sh --autocomplete`).
 Without that server the alias is listed as unavailable and requests to it fail with 503; nothing else changes.

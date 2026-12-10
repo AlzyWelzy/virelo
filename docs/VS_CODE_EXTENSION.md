@@ -4,7 +4,7 @@ The Virelo extension adds inline code completion to VS Code, and to editors buil
 type, suggestions from your own server's autocomplete model appear in grey, and Tab accepts them. Requests go
 only to your Virelo server, and the extension has no telemetry.
 
-The server needs its autocomplete model ([AUTOCOMPLETE.md](AUTOCOMPLETE.md)).
+The server needs its autocomplete model ([FIM_AUTOCOMPLETE.md](FIM_AUTOCOMPLETE.md)).
 
 ## Install
 

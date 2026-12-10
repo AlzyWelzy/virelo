@@ -66,7 +66,7 @@ CATALOG: list[dict[str, Any]] = [
         default_for_task=True,
         notes=(
             "Autocomplete (fill-in-the-middle) next to the chat model on GPU 0, FP8 weights. Chosen by benchmark "
-            "among the free-licensed code models that fit there (docs/AUTOCOMPLETE.md)."
+            "among the free-licensed code models that fit there (docs/FIM_AUTOCOMPLETE.md)."
         ),
     ),
     # knowledge
