@@ -32,6 +32,10 @@ version they lead to.
 - Coding teams: a QA run that stopped before its verdict, while the QA command passed, is checked again instead
   of being sent to "fix" a working branch; a QA fix round that breaks a command which passed before it is
   undone (`coding.team.qa.undo`).
+### Fixed
+
+- `virelo connect`/`setup`: the model list is fetched up to three times when a request times out. A stalled
+  request on the public route made `virelo setup openhands` fail in the live client tests.
 
 ### Docs
 

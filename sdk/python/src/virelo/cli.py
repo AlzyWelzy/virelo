@@ -321,11 +321,27 @@ def disconnect(
         typer.echo(f"Tools still set up for Virelo: {', '.join(left)}. Undo one with: virelo disconnect TOOL")
 
 
+def _get_models(url: str, key: str) -> Any:
+    """GET /v1/models, tried three times: a proxy in front of the server can drop or stall one request."""
+    import time
+
+    import httpx
+
+    for attempt in range(3):
+        try:
+            return httpx.get(f"{url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        except (httpx.TimeoutException, httpx.NetworkError):
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt * 2)
+    raise AssertionError("unreachable")
+
+
 def _gateway_models(url: str, key: str) -> list[dict[str, Any]]:
     import httpx
 
     try:
-        r = httpx.get(f"{url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        r = _get_models(url, key)
     except httpx.HTTPError as e:
         fail(f"Could not reach {url}: {e}")
     if r.status_code == 401:
@@ -340,7 +356,7 @@ def _context_length(url: str, key: str, model: str) -> int | None:
     import httpx
 
     try:
-        r = httpx.get(f"{url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        r = _get_models(url, key)
         for m in r.json().get("data", []) if r.status_code == 200 else []:
             n = (m.get("virelo") or {}).get("context_length")
             if m.get("id") == model and isinstance(n, int) and n > 0:

@@ -7,6 +7,7 @@ import json
 
 import httpx
 import pytest
+import typer
 from conftest import BASE, KEY, WS
 from test_client import _chat_routes
 from typer.testing import CliRunner
@@ -156,3 +157,27 @@ def test_errors_are_readable(wired):
     wired.on("GET", "/api/jobs/x", lambda r, m: httpx.Response(404, json={"detail": "Not found"}))
     r = invoke("jobs", "get", "x")
     assert r.exit_code == 1 and "Error: Not found (HTTP 404)" in r.stderr
+
+
+def test_model_list_is_tried_again_after_a_timeout(monkeypatch):
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        if len(calls) < 3:
+            raise httpx.ReadTimeout("The read operation timed out")
+        return httpx.Response(200, json={"data": [{"id": "virelo-coder"}]})
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert [m["id"] for m in cli._gateway_models(BASE, KEY)] == ["virelo-coder"] and len(calls) == 3
+    calls.clear()
+
+    def down(url, **kw):
+        calls.append(url)
+        raise httpx.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(httpx, "get", down)
+    with pytest.raises(typer.Exit):
+        cli._gateway_models(BASE, KEY)
+    assert len(calls) == 3
