@@ -24,6 +24,8 @@ LEVELS = [int(x) for x in os.environ.get("VIRELO_LOAD_LEVELS", "1,2,4,8,16,32").
 ROUNDS = int(os.environ.get("VIRELO_LOAD_ROUNDS", "3"))  # requests per concurrent client at each level
 CHAT_TOKENS = int(os.environ.get("VIRELO_LOAD_CHAT_TOKENS", "256"))
 ENDPOINTS = os.environ.get("VIRELO_LOAD_ENDPOINTS", "chat,autocomplete").split(",")
+# The Host header to send when BASE is the server's own Traefik (gateway-load.sh --local), not the public URL.
+HOST = os.environ.get("VIRELO_LOAD_HOST", "")
 
 PROMPT = (
     "Explain, in about 150 words, how a hash map handles collisions, then give a short Python example of "
@@ -82,7 +84,9 @@ async def step(name: str, level: int) -> dict[str, Any]:
     fn = chat if name == "chat" else autocomplete
     results: list[dict[str, Any]] = []
     limits = httpx.Limits(max_connections=level + 4, max_keepalive_connections=level + 4)
-    async with httpx.AsyncClient(base_url=BASE, timeout=httpx.Timeout(180, connect=20), limits=limits) as c:
+    headers = {"Host": HOST} if HOST else {}
+    timeout = httpx.Timeout(180, connect=20)
+    async with httpx.AsyncClient(base_url=BASE, timeout=timeout, limits=limits, headers=headers) as c:
 
         async def client(i: int) -> None:
             for j in range(ROUNDS):
@@ -127,7 +131,8 @@ async def main() -> int:
             row = await step(name, level)
             rows.append(row)
             print(json.dumps(row), flush=True)
-    print(f"\nkeys (users): {len(KEYS)}, requests per client per step: {ROUNDS}, chat max_tokens: {CHAT_TOKENS}\n")
+    print(f"\nroute: {BASE}{' (Host ' + HOST + ')' if HOST else ''}")
+    print(f"keys (users): {len(KEYS)}, requests per client per step: {ROUNDS}, chat max_tokens: {CHAT_TOKENS}\n")
     print(
         "| Endpoint | Concurrent | OK / sent | Other codes | TTFT p50 / p95 (s) | Total p50 / p95 (s) | Req/s | Output tok/s |"
     )
