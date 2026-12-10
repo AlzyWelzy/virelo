@@ -6,6 +6,7 @@ keychain. No key may ever appear in what these commands print."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -229,7 +230,7 @@ def test_disconnect_removes_both_keys(gateway, keychain, home):
     cfg = load_config()
     assert not {"api_key", "api_key_store", "inference_key", "inference_key_store"} & set(cfg)
     r = cli_run("connect", "--print-key")
-    assert r.exit_code == 1 and "Not connected" in r.output
+    assert r.exit_code == 1 and "No models key saved" in r.output
 
 
 # ---------------------------------------------------------------------------- models
@@ -342,3 +343,25 @@ def test_sessions_resume_cancel(gateway):
     assert r.exit_code == 1 and "No session, team, job or turn" in r.output
     r = invoke("cancel", JID, "--kind", "planet")
     assert r.exit_code == 1 and "--kind is one of" in r.output
+
+
+def test_tools_need_a_models_key_not_the_account_key(gateway, keychain, home, monkeypatch):
+    cli_run("login", BASE, "--key", ACCOUNT_KEY)
+    r = cli_run("connect", "--print-key")
+    assert r.exit_code == 1 and '"Models only"' in r.output
+    no_secrets(r.output)
+    r = cli_run("connect", "codex")  # not interactive: no prompt, a clear message
+    assert r.exit_code == 1 and "Settings → API keys" in r.output
+    assert not (home / ".codex" / "virelo.config.toml").exists()
+
+    # Interactive: asks for a models key and uses that.
+    class Tty:
+        def __getattr__(self, name):
+            return getattr(sys, name)
+
+        stdin = type("In", (), {"isatty": staticmethod(lambda: True)})()
+
+    monkeypatch.setattr(cli, "sys", Tty())
+    r = cli_run("connect", "codex", input=MODELS_KEY + "\n")
+    assert r.exit_code == 0, r.output
+    assert cli_run("connect", "--print-key").output.strip() == MODELS_KEY

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -28,6 +29,8 @@ class Principal:
     via_api_key: bool = False
     # A registered passkey (always user-verified) counts as an enrolled second factor, like TOTP.
     has_passkey: bool = False
+    # Which key, when signed in with one.
+    api_key_id: uuid.UUID | None = None
 
     @property
     def mfa_enrolled(self) -> bool:
@@ -97,7 +100,8 @@ def check_origin(request: Request) -> None:
     """Reject cross-site state-changing requests made with the session cookie."""
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return
-    if request.headers.get("authorization", "").startswith("Bearer "):
+    # Only a Virelo key skips it: a browser can't attach one on its own, unlike other Bearer values.
+    if request.headers.get("authorization", "").startswith("Bearer vk_"):
         return
     origin = request.headers.get("origin")
     if not origin:
@@ -134,7 +138,7 @@ async def load_principal(request: Request) -> Principal | None:
                 return None
             await set_actor(s, user.id)
             has_passkey = await user_has_passkey(s, user.id)
-        return Principal(user=user, session=None, via_api_key=True, has_passkey=has_passkey)
+        return Principal(user=user, session=None, via_api_key=True, has_passkey=has_passkey, api_key_id=ak.id)
 
     token = request.cookies.get(COOKIE)
     if not token:

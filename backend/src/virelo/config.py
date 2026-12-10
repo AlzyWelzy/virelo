@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     gateway_slots_rerank: int = 8
     gateway_slots_per_user: int = 6
     gateway_max_body_mb: int = 32
+    # Wrong API keys one address may send per minute before the gateway answers 429.
+    gateway_bad_key_limit: int = 30
     # Keep the request log (metadata only) this many days.
     gateway_log_days: int = 30
     comfyui_base_url: str = "http://comfyui:8188"

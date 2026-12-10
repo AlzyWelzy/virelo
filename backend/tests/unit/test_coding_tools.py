@@ -281,6 +281,8 @@ def test_terminal_requires_same_origin(monkeypatch):
     assert not ok(_ws({"origin": "https://evil.example", "host": "virelo.example.org"}))
     assert not ok(_ws({"host": "virelo.example.org"}))  # browsers always send Origin on WebSockets
     assert ok(_ws({"authorization": "Bearer vk_abc"}))  # API keys are not ambient credentials
+    # Any other Bearer value still needs a same-site Origin.
+    assert not ok(_ws({"authorization": "Bearer abc", "origin": "https://evil.example"}))
     get_settings.cache_clear()
 
 

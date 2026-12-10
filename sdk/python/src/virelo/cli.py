@@ -194,6 +194,12 @@ def configure(
     _login(base_url, api_key or STATE.api_key, workspace, verify)
 
 
+NO_MODELS_KEY = (
+    'No models key saved. Create a key with access "Models only" in Settings → API keys, then run '
+    "`virelo connect https://your-virelo` (or pass it with --key). Tools are never given your account key."
+)
+
+
 def _connect_models(base_url: str | None, key: str | None) -> tuple[str, str]:
     """Check a models key with the gateway and keep it; returns (url, key)."""
     from virelo import credentials
@@ -242,10 +248,11 @@ def connect(
     from virelo import credentials
     from virelo import setup_tools as S
 
-    saved_url, saved_key = credentials.load(None)
+    # Only a "Models only" key is handed to tools, never the account key.
+    saved_url, saved_key = credentials.load(None, models_only=True)
     if print_key:
         if not saved_key:
-            fail("Not connected. Run `virelo connect https://your-virelo`.")
+            fail(NO_MODELS_KEY)
         typer.echo(saved_key)
         return
     if status or forget:
@@ -271,7 +278,7 @@ def connect(
         return
     if key or not (saved_url and saved_key):
         if not sys.stdin.isatty() and not key:
-            fail("Not connected. Run `virelo connect https://your-virelo` first.")
+            fail(NO_MODELS_KEY)
         _connect_models(STATE.base_url or saved_url, key)
     _setup(tool, model, fast_model, dry_run, env_only=False)
 
@@ -351,9 +358,9 @@ def _setup(tool: str, model: str | None, fast_model: str, dry_run: bool, env_onl
     from virelo import credentials
     from virelo import setup_tools as S
 
-    url, key = credentials.load(STATE.base_url)
+    url, key = credentials.load(STATE.base_url, models_only=True)
     if not url or not key:
-        fail("Not connected. Run `virelo connect https://your-virelo` first.")
+        fail(NO_MODELS_KEY)
     assert url
     model = model or _default_model()
     try:
