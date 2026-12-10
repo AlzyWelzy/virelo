@@ -657,21 +657,28 @@ def test_connection(
     alias = model or _default_model()
     headers = {"Authorization": f"Bearer {m_key}"}
     try:
-        r = httpx.get(f"{base}/v1/models", headers=headers, timeout=20)
+        r = _get_models(base, m_key)
         ids = [m.get("id") for m in r.json().get("data", [])] if r.status_code == 200 else []
         check(r.status_code == 200, f"models key {'accepted' if r.status_code == 200 else f'HTTP {r.status_code}'}")
         if r.status_code == 200:
             check(alias in ids, f"model {alias} {'is available' if alias in ids else 'is not available for this key'}")
         if r.status_code != 200 or alias not in ids:
             raise typer.Exit(1)
-        t0 = time.monotonic()
-        r = httpx.post(
-            f"{base}/v1/chat/completions",
-            headers={**headers, "User-Agent": f"{USER_AGENT} (virelo test)"},
-            json={"model": alias, "messages": [{"role": "user", "content": "Reply with one word: ready"}],
-                  "max_tokens": 256},
-            timeout=180,
-        )  # fmt: skip
+        for attempt in range(3):  # a connection that never opened sent nothing, so trying again is safe
+            t0 = time.monotonic()
+            try:
+                r = httpx.post(
+                    f"{base}/v1/chat/completions",
+                    headers={**headers, "User-Agent": f"{USER_AGENT} (virelo test)"},
+                    json={"model": alias, "messages": [{"role": "user", "content": "Reply with one word: ready"}],
+                          "max_tokens": 256},
+                    timeout=httpx.Timeout(180, connect=20),
+                )  # fmt: skip
+                break
+            except (httpx.ConnectTimeout, httpx.ConnectError):
+                if attempt == 2:
+                    raise
+                time.sleep(1 + attempt * 2)
         took = time.monotonic() - t0
         if r.status_code == 200:
             choice = (r.json().get("choices") or [{}])[0]

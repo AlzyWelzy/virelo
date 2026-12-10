@@ -11,6 +11,8 @@ version they lead to.
 
 ### Fixed
 
+- `virelo test` tries the chat request again (up to 3 times) when the connection to the gateway never opened, for example a TLS handshake timeout, and reads the model list through the same retrying helper as the other commands.
+
 - Coding teams: a task whose branch has no changes is asked once to make them with its tools before it is
   taken as needing no change. In a live run an agent answered with the code instead of writing it, and the
   task was merged empty.

@@ -181,3 +181,25 @@ def test_model_list_is_tried_again_after_a_timeout(monkeypatch):
     with pytest.raises(typer.Exit):
         cli._gateway_models(BASE, KEY)
     assert len(calls) == 3
+
+
+def test_virelo_test_tries_the_chat_again_when_the_connection_never_opened(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIRELO_CONFIG", str(tmp_path / "c.json"))
+    monkeypatch.setenv("VIRELO_BASE_URL", BASE)
+    monkeypatch.setenv("VIRELO_INFERENCE_KEY", "vk_models")
+    posts = []
+
+    def get(url, **kw):
+        return httpx.Response(200, json={"data": [{"id": "virelo-coder"}]})
+
+    def post(url, **kw):
+        posts.append(url)
+        if len(posts) == 1:
+            raise httpx.ConnectTimeout("_ssl.c:994: The handshake operation timed out")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ready"}}]})
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    r = CliRunner().invoke(cli.app, ["test", "--model", "virelo-coder"])
+    assert "virelo-coder answered in" in r.output and len(posts) == 2, r.output
