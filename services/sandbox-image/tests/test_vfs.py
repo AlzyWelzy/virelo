@@ -122,12 +122,12 @@ def test_prefixed_patch_never_creates_b_paths(root, git):
         b"diff --git a/app/x.py b/app/x.py\nnew file mode 100644\n--- /dev/null\n+++ b/app/x.py\n"
         b"@@ -0,0 +1 @@\n+new\n"
     )
-    code, out = vfs(root, "apply-patch", "--size", str(len(patch)), stdin=patch)
+    _code, out = vfs(root, "apply-patch", "--size", str(len(patch)), stdin=patch)
     assert out["ok"] is False, out
     assert not (root / "b").exists() and (root / "app" / "x.py").read_text() == "old\n"
     # An unprefixed patch still applies at -p0.
     plain = b"--- app/x.py\n+++ app/x.py\n@@ -1 +1 @@\n-old\n+new\n"
-    code, out = vfs(root, "apply-patch", "--size", str(len(plain)), stdin=plain)
+    _code, out = vfs(root, "apply-patch", "--size", str(len(plain)), stdin=plain)
     assert out["ok"] is True, out
     assert (root / "app" / "x.py").read_text() == "new\n"
 
