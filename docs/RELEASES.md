@@ -7,8 +7,12 @@
 > the released images; `update.sh --use-release` moved it through
 > 0.2.0-rc.1 to rc.3, back to 0.1.0 and forward again with the data intact;
 > and a second, empty machine was rebuilt from the off-site backup alone
-> (`docs/DISASTER_RECOVERY.md`). Not verified on a virtual machine: the GPU
-> profile, which the live server runs.
+> (`docs/DISASTER_RECOVERY.md`). With 0.4.0 (2026-12-10) the same VM went
+> from 0.3.0 to 0.4.0-rc.2 (new migrations), passed the gateway and coding-team
+> tests and a point-in-time recovery check, was rolled back to 0.3.0 by
+> restoring the pre-update snapshot, and was updated again, with the data intact
+> at each step. Not verified on a virtual machine: the GPU profile, which the
+> live server runs.
 
 A Virelo release is a version tag `vMAJOR.MINOR.PATCH` on the repository.
 For each one, the release workflow (`.github/workflows/release.yml`)
