@@ -11,6 +11,10 @@ version they lead to.
 
 ### Added
 
+- `virelo acp --remote` (`docs/ACP_INTEGRATION.md`, renamed from `ACP.md`): editors that speak ACP get the server's
+  coding agent. ACP sessions are coding sessions on the server (new, list, load with replay, resume, close,
+  cancel); the local command only relays, with the `virelo login` key; each turn's changes on the branch are
+  shown in the editor.
 - `virelo login`, `connect TOOL`, `disconnect`, `models`, `model use`, `status`, `test`, `workspace list|create|use`,
   `sessions`, `resume` and `cancel` (`docs/VIRELO_CLI.md`). The account key is kept in the system keychain like the
   models key, with the private config file as the fallback, and no command prints a key. `connect TOOL` also
@@ -100,7 +104,7 @@ version they lead to.
 - Models-only (inference) API keys, refused by the rest of the API, and per-key expiry, allowed models and
   endpoints, requests per minute and tokens per day (`docs/API_KEY_SECURITY.md`).
 - `virelo acp`: a coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim,
-  Emacs; `docs/ACP.md`). It reads, searches and edits the project and runs commands, through the editor where
+  Emacs; `docs/ACP_INTEGRATION.md`). It reads, searches and edits the project and runs commands, through the editor where
   the editor offers it. Edits show as diffs. Edits, commands and MCP tools ask permission first, and modes
   (ask, accept edits, read only) change that. Paths outside the project are refused, cancelling stops the turn,
   and stdio MCP servers from the editor are supported. The model runs on Virelo through the model gateway.

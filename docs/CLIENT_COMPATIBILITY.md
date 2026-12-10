@@ -30,7 +30,7 @@ On CPU installations (llama.cpp server b12973), `/v1/chat/completions`, `/v1/com
 
 ## Virelo's own agent for ACP editors
 
-`virelo acp` ([ACP.md](ACP.md)), from the Python command line:
+`virelo acp` ([ACP_INTEGRATION.md](ACP_INTEGRATION.md)), from the Python command line:
 
 | Check | Result |
 | --- | --- |

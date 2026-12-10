@@ -415,14 +415,24 @@ def acp(
     model: Annotated[
         str | None, typer.Option("--model", "-m", help="Model alias the agent uses (default: `virelo model`).")
     ] = None,
+    remote: Annotated[
+        bool, typer.Option("--remote", help="Work in a coding session on the server instead of your local files.")
+    ] = False,
+    project: Annotated[
+        str | None, typer.Option("--project", "-p", help="With --remote: the project (default: found from the folder).")
+    ] = None,
 ) -> None:
     """Run the coding agent for editors that speak the Agent Client Protocol (Zed, JetBrains, Neovim, Emacs).
 
-    The editor starts this command and talks to it over stdin/stdout; see docs/ACP.md for each editor's
-    settings. Run `virelo connect` once first."""
+    The editor starts this command and talks to it over stdin/stdout; see docs/ACP_INTEGRATION.md. By default
+    the agent works in your local files with the server's model (`virelo connect` first). With --remote this
+    command only relays: the agent runs on the server in a coding session, with the key from `virelo login`."""
     from virelo import credentials
     from virelo.acp import serve
 
+    if remote:
+        serve(STATE.base_url, STATE.api_key, "", remote=True, project=project)
+        return
     url, key = credentials.load(STATE.base_url)
     serve(url and normalise_base_url(url), STATE.api_key or key, model or _default_model())
 

@@ -70,7 +70,7 @@ virelo connect https://virelo.example.org    # a models key for editors, kept in
 virelo connect claude                        # set up a coding tool or editor (docs/VIRELO_CLI.md, docs/CODING_TOOLS.md)
 virelo status                                # server, account, keys (never shown), default model, tools
 virelo test                                  # end-to-end check with a short answer from the model
-virelo acp                                   # the coding agent editors start (docs/ACP.md)
+virelo acp                                   # the coding agent editors start (docs/ACP_INTEGRATION.md)
 virelo session new PROJECT "Fix the parser" --prompt "..."   # an agent on its own branch (docs/CODING_SESSIONS.md)
 virelo session diff SESSION                  # what it changed; also send, watch, checkpoint, restore, fork…
 virelo env set PROJECT API_TOKEN             # a project variable, typed hidden or piped on stdin

@@ -189,7 +189,7 @@ print(client.chat.completions.create(model="virelo-coder", messages=[{"role": "u
 ```
 
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, Neovim, Emacs) can run Virelo's own coding
-agent, `virelo acp`, which uses the gateway: see [ACP.md](ACP.md).
+agent, `virelo acp`, which uses the gateway: see [ACP_INTEGRATION.md](ACP_INTEGRATION.md).
 
 Settings for Claude Code, Codex, OpenCode, Kilo Code, Cline, Continue, Qwen Code, Aider and OpenHands are in
 [CODING_TOOLS.md](CODING_TOOLS.md). Which tools have been tested against the gateway, with what results, is

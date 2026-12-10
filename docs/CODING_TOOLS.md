@@ -225,7 +225,7 @@ where it works.
 
 ## Editors with the Agent Client Protocol
 
-Zed, JetBrains IDEs, Neovim and Emacs can run Virelo's own agent instead: see [ACP.md](ACP.md). For inline
+Zed, JetBrains IDEs, Neovim and Emacs can run Virelo's own agent instead: see [ACP_INTEGRATION.md](ACP_INTEGRATION.md). For inline
 completion in VS Code, see [VSCODE.md](VSCODE.md).
 
 ## Tools not covered here
