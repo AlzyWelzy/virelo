@@ -106,6 +106,18 @@ async def test_write_file_limit_and_audit(project, sandboxd):
     sandboxd.reply = {"exit_code": 0, "stdout": json.dumps({"path": "a.py", "size": 1, "created": True})}
     assert "Created a.py" in await ct.write_file(c, "a.py", "x")
     assert project["audits"] == [("write_file", {"path": "a.py", "size": 1})]
+    assert "looks like a diff" not in await ct.write_file(c, "a.py", "x")
+    # Content that is a diff is written as it is, with a note that apply_patch was probably meant.
+    pasted = '"""Doc."""\n+\n+import sys\n+\n+def main():\n+    print(1)\n'
+    assert "use apply_patch" in await ct.write_file(c, "a.py", pasted)
+
+
+def test_looks_like_diff():
+    assert ct.looks_like_diff("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n")
+    assert ct.looks_like_diff("first\n+two\n+three\n+four\n")
+    assert not ct.looks_like_diff("- item\n- item\n- item\n")  # a Markdown list
+    assert not ct.looks_like_diff("x = 1\ny = x + 1\n+z\n")
+    assert not ct.looks_like_diff("+a\n+b\n")  # too short to tell
 
 
 async def test_run_command_policy_and_timeout_cap(project, sandboxd):

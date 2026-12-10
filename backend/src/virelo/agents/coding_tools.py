@@ -189,7 +189,27 @@ async def write_file(ctx: RunContext[ChatDeps], path: str, content: str) -> str:
         res = await ops.write(SandboxClient(), c.target, path, data, limit=AGENT_WRITE_LIMIT)
     except SandboxError as e:
         return _err(e)
-    return f"{'Created' if res.get('created') else 'Updated'} {res['path']} ({res['size']} bytes)."
+    done = f"{'Created' if res.get('created') else 'Updated'} {res['path']} ({res['size']} bytes)."
+    if looks_like_diff(content):
+        done += (
+            " Note: this content looks like a diff (lines starting with '+' or hunk headers), and write_file wrote"
+            " it as it is. If you meant to change the file with a patch, use apply_patch instead, then read the"
+            " file to check it."
+        )
+    return done
+
+
+def looks_like_diff(content: str) -> bool:
+    """Content that is probably a patch or a diff hunk rather than a file: models sometimes pass one to
+    write_file, which then writes the '+' markers into the file."""
+    lines = [line for line in content.splitlines() if line.strip()]
+    if len(lines) < 3:
+        return False
+    if any(line.startswith("@@ -") for line in lines) and any(
+        line.startswith(("+++ ", "--- ")) for line in lines
+    ):
+        return True
+    return sum(line.startswith("+") for line in lines) >= 0.6 * len(lines)
 
 
 async def apply_patch(ctx: RunContext[ChatDeps], patch: str) -> str:

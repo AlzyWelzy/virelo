@@ -51,7 +51,9 @@ def project_instructions(ctx: RunContext[ChatDeps]) -> str:
     return (
         f'This conversation is attached to the code project "{ctx.deps.project_name or "project"}". For any '
         "work on its code (reading, changing, testing, committing) delegate to the 'coder' specialist with a "
-        "complete description of the task; it works in the project's sandbox."
+        "complete description of the task; it works in the project's sandbox. If the coder stops before the "
+        "task is done (for example, its step budget ran out), delegate to it again with what is left to do and "
+        "what it already did."
     )
 
 

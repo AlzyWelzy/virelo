@@ -42,7 +42,8 @@ The supervisor itself creates images, speech and video with its media tools (bel
 
 - At most **4 delegations** per turn.
 - **Depth 1**: specialists cannot delegate.
-- Each delegation has its own budget: **12 model requests** and **16 tool calls**. The supervisor keeps its
+- Each delegation has its own budget: **12 model requests** and **16 tool calls** (the `coder` working on an
+  attached code project: **24** and **32**, since editing, testing and fixing take more steps). The supervisor keeps its
   own per-turn limits (`VIRELO_AGENT_REQUEST_LIMIT`, `VIRELO_AGENT_MAX_TOOL_CALLS`), so the worst case for
   one turn is fixed: the supervisor's limits plus 4 × the specialist budget. Specialist tokens are added to
   the run's recorded usage.
@@ -176,8 +177,10 @@ specialists.
 - a department lead may **assign at most 3 times** per task;
 - **depth at most 2** (supervisor → lead → member); members and delegated agents never get `delegate`, and a
   member never gets `assign`, so loops are impossible;
-- every delegated or assigned run has its own budget of **12 model requests and 16 tool calls**; their tokens
-  are added to the run's usage. Worst case for one turn: the supervisor's limits + 4 × (1 + 3) sub-run
+- every delegated or assigned run has its own budget of **12 model requests and 16 tool calls** (the `coder`
+  on a code project: 24 and 32); their tokens are added to the run's usage. When a delegated run's history
+  passes about 120,000 characters, the oldest large tool outputs are replaced by a short note (the latest 4
+  are always kept), so long coding runs stay within the model's context. Worst case for one turn: the supervisor's limits + 4 × (1 + 3) sub-run
   budgets;
 - a failing custom agent is reported to its caller as text; it does not fail the turn.
 

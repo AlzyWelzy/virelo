@@ -39,8 +39,9 @@ a link to its session. In the session you can read the conversation, look at the
 When the team stops with **Needs attention**, choose one of these:
 
 - **Retry** runs a failed, blocked or cancelled task again from the start, in a new session.
-- **Approve anyway** merges a failed task's changes as they are. Use it when you disagree with the reviewer, or
-  when the agent had to touch a file outside its task.
+- **Approve anyway** merges a failed task's changes as they are. Use it when you disagree with the reviewer.
+  Files put back because the task does not own them stay put back; the agent's version is still in the task
+  branch's history, in the commit before "Put back files … does not own".
 - **Carry on** continues the team after you changed something by hand.
 - **Run QA again** re-checks the result after you fixed things on the team's branch (**Open the team's branch**).
 
@@ -117,7 +118,9 @@ blocked      failed
   summaries of the tasks it waited for. It works and commits on its branch. Anything left uncommitted is
   committed for it when its turn ends.
 - **Ownership.** The files changed on its branch since it started are compared with what it owns. If it changed
-  others, it is asked to put them back, up to 2 times. After that the task fails, and you can approve it anyway.
+  others, it is asked to put them back, up to 2 times. After that Virelo puts them back itself, in a commit on
+  the task's branch: files that existed get their old content again, and new files are removed. The task shows
+  which files, and the rest of its work goes on to review. If they cannot be put back, the task fails.
 - **Review.** A reviewer model reads the task and the diff (up to 40,000 characters) and approves it or writes
   notes. With notes, the agent is asked to fix its work, up to 2 times. After that the task fails, and you can
   approve it anyway. A task that changed nothing is merged without review.
@@ -144,8 +147,11 @@ end with `QA: PASS` or `QA: FAIL`. Then:
 - your QA command, if you gave one, runs on the team's branch under the project's command policy, for up to
   15 minutes.
 
-The team is **done** when the agent said PASS and the command exited 0. Otherwise the team **needs attention**,
-and its window shows the agent's report and the command's output.
+The team is **done** when the agent said PASS and the command exited 0. Otherwise the QA agent gets one
+**fix round**: it is told what failed (the end of the command's output, or its own FAIL report) and asked to fix
+it, commit, and end with `QA: PASS` or `QA: FAIL` again. Then the command runs again. A command that the
+project's policy refused gets no fix round. If QA still does not pass, the team **needs attention**, and its
+window shows the agent's report, the command's output, and the report from before the fix round.
 
 ## Limits and costs
 
@@ -156,6 +162,7 @@ and its window shows the agent's report and the command's output.
 | Teams at work per project | 2 (planning or running) |
 | New teams per user | 20 per hour (starting and re-running QA count too) |
 | Fix rounds per task | 2 (ownership and review together); 1 continuation after a failed turn |
+| QA fix rounds | 1 |
 | A team's job | up to 24 hours |
 
 - **Your concurrent-run allowance applies.** Each agent's turn is an ordinary chat run as you. With the default
@@ -206,7 +213,8 @@ Audited actions:
 
 - `coding.team.create`, `plan`, `start`, `cancel`, `qa.rerun`, `task.retry`, `task.approve`, `delete`;
 - `coding.team.merge` (`task`, `commit`, and `resolved_by` when the integration agent merged), `conflict`
-  (`task`, `files`), `qa` (`passed`, `commit`);
+  (`task`, `files`), `restore` (`task`, `files` put back), `qa` (`passed`, `commit`, and `fixing` when it
+  goes to a fix round);
 - the sessions it creates are audited as `coding.session.create` with `team`.
 
 ## How it works
@@ -249,9 +257,10 @@ Audited actions:
     verdict, and the git helpers against real git (commit, changed files, conflicts, merge, merge abort, a dirty
     worktree, missing branches).
   - `test_coding_team_engine.py`: drives the engine step by step with real git and scripted agents. It covers
-    dependencies and their order, review rounds, ownership fixes and failures, blocked tasks, conflicts resolved
-    and unresolved, a failed turn continued, the parallel limit, a dirty team worktree holding merges, QA pass
-    and fail, the QA command, and losing access.
+    dependencies and their order, review rounds, ownership fixes, files put back (names git would read as
+    patterns too), blocked tasks, conflicts resolved and unresolved, a failed turn continued, the parallel
+    limit, a dirty team worktree holding merges, QA pass and fail, the QA command, the QA fix round, a refused
+    QA command, and losing access.
 - **SDK:** `sdk/python/tests/test_teams.py` covers the client, the async client and `virelo team`.
 - **RLS:** `tests/sql/rls_coding.sql` covers teams and tasks for members, viewers and other workspaces,
   including sessions of another workspace.

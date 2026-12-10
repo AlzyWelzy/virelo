@@ -292,6 +292,8 @@ export type TeamTask = TeamTaskIn & {
   finished_at: string | null;
 };
 
+type TeamQaCommand = { command: string; exit_code: number; refused: string; output: string; timed_out?: boolean };
+
 export type TeamQa = {
   status?: "running" | "done";
   run_id?: string;
@@ -299,7 +301,11 @@ export type TeamQa = {
   run_status?: string;
   summary?: string;
   passed?: boolean;
-  command?: { command: string; exit_code: number; refused: string; output: string; timed_out?: boolean };
+  command?: TeamQaCommand;
+  /** Fix rounds so far: QA found problems and the QA agent was asked to fix them. */
+  round?: number;
+  /** The report of the QA run before the fix round. */
+  earlier?: { verdict?: "PASS" | "FAIL" | "NONE"; summary?: string; command?: TeamQaCommand; run_status?: string };
 };
 
 export type Team = {

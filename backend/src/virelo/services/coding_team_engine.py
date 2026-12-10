@@ -469,6 +469,7 @@ async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, id
         await teams.commit_all(sb, tt, f"{t.title} ({t.key})", identity)
     changed = await teams.changed_files(sb, tt, cs.base_commit)
     violations = teams.outside(changed, list(t.owns))
+    restored = list(t.violations) if t.status == "reviewing" else []  # files put back on an earlier step
     result = teams.clip(answer) if t.status == "running" else t.result
     views[t.key].result = result
     if violations:
@@ -485,30 +486,40 @@ async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, id
                     result=result,
                 )
             return
-        await _update_task(
-            uid,
-            t.id,
-            status="failed",
-            violations=violations,
-            changed=changed,
-            result=result,
-            error=f"It changed files it does not own: {', '.join(violations[:10])}",
-            finished_at=_now(),
-        )
-        t.status = "failed"
-        return
+        # Asked enough: put those files back ourselves, and review what is left. The task keeps the list.
+        try:
+            await teams.restore(
+                sb, tt, cs.base_commit, violations, f"Put back files {t.key} does not own", identity
+            )
+            changed = await teams.changed_files(sb, tt, cs.base_commit)
+        except SandboxError as e:
+            await _update_task(
+                uid,
+                t.id,
+                status="failed",
+                violations=violations,
+                changed=changed,
+                result=result,
+                error=f"It changed files it does not own ({', '.join(violations[:10])}), and they could not be "
+                f"put back: {e.message}",
+                finished_at=_now(),
+            )
+            t.status = "failed"
+            return
+        restored = violations
+        await _audit(uid, team, "coding.team.restore", task=t.key, files=violations[:20])
     if not changed:
         await _update_task(
-            uid, t.id, status="merged", changed=[], violations=[], result=result, finished_at=_now(),
+            uid, t.id, status="merged", changed=[], violations=restored, result=result, finished_at=_now(),
             review={"skipped": "no changes"},
         )  # fmt: skip
         t.status = "merged"
         return
     if not team.review:
-        await _update_task(uid, t.id, status="approved", changed=changed, violations=[], result=result)
+        await _update_task(uid, t.id, status="approved", changed=changed, violations=restored, result=result)
         t.status = "approved"
         return
-    await _update_task(uid, t.id, status="reviewing", changed=changed, violations=[], result=result)
+    await _update_task(uid, t.id, status="reviewing", changed=changed, violations=restored, result=result)
     diff, truncated = await teams.diff_text(sb, tt, cs.base_commit)
     try:
         verdict = await reviewer(task=_task_text(t), diff=diff, truncated=truncated, summary=result)
@@ -583,6 +594,32 @@ async def _qa(
             passed = False
     qa["passed"] = passed
     sha = await teams.head(sb, integ_t)
+    fixable = not (qa.get("command") or {}).get("refused")  # a refused command stays refused
+    if not passed and fixable and qa.get("round", 0) < teams.QA_FIX_ROUNDS:
+        # Once more: the QA agent gets what failed and fixes it, then QA runs again.
+        prompt = teams.qa_fix_prompt(
+            team_branch=team.branch,
+            qa_command=team.qa_command,
+            verdict=qa["verdict"],
+            report=integ_answer,
+            command=qa.get("command"),
+        )
+        run_id = await _send(p, integ, prompt)
+        if run_id is not None:
+            earlier = {k: qa[k] for k in ("verdict", "summary", "command", "run_status") if k in qa}
+            await _update_team(
+                uid,
+                team.id,
+                qa={
+                    "status": "running",
+                    "run_id": str(run_id),
+                    "round": qa.get("round", 0) + 1,
+                    "earlier": earlier,
+                },
+                note="QA found problems; the QA agent is fixing them, then QA runs again.",
+            )
+            await _audit(uid, team, "coding.team.qa", passed=False, commit=sha, fixing=True)
+            return False
     await _update_team(
         uid,
         team.id,
