@@ -9,6 +9,11 @@ version they lead to.
 
 ## [Unreleased]
 
+### Changed
+
+- Coding teams: task and review prompts tell the agent to change the files itself with its tools. In a live
+  run an agent answered a review with file contents for someone else to paste, and the task failed.
+
 ### Security
 
 - Changing your password now also revokes all your API keys, as a password reset already did; the audit entry
