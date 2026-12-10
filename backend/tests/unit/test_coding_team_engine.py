@@ -506,3 +506,56 @@ def test_halts_when_access_is_lost(repo: Path, monkeypatch):
     monkeypatch.setattr(engine, "_load", _load)
     assert w.step() is True
     assert w.team.status == "failed" and "no longer change" in w.team.error
+
+
+def _qa_world(repo: Path, monkeypatch, integration, ok):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False, qa_command="make test")
+
+    async def run_command(sb, t, settings, command, **kw):
+        good = ok(w.worktree(w.team.integration_session_id))
+        return NS(exit_code=0 if good else 2, stdout="ok" if good else "ImportError: x", stderr="", refused="",
+                  timed_out=False)  # fmt: skip
+
+    @contextlib.asynccontextmanager
+    async def no_db(*a, **k):
+        yield None
+
+    async def load_env(s, pid):
+        return NS(values={}, mask=lambda x: x)
+
+    monkeypatch.setattr(engine.ops, "run_command", run_command)
+    monkeypatch.setattr(engine, "db_session", no_db)
+    monkeypatch.setattr(engine.coding_env, "load", load_env)
+    w.agents = {"api": coder({"app/a.py": "a\n"}), "integration": integration}
+    return w
+
+
+def test_qa_run_that_stopped_is_checked_again_not_fixed(repo: Path, monkeypatch):
+    def integration(wt: Path, prompt: str):
+        if "stopped before it gave a verdict" in prompt:
+            return "All good.\nQA: PASS", RunStatus.succeeded
+        return "I ran out of", RunStatus.failed
+
+    w = _qa_world(repo, monkeypatch, integration, lambda wt: True)
+    w.until_done()
+    assert w.team.status == "done" and w.team.qa["passed"] is True and w.team.qa["round"] == 1
+    retry = w.prompts["integration"][1]
+    assert "`make test` passed" in retry and "QA found problems" not in retry
+    assert w.team.qa["earlier"]["run_status"] == "failed" and w.team.qa["earlier"]["verdict"] == "NONE"
+
+
+def test_qa_fix_that_breaks_the_command_is_undone(repo: Path, monkeypatch):
+    def integration(wt: Path, prompt: str):
+        if "QA found problems" in prompt:
+            write(wt, "app/broken.py", "x\n")  # "fixes" that break the tests
+            return "Tidied up.\nQA: PASS", RunStatus.succeeded
+        return "Missing docs.\nQA: FAIL", RunStatus.succeeded
+
+    w = _qa_world(repo, monkeypatch, integration, lambda wt: not (wt / "app" / "broken.py").exists())
+    w.until_done()
+    assert "`make test` passed: keep it passing." in w.prompts["integration"][1]
+    qa = w.team.qa
+    assert qa["undone"]["exit_code"] == 2 and qa["command"]["exit_code"] == 0
+    assert w.team.status == "done" and qa["passed"] is True  # the fix round's PASS, on the branch that passes
+    assert "app/broken.py" not in git(w.repo, "ls-tree", "-r", "--name-only", w.team.branch)
+    assert any(a == "coding.team.qa.undo" for a, _ in w.audits)

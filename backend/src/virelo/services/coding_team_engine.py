@@ -574,39 +574,36 @@ async def _qa(
     )
     passed = verdict == "PASS"
     if team.qa_command:
-        async with db_session(uid) as s:
-            env = await coding_env.load(s, proj.id)
-        try:
-            res = await ops.run_command(
-                sb, integ_t, proj.settings, team.qa_command, timeout_s=900, env=env.values, mask=env.mask
-            )
-            out = (res.stdout + ("\n" + res.stderr if res.stderr else "")).strip()
-            qa["command"] = {
-                "command": team.qa_command,
-                "exit_code": res.exit_code,
-                "refused": res.refused or "",
-                "output": out[-6000:],
-                "timed_out": res.timed_out,
-            }
-            passed = passed and not res.refused and res.exit_code == 0
-        except SandboxError as e:
-            qa["command"] = {"command": team.qa_command, "exit_code": -1, "refused": "", "output": e.message}
-            passed = False
+        qa["command"] = await _qa_command(uid, team, proj, sb, integ_t)
+        earlier = qa.get("earlier") or {}
+        if not _command_ok(qa["command"]) and _command_ok(earlier.get("command")) and earlier.get("commit"):
+            # The fix round broke a command that passed before it: put the branch back to where it passed.
+            await teams.reset_to(sb, integ_t, earlier["commit"])
+            qa["undone"] = qa["command"]
+            qa["command"] = await _qa_command(uid, team, proj, sb, integ_t)
+            await _audit(uid, team, "coding.team.qa.undo", commit=earlier["commit"])
+            passed = verdict == "PASS" or earlier.get("verdict") == "PASS"
+        passed = passed and _command_ok(qa["command"])
     qa["passed"] = passed
     sha = await teams.head(sb, integ_t)
     fixable = not (qa.get("command") or {}).get("refused")  # a refused command stays refused
     if not passed and fixable and qa.get("round", 0) < teams.QA_FIX_ROUNDS:
         # Once more: the QA agent gets what failed and fixes it, then QA runs again.
-        prompt = teams.qa_fix_prompt(
-            team_branch=team.branch,
-            qa_command=team.qa_command,
-            verdict=qa["verdict"],
-            report=integ_answer,
-            command=qa.get("command"),
-        )
+        if qa["verdict"] == "NONE" and _command_ok(qa.get("command")):
+            # The QA agent stopped before a verdict, but nothing is known to be broken: check again, not "fix".
+            prompt = teams.qa_retry_prompt(team_branch=team.branch, qa_command=team.qa_command)
+        else:
+            prompt = teams.qa_fix_prompt(
+                team_branch=team.branch,
+                qa_command=team.qa_command,
+                verdict=qa["verdict"],
+                report=integ_answer,
+                command=qa.get("command"),
+            )
         run_id = await _send(p, integ, prompt)
         if run_id is not None:
             earlier = {k: qa[k] for k in ("verdict", "summary", "command", "run_status") if k in qa}
+            earlier["commit"] = sha
             await _update_team(
                 uid,
                 team.id,
@@ -632,3 +629,27 @@ async def _qa(
     )
     await _audit(uid, team, "coding.team.qa", passed=passed, commit=sha)
     return True
+
+
+def _command_ok(command: dict | None) -> bool:
+    """True when there is no QA command result to hold against the branch, or it passed."""
+    return not command or (command.get("exit_code") == 0 and not command.get("refused"))
+
+
+async def _qa_command(uid, team, proj, sb, integ_t) -> dict:
+    async with db_session(uid) as s:
+        env = await coding_env.load(s, proj.id)
+    try:
+        res = await ops.run_command(
+            sb, integ_t, proj.settings, team.qa_command, timeout_s=900, env=env.values, mask=env.mask
+        )
+    except SandboxError as e:
+        return {"command": team.qa_command, "exit_code": -1, "refused": "", "output": e.message}
+    out = (res.stdout + ("\n" + res.stderr if res.stderr else "")).strip()
+    return {
+        "command": team.qa_command,
+        "exit_code": res.exit_code,
+        "refused": res.refused or "",
+        "output": out[-6000:],
+        "timed_out": res.timed_out,
+    }
