@@ -9,13 +9,6 @@ version they lead to.
 
 ## [Unreleased]
 
-### Fixed
-
-- `install.sh`, `update.sh`, `backup.sh` and `restore.sh` wait up to 15 minutes for the package lock
-  (`VIRELO_APT_LOCK_TIMEOUT`) instead of failing when unattended-upgrades holds it, as it often does after boot.
-- `update.sh` makes sure every image of the release in use is on the machine (downloading and verifying any
-  that are missing) before it changes anything, so the rollback it prints cannot fail on a missing image.
-
 ## [0.4.0] - release candidate
 
 ### Added
@@ -91,6 +84,10 @@ version they lead to.
 
 ### Fixed
 
+- `install.sh`, `update.sh`, `backup.sh` and `restore.sh` wait up to 15 minutes for the package lock
+  (`VIRELO_APT_LOCK_TIMEOUT`) instead of failing when unattended-upgrades holds it, as it often does after boot.
+- `update.sh` makes sure every image of the release in use is on the machine (downloading and verifying any
+  that are missing) before it changes anything, so the rollback it prints cannot fail on a missing image.
 - `virelo test` tries the chat request again (up to 3 times) when the connection to the gateway never opened, for example a TLS handshake timeout, and reads the model list through the same retrying helper as the other commands.
 - Coding teams: a task whose branch has no changes is asked once to make them with its tools before it is
   taken as needing no change. In a live run an agent answered with the code instead of writing it, and the
