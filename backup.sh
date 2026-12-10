@@ -42,7 +42,7 @@ DATABASES=(virelo temporal temporal_visibility)
 export RESTIC_REPOSITORY=$REPO RESTIC_PASSWORD_FILE=$PASSFILE
 
 ensure_restic() {
-  have restic || { step "Installing restic"; apt-get update -q >/dev/null; apt_install restic; }
+  have restic || { step "Installing restic"; apt_get update -q >/dev/null; apt_install restic; }
   if [[ ! -s $PASSFILE ]]; then
     random_secret 48 64 >"$PASSFILE"; chmod 600 "$PASSFILE"; chown root:root "$PASSFILE"
     ok "Generated backup password: $PASSFILE (keep a copy somewhere safe, off this machine)"

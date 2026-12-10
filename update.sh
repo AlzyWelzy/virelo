@@ -91,6 +91,22 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# ------------------------------------------------------------------ rollback images
+# The printed rollback starts the release in use now from the images on this machine. Make sure they are
+# here (verified, like any release download) before anything changes, so that rollback cannot fail on a
+# missing image.
+if [[ -n $BEFORE_TAG ]] && release_mode; then
+  missing=0
+  while IFS= read -r img; do
+    [[ -n $img ]] && ! docker image inspect "$img" >/dev/null 2>&1 && missing=$((missing + 1))
+  done < <(compose config --images | sort -u)
+  if (( missing )); then
+    step "Downloading the $missing missing image(s) of $BEFORE_TAG, for a rollback"
+    verify_release_images
+    pull_missing_images
+  fi
+fi
+
 # ------------------------------------------------------------------ backup
 if (( BACKUP )); then
   step "Backup before update"

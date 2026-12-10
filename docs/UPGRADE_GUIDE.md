@@ -146,7 +146,12 @@ They follow this pattern (run from the checkout):
    sudo ./restore.sh <snapshot-id> --yes
    ```
 
-   `restore.sh` keeps the image version you set in step 2 and starts the
+   `restore.sh` keeps the image version you set in step 2 and uses the
+   images on this machine. `update.sh` checks before it
+   changes anything that the release in use has all its images here (and
+   downloads and verifies any that are missing). If you roll back to a
+   release this machine never ran, pull its images first:
+   `sudo ./infrastructure/install/stack.sh pull`. Then `restore.sh` starts the
    stack. **If no migrations changed**, start the stack instead:
    `sudo ./infrastructure/install/stack.sh up` (for a release, step 2 without
    `--skip-stack` already did).
