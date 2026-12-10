@@ -41,6 +41,7 @@ def test_sdk_handoff(owner_db):  # noqa: F811
     # gateway-load.sh asks for more users, each with a models-only key, to load the gateway as several people.
     load_keys = [models_key]
     for i in range(int(os.environ.get("VIRELO_E2E_HANDOFF_USERS", "1")) - 1):
+        reset_rate_limits()  # sign-ups are limited per address, and every test sign-up comes from one
         _, other = signup_and_activate(owner_db, admin, f"load{i}")
         load_keys.append(new_key(other, name="gateway-load", kind="inference"))
     wait_key_cache()
