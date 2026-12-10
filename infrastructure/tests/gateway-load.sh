@@ -41,7 +41,7 @@ status=0
 docker run --rm --user "$(id -u):$(id -g)" --env-file "$out/keys.env" -e VIRELO_LIVE_BASE_URL="$url" \
   -e VIRELO_LOAD_LEVELS -e VIRELO_LOAD_ROUNDS -e VIRELO_LOAD_CHAT_TOKENS -e VIRELO_LOAD_ENDPOINTS \
   -v "$here/gateway_load.py:/gateway_load.py:ro" -w /tmp python:3.12-slim-bookworm \
-  sh -c 'pip install -q --disable-pip-version-check --root-user-action=ignore httpx==0.28.1 >/dev/null 2>&1; python3 /gateway_load.py' \
+  sh -c 'python3 -m venv /tmp/v && /tmp/v/bin/pip install -q --no-cache-dir --disable-pip-version-check httpx==0.28.1 && /tmp/v/bin/python /gateway_load.py' \
   2>&1 | sed -e "$mask" | tee "$out/run.log"
 status=${PIPESTATUS[0]}
 rm -f "$out/keys.env"
