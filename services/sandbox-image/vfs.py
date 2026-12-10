@@ -375,6 +375,17 @@ def cmd_search(a: argparse.Namespace) -> None:
     out({"query": a.query, "results": results, "truncated": truncated})
 
 
+def _prefixed(data: bytes) -> bool:
+    """True when every file name in the patch's ---/+++ lines (other than /dev/null) starts with a/ or b/."""
+    names = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.startswith(("--- ", "+++ ")):
+            name = line[4:].split("\t")[0].strip()
+            if name != "/dev/null":
+                names.append(name)
+    return bool(names) and all(n.startswith(("a/", "b/")) for n in names)
+
+
 def cmd_apply_patch(a: argparse.Namespace) -> None:
     data = read_stdin_exact(a.size)
     if not data.strip():
@@ -384,12 +395,15 @@ def cmd_apply_patch(a: argparse.Namespace) -> None:
         tmp = f.name
     try:
         git = os.path.exists(os.path.join(ROOT, ".git"))  # a directory, or a file in a linked worktree
+        # With a/ and b/ prefixes, only -p1 is right: -p0 would create "b/app/x.py" when -p1 fails for another
+        # reason (such as a "new file" that already exists).
+        levels = ("-p1",) if _prefixed(data) else ("-p1", "-p0")
         attempts: list[list[str]] = []
         if git:
-            for p in ("-p1", "-p0"):
+            for p in levels:
                 attempts.append(["git", "apply", "--recount", "--whitespace=nowarn", p, tmp])
         else:
-            for p in ("-p1", "-p0"):
+            for p in levels:
                 attempts.append(["patch", p, "--forward", "--batch", "--no-backup-if-mismatch", "-i", tmp])
         errors: list[str] = []
         for argv in attempts:
