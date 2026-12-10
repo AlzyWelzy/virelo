@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Run the Python SDK's and command line's live tests (sdk/python/tests/test_live.py, test_coding_live.py,
-# test_cli_live.py) against
+# test_cli_live.py, test_acp_remote_live.py) against
 # this server, in a throwaway container, as a throwaway user.
 #
 #   infrastructure/tests/sdk-live.sh                # all of them
@@ -38,9 +38,9 @@ for _ in $(seq 600); do
 done
 [[ -s $out/handoff/live.json ]] || fail "no account after 600 s (see $out/holder.log)"
 
-tag="virelo-sdk-live:$(cat "$sdk/pyproject.toml" "$here/clients/python.Dockerfile" | sha256sum | cut -c1-12)"
+tag="virelo-sdk-live:$(cat "$sdk/pyproject.toml" "$here/clients/python.Dockerfile" "$0" | sha256sum | cut -c1-12)"
 info "Building the test image"
-docker build -q -t "$tag" -f "$here/clients/python.Dockerfile" --build-arg PACKAGE=pytest-asyncio==1.5.0 \
+docker build -q -t "$tag" -f "$here/clients/python.Dockerfile" --build-arg PACKAGE="pytest-asyncio==1.5.0 agent-client-protocol==1.1.0" \
   --build-context sdk="$sdk" "$here/clients" >"$out/build.log" 2>&1 || fail "build failed (see $out/build.log)"
 
 ( umask 077; jq -r '"VIRELO_LIVE_API_KEY=\(.key)\nVIRELO_LIVE_MODELS_KEY=\(.models_key)\nVIRELO_LIVE_CODE_PROJECT=\(.project)"' "$out/handoff/live.json" >"$out/key.env" )
@@ -50,7 +50,7 @@ status=0
 docker run --rm --user "$(id -u):$(id -g)" --env-file "$out/key.env" -e VIRELO_LIVE_BASE_URL="$url" \
   -e VIRELO_LIVE_CHAT="${VIRELO_LIVE_CHAT:-1}" -e VIRELO_LIVE_SEARCH="${VIRELO_LIVE_SEARCH:-1}" \
   -v "$sdk/tests:/tests:ro" -w /tmp "$tag" \
-  python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function -rs /tests/test_live.py /tests/test_coding_live.py /tests/test_cli_live.py "$@" \
+  python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function -rs /tests/test_live.py /tests/test_coding_live.py /tests/test_cli_live.py /tests/test_acp_remote_live.py "$@" \
   2>&1 | sed -e "s/$key/[key]/g" -e "s/$models_key/[models key]/g" | tee "$out/run.log"
 status=${PIPESTATUS[0]}
 rm -f "$out/key.env"
