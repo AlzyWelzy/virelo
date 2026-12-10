@@ -36,6 +36,11 @@ version they lead to.
 
 - `virelo connect`/`setup`: the model list is fetched up to three times when a request times out. A stalled
   request on the public route made `virelo setup openhands` fail in the live client tests.
+### Fixed
+
+- Coding agents' `apply_patch`: a patch whose paths carry `a/` and `b/` prefixes is applied only with the
+  prefixes stripped. When that failed (for example a "new file" patch for a file that exists), the fallback
+  without stripping created files such as `b/app/x.py`, which coding teams then had to put back.
 
 ### Docs
 
