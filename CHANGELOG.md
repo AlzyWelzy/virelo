@@ -23,6 +23,12 @@ version they lead to.
     (`coding.team.attempt.chosen`).
   - Migration `coding_05`.
 
+### Changed
+
+- Coding teams: when an agent's summary names files or code its branch does not have, the agent is shown the
+  files as they are and asked once to make the changes; review fix rounds also show the files it changed. In a
+  live run an agent reported an `add` function its branch did not contain, and failed the review twice.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

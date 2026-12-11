@@ -715,13 +715,15 @@ async def _check(
             return
         restored = violations
         await _audit(uid, team, "coding.team.restore", task=t.key, files=violations[:20])
+    if changed and t.status == "running" and await _claims_check(t, p, sb, cs, tt, result, changed, restored):
+        return
     if not changed and t.rounds < teams.MAX_ROUNDS and not (t.review or {}).get("no_changes_asked"):
         # Models sometimes answer with the code instead of writing it: say so once before taking "no changes".
         run_id = await _send(p, cs, teams.no_changes_prompt())
         if run_id is not None:
             await _update_task(
                 uid, t.id, status="running", result=result, rounds=t.rounds + 1, run_id=run_id,
-                review={"no_changes_asked": True},
+                review={**(t.review or {}), "no_changes_asked": True},
             )  # fmt: skip
             t.status = "running"
             return
@@ -748,12 +750,18 @@ async def _check(
     except Exception as e:  # the model is down or gave no valid answer: try again on the next step
         log.warning("team %s task %s: review failed: %s", team.id, t.key, e)
         return
-    review = {"approve": bool(verdict.approve), "notes": teams.clip(verdict.notes, 3000), "round": t.rounds}
+    review = {  # keeps what was asked before (claims, no changes): each is asked once
+        **(t.review or {}),
+        "approve": bool(verdict.approve),
+        "notes": teams.clip(verdict.notes, 3000),
+        "round": t.rounds,
+    }
     if verdict.approve:
         await _update_task(uid, t.id, status="approved", review=review)
         t.status = "approved"
     elif t.rounds < teams.MAX_ROUNDS:
-        run_id = await _send(p, cs, teams.review_fix_prompt(verdict.notes or "Improve the changes."))
+        shown = await teams.read_files(sb, tt, changed[:4])
+        run_id = await _send(p, cs, teams.review_fix_prompt(verdict.notes or "Improve the changes.", shown))
         if run_id is not None:
             await _update_task(uid, t.id, status="running", review=review, rounds=t.rounds + 1, run_id=run_id)
             t.status = "running"
@@ -767,6 +775,29 @@ async def _check(
             finished_at=_now(),
         )
         t.status = "failed"
+
+
+async def _claims_check(
+    t, p: Principal, sb, cs, tt, result: str, changed: list[str], restored: list[str]
+) -> bool:
+    """Once per task: when the agent's summary claims files or names its branch does not have, show it the files
+    as they are and ask it to make the changes. True when it was asked (wait for its turn)."""
+    if t.rounds >= teams.MAX_ROUNDS or (t.review or {}).get("claims_asked"):
+        return False
+    diff, truncated = await teams.diff_text(sb, tt, cs.base_commit)
+    gaps = teams.claim_gaps(result, list(t.owns), changed, None if truncated else diff)
+    if not gaps["paths"] and not gaps["names"]:
+        return False
+    files = await teams.read_files(sb, tt, list(dict.fromkeys(gaps["paths"] + changed))[:4])
+    run_id = await _send(p, cs, teams.claims_prompt(gaps, files))
+    if run_id is None:
+        return True  # try again on the next step
+    await _update_task(
+        p.user.id, t.id, status="running", result=result, changed=changed, violations=restored,
+        rounds=t.rounds + 1, run_id=run_id, review={**(t.review or {}), "claims_asked": True, "claims": gaps},
+    )  # fmt: skip
+    t.status = "running"
+    return True
 
 
 async def _qa(

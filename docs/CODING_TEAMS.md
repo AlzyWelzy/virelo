@@ -176,8 +176,13 @@ blocked      failed
 - **No changes.** If its branch has no changes, the agent is told so once (code shown only in its answer is not
   applied) and asked to make them with its tools. If it still changes nothing, the task is merged as a task that
   needed no change, without review.
+- **What the summary claims.** If the agent's summary names files it owns that its branch does not change, or
+  names in backticks (`add`, `def parse(...)`) that none of its added lines contain, it is shown those files as
+  they are on its branch and asked once to make the changes. Models sometimes describe work a failed tool call
+  never did. This uses one of the 2 fix rounds; a long diff (cut short) is checked for files only.
 - **Review.** A reviewer model reads the task and the diff (up to 40,000 characters) and approves it or writes
-  notes. With notes, the agent is asked to fix its work, up to 2 times. After that the task fails, and you can
+  notes. With notes, the agent is asked to fix its work, up to 2 times, and is shown the files it changed as
+  they are on its branch. After that the task fails, and you can
   approve it anyway. A task that changed nothing is merged without review.
 - **A failed turn.** A turn that failed or was stopped is continued once, then the task fails.
 - **Merge.** Approved tasks are merged into the team's branch in plan order, with a merge commit each. Before
