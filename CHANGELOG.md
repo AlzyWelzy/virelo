@@ -25,6 +25,9 @@ version they lead to.
 
 ### Changed
 
+- Coding sessions: a checkpoint could miss an edit that kept the file's size and was made in the same second as
+  the previous one (the copied git index lost its timestamp, so git trusted stale file metadata).
+
 - Coding teams: when an agent's summary names files or code its branch does not have, the agent is shown the
   files as they are and asked once to make the changes; review fix rounds also show the files it changed. In a
   live run an agent reported an `add` function its branch did not contain, and failed the review twice.

@@ -69,7 +69,8 @@ _SNAPSHOT = r"""
 set -e
 idx=$(mktemp)
 trap 'rm -f "$idx"' EXIT
-cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || true
+# -p: keep the index mtime, or git trusts stat data for files edited in the same second (racy git)
+cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || true
 export GIT_INDEX_FILE="$idx"
 git add -A
 tree=$(git write-tree)
