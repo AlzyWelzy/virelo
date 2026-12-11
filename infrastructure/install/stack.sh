@@ -8,7 +8,7 @@
 #   stack.sh <compose args>  e.g. stack.sh ps, stack.sh logs -f api, stack.sh exec api virelo-cli --help
 source "$(dirname "$0")/lib.sh"
 case "${1:-}" in
-  up)   shift; remove_inactive_profile_containers
+  up)   shift; remove_inactive_profile_containers; migrate_networks
         compose up -d --remove-orphans --wait --wait-timeout "${VIRELO_WAIT_TIMEOUT:-1200}" "$@"; rc=$?
         restart_stale_mounts; exit $rc ;;
   down) shift; compose down "$@" ;;

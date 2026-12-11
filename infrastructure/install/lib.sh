@@ -188,6 +188,40 @@ compose_profiles() { # compose_profiles "gpu,cpu" ARGS...: docker compose with e
 
 compose() { compose_profiles "$(env_get VIRELO_PROFILES)" "$@"; }
 
+# Docker Compose does not recreate a network whose settings changed while containers use it ("config has
+# changed but it is still used ... not recreated"), and then cannot attach new containers to it. 0.5.0 made
+# `backend` internal and gave `outbound` a fixed subnet, so an update would stop half-way. Before starting
+# anything: if an existing Virelo network differs from compose.yaml (internal flag or subnet), stop the stack
+# and remove those networks so `up` creates them again. Volumes and data are kept.
+changed_networks() {
+  local cfg name internal subnet have_internal have_subnet
+  cfg=$(compose config --format json 2>/dev/null) || return 0
+  while IFS=$'\t' read -r name internal subnet; do
+    docker network inspect "$name" >/dev/null 2>&1 || continue
+    have_internal=$(docker network inspect -f '{{.Internal}}' "$name")
+    have_subnet=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$name")
+    if [[ $have_internal != "$internal" ]] || { [[ -n $subnet ]] && [[ " $have_subnet " != *" $subnet "* ]]; }; then
+      echo "$name"
+    fi
+  done < <(jq -r '.networks | to_entries[] | [.value.name, (.value.internal // false | tostring),
+                 (.value.ipam.config[0].subnet // "")] | @tsv' <<<"$cfg")
+}
+
+migrate_networks() {
+  local changed n users
+  changed=$(changed_networks | tr '\n' ' '); changed=${changed% }
+  [[ -n $changed ]] || return 0
+  info "Docker networks changed in this version ($changed): stopping the stack to recreate them (data is kept)"
+  compose_profiles "gpu,cpu,autocomplete" down --remove-orphans >/dev/null 2>&1 || true
+  for n in $changed; do
+    # Anything still attached (a container of another profile, a leftover one-off run) holds the old network.
+    users=$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$n" 2>/dev/null)
+    [[ -n ${users// } ]] && docker rm -f $users >/dev/null 2>&1
+    docker network rm "$n" >/dev/null 2>&1 || fail "could not remove Docker network $n (still in use: $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$n" 2>/dev/null)); stop what uses it and run this again"
+  done
+  ok "networks will be recreated: $changed"
+}
+
 # Docker Compose recreates a container when its compose configuration changes, but not when a file it
 # bind-mounts changes: an update that edited prometheus.yml left Prometheus running the old one. After `up`,
 # restart every running service with a mounted file newer than the container's start. Files count wherever

@@ -112,7 +112,7 @@ if (( BACKUP )); then
   step "Backup before update"
   # Exit code 3: the local snapshot was taken but the off-site copy failed. The update can go on (the
   # rollback point is local); any other failure stops it here, before anything changed.
-  rc=0; "$VIRELO_ROOT/backup.sh" || rc=$?
+  rc=0; VIRELO_BACKUP_PRE_UPDATE=1 "$VIRELO_ROOT/backup.sh" || rc=$?
   if (( rc == 3 )); then warn "the off-site copy failed; continuing with the local snapshot"
   elif (( rc != 0 )); then fail "the backup failed (exit $rc); nothing was changed. Fix it, or run with --no-backup"; fi
   SNAPSHOT=$(cat "$VIRELO_DATA_DIR/backups/last-snapshot" 2>/dev/null || true)
@@ -162,6 +162,8 @@ fi
 CPU_ONLY=0; [[ $(env_get VIRELO_PROFILES) == *cpu* ]] && CPU_ONLY=1
 
 prepare_images --pull-base
+# Before anything starts (model downloads start the egress proxy): networks whose settings changed.
+migrate_networks
 # New versions can need models the old one did not (install.sh --skip-stack does not download them).
 pull_models
 

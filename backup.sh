@@ -278,8 +278,13 @@ paths=("$STAGING" "$VIRELO_DATA_DIR/config" "$VIRELO_SECRETS_DIR" "$VIRELO_DATA_
 [[ -d $VIRELO_DATA_DIR/data/grafana ]] && paths+=("$VIRELO_DATA_DIR/data/grafana")
 excludes=(--exclude "$PASSFILE")
 for f in "${OFFSITE_FILES[@]}"; do excludes+=(--exclude "$VIRELO_SECRETS_DIR/$f"); done
-restic backup -q --tag virelo "${excludes[@]}" "${paths[@]}"
-restic forget -q --tag virelo --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+tags=(--tag virelo)
+# update.sh's rollback point: tagged so a second backup the same day cannot prune it (the daily rule keeps one
+# snapshot per day). The last 3 rollback points are kept whatever their age.
+[[ ${VIRELO_BACKUP_PRE_UPDATE:-0} == 1 ]] && tags+=(--tag pre-update)
+restic backup -q "${tags[@]}" "${excludes[@]}" "${paths[@]}"
+restic forget -q --tag virelo --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --keep-tag pre-update --prune
+restic forget -q --tag pre-update --keep-last 3 --prune
 restic check -q >/dev/null || warn "restic check reported problems: restic -r $REPO check"
 touch "$VIRELO_DATA_DIR/backups/last-success"
 pitr_failed=0

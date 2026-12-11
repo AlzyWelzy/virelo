@@ -112,7 +112,9 @@ Each run:
 1. dumps the three databases into `/srv/virelo/backups/staging/`;
 2. writes a snapshot tagged `virelo`;
 3. applies the retention policy: **7 daily, 4 weekly and 6 monthly**
-   snapshots, and prunes the rest;
+   snapshots, plus the last 3 rollback points `update.sh` takes (tagged
+   `pre-update`, so a second backup the same day cannot prune them), and
+   prunes the rest;
 4. runs `restic check`, and warns if it reports problems;
 5. on success, touches `/srv/virelo/backups/last-success`;
 6. takes a base backup for [point-in-time recovery](#point-in-time-recovery)
