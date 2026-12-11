@@ -49,7 +49,9 @@ jobs:
       packages: write   # push to ghcr.io
       id-token: write   # keyless signing: GitHub OIDC token for Sigstore's Fulcio
     strategy:
-      fail-fast: true
+      # One image's transient failure (a Sigstore outage) must not cancel the others; the release job still
+      # needs every image.
+      fail-fast: false
       matrix:
         include:
           # portable images: amd64, plus arm64 when the repository variable VIRELO_RELEASE_ARM64 is "true"
@@ -111,7 +113,13 @@ jobs:
         with: { cosign-release: "${{ env.COSIGN_VERSION }}" }
       - name: Sign (keyless)
         env: { DIGEST: "${{ steps.build.outputs.digest }}" }
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+        # Sigstore's transparency log sometimes answers 500 for a while: retry with backoff (cosign itself tries twice).
+        run: |
+          for i in 1 2 3 4 5; do
+            cosign sign --yes "$IMAGE@$DIGEST" && exit 0
+            echo "cosign sign failed (attempt $i); retrying in $((i * 30)) s" >&2; sleep $((i * 30))
+          done
+          exit 1
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         id: syft
         with: { syft-version: "${{ env.SYFT_VERSION }}" }
@@ -121,7 +129,7 @@ jobs:
           mkdir -p sbom
           out="sbom/virelo-${{ matrix.name }}-$VERSION.cdx.json"
           "$SYFT" scan "registry:$IMAGE@$DIGEST" -o "cyclonedx-json=$out"
-          cosign attest --yes --type cyclonedx --predicate "$out" "$IMAGE@$DIGEST"
+          for i in 1 2 3 4 5; do cosign attest --yes --type cyclonedx --predicate "$out" "$IMAGE@$DIGEST" && break; [ $i = 5 ] && exit 1; echo "retrying in $((i * 30)) s" >&2; sleep $((i * 30)); done
       - name: Verify like the installer does
         env: { DIGEST: "${{ steps.build.outputs.digest }}" }
         run: |
@@ -216,7 +224,7 @@ jobs:
         working-directory: dist
         run: |
           sha256sum -- "virelo-$VERSION.tar.gz" "virelo-$VERSION.vsix" ./*.cdx.json | sed "s# \./# #" > SHA256SUMS
-          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          for i in 1 2 3 4 5; do cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS && break; [ $i = 5 ] && exit 1; echo "retrying in $((i * 30)) s" >&2; sleep $((i * 30)); done
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
