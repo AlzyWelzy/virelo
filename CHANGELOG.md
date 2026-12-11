@@ -45,6 +45,9 @@ version they lead to.
 
 ### Fixed
 
+- Background processes: a log part no longer grows past the rotation limit when one read brings in a lot of
+  output at once (by up to 64 KB before).
+
 - Model downloads with `aria2c` (the default when it is installed) go through the egress proxy: aria2c ignores
   `HTTPS_PROXY`, so with the api, worker and migrate cut off from the internet every such download failed
   (0.5.0-rc.4).
