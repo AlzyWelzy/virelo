@@ -45,6 +45,12 @@ version they lead to.
 
 ### Fixed
 
+- Model downloads with `aria2c` (the default when it is installed) go through the egress proxy: aria2c ignores
+  `HTTPS_PROXY`, so with the api, worker and migrate cut off from the internet every such download failed
+  (0.5.0-rc.4).
+- Rolling back: `update.sh` prints `stack.sh down` as the first step, and UPGRADE_GUIDE.md explains it. Without
+  it, rolling back from 0.5.0 to 0.4.0 can fail while the old version recreates the changed networks.
+
 - The snapshot `update.sh` takes is tagged `pre-update` and kept (the last 3) instead of being pruned by the
   next backup the same day: on the test VM a retried update deleted the rollback point the first attempt
   printed.
