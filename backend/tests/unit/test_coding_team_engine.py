@@ -720,3 +720,52 @@ def test_models_per_role(repo: Path, monkeypatch):
     w.until_done()
     assert sorted(w.models_used) == [("api", "backend"), ("integration", "integration")]  # frontend: default
     assert w.reviewer_model == "local-or-id"
+
+
+# ---------------------------------------------------------------------------- what the summary claims
+
+
+def test_a_summary_that_claims_missing_work_is_sent_back_with_the_files(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}])
+
+    def api(wt: Path, prompt: str):
+        if "does not match your branch" in prompt:
+            write(wt, "app/mathutil.py", "def add(a, b):\n    return a + b\n")
+            return "Now `add` is really in app/mathutil.py.", RunStatus.succeeded
+        write(wt, "app/mathutil.py", "def dummy():\n    return 0\n")
+        return "Created app/mathutil.py with `add(a, b)`.", RunStatus.succeeded
+
+    w.agents = {"api": api, "integration": qa("PASS")}
+    w.until_done()
+    t = w.task("api")
+    assert t.status == "merged" and t.rounds == 1 and t.review["claims"] == {"paths": [], "names": ["add"]}
+    sent = w.prompts["api"][1]
+    assert "add" in sent and "def dummy()" in sent  # it saw what the file really holds
+    assert w.reviews == ["api"]  # reviewed once, after the fix
+    assert "def add" in w.show("app/mathutil.py")
+
+
+def test_claims_are_checked_once(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}], review=False)
+    w.agents = {
+        "api": coder({"app/a.py": "x = 1\n"}, "Wrote `helper` in app/b.py."),
+        "integration": qa("PASS"),
+    }
+    w.until_done()
+    t = w.task("api")
+    assert t.status == "merged" and t.rounds == 1 and len(w.prompts["api"]) == 2
+    assert t.review["claims"] == {"paths": ["app/b.py"], "names": ["helper"]}
+
+
+def test_review_fix_shows_the_files(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"]}])
+    w.agents = {"api": coder({"app/a.py": "x = 1\n"}), "integration": qa("PASS")}
+    calls = {"n": 0}
+
+    def reviewer(key, diff):
+        calls["n"] += 1
+        return (calls["n"] > 1, "Use a constant.")
+
+    w.reviewer = reviewer
+    w.until_done()
+    assert "app/a.py, as it is now on your branch" in w.prompts["api"][1] and "x = 1" in w.prompts["api"][1]

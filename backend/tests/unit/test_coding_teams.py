@@ -314,3 +314,39 @@ def test_attempts_field():
     assert "agents try this task at once" not in teams.task_prompt(
         goal="g", task=t, branch="b", team_branch="tb", others=[], done_deps=[]
     )
+
+
+def test_claim_gaps():
+    owns = ["app/", "tests/test_mathutil.py"]
+    summary = (
+        "Created `app/mathutil.py` with `add(a: int, b: int) -> int` and `def sub`, and tests/test_mathutil.py. "
+        "Ran `python3 -m pytest -q`; uses `pytest`. See docs/README.md and https://example.org/x.html."
+    )
+    assert teams.claimed(summary, owns) == (["app/mathutil.py", "tests/test_mathutil.py"], ["add", "sub"])
+    diff = "+++ b/app/mathutil.py\n+def dummy():\n+    return 0\n"
+    gaps = teams.claim_gaps(summary, owns, ["app/mathutil.py"], diff)
+    assert gaps == {"paths": ["tests/test_mathutil.py"], "names": ["add", "sub"]}
+    good = "+def add(a, b):\n+    return a + b\n+def sub(a, b): ...\n"
+    assert teams.claim_gaps(summary, owns, ["app/mathutil.py", "tests/test_mathutil.py"], good) == {
+        "paths": [],
+        "names": [],
+    }
+    # a diff cut short: names are not checked
+    assert teams.claim_gaps(summary, owns, ["app/mathutil.py", "tests/test_mathutil.py"], None)["names"] == []
+    prompt = teams.claims_prompt(
+        gaps, {"app/mathutil.py": "def dummy():\n    return 0\n", "tests/test_mathutil.py": None}
+    )
+    assert "tests/test_mathutil.py" in prompt and "add, sub" in prompt and "def dummy()" in prompt
+    assert "does not exist on your branch" in prompt and "with your tools" in prompt
+
+
+def test_read_files(repo: Path):
+    sb, main = LocalSandbox(repo), Target(uuid.uuid4(), uuid.uuid4())
+    sid = uuid.uuid4()
+    run(cs.create_worktree(sb, main, sid, "t", "main"))
+    tt = cs.session_target(main, sid)
+    (repo / ".git" / "virelo" / "worktrees" / str(sid) / "big.txt").write_text("x" * 5000)
+    run(teams.commit_all(sb, tt, "big", ID))
+    files = run(teams.read_files(sb, tt, ["app.py", "missing.py", "big.txt"]))
+    assert files["app.py"] == "a = 1\n" and files["missing.py"] is None
+    assert files["big.txt"].endswith("… (cut short)") and len(files["big.txt"]) < 3100
