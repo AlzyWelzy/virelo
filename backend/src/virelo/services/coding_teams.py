@@ -32,6 +32,10 @@ from pydantic import BaseModel, Field, field_validator
 from virelo.services.sandbox import SandboxClient, SandboxError, Target
 
 ROLES = ("backend", "frontend", "database", "testing", "security", "docs", "devops", "general")
+# Who can be given a model of their own: the tasks' roles, the planner, the reviewer, and the integration
+# session (conflicts and QA). A value is "local" or the id of one of the workspace's external models.
+MODEL_KEYS = (*ROLES, "planner", "reviewer", "integration")
+MAX_ATTEMPTS = 3  # agents trying one task at once; the best attempt is kept
 MAX_TASKS = 8
 MAX_PARALLEL = 4
 MAX_ROUNDS = (
@@ -62,6 +66,12 @@ class TaskIn(BaseModel):
     )
     depends_on: list[str] = Field(
         default_factory=list, max_length=MAX_TASKS, description="Keys of earlier tasks"
+    )
+    attempts: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_ATTEMPTS,
+        description="Agents that try the task at once; the best attempt is kept",
     )
 
     @field_validator("key", "role")
@@ -209,6 +219,16 @@ def _bullets(items: Iterable[str]) -> str:
     return "\n".join(f"- {i}" for i in items) or "- (none)"
 
 
+def _attempts_note(task: Any) -> str:
+    n = getattr(task, "attempts", 1) or 1
+    if n <= 1:
+        return ""
+    return (
+        f"{n} agents try this task at once, each on its own branch; the attempt that does it best is kept, so do "
+        "the whole task yourself.\n"
+    )
+
+
 def task_prompt(
     *,
     goal: str,
@@ -236,7 +256,7 @@ Your task ({task.key}): {task.title}
 {task.instructions}
 
 Done when: {acceptance}
-
+{_attempts_note(task)}
 Files you own. Create, change or delete only files whose path (from the project root) matches one of these:
 {_bullets(task.owns)}
 Never change any other file, not even to fix something small: other agents own those files, and changes there
@@ -481,6 +501,84 @@ async def worktree_clean(sb: SandboxClient, t: Target) -> bool:
         'test ! -e "$(git rev-parse --git-path MERGE_HEAD)" && git status --porcelain --untracked-files=no',
     )
     return code == 0 and not out.strip()
+
+
+async def current_branch(sb: SandboxClient, t: Target) -> str:
+    code, out, _ = await _git(sb, t, "git symbolic-ref -q --short HEAD")
+    return out.strip() if code == 0 else ""
+
+
+async def merge_into(
+    sb: SandboxClient,
+    t: Target,
+    *,
+    branch: str,
+    into: str,
+    strategy: str,
+    message: str,
+    identity: dict[str, str],
+) -> str:
+    """Merge `branch` (the team's) into `into` (yours) in the project's repository, as a merge commit or one
+    squashed commit. Returns the new commit of `into`.
+
+    When the project's checkout is on `into`, the merge happens there, and only if the checkout has no uncommitted
+    changes to tracked files: git itself refuses to overwrite untracked files. Otherwise the commit is made
+    without touching any checkout, and `into` moves only if nobody moved it in the meantime. A merge that would
+    conflict changes nothing: SandboxError with code "conflict" and the files."""
+    if strategy not in ("merge", "squash"):
+        raise SandboxError("The strategy is merge or squash.", status=422)
+    if await head(sb, t, into) == "":
+        raise SandboxError(f"There is no branch {into}.", status=404)
+    if await is_merged(sb, t, branch, into):
+        raise SandboxError(f"Everything on {branch} is already on {into}.", code="merged", status=409)
+    conflicts = await merge_conflicts(sb, t, into, branch)
+    if conflicts is None:
+        raise SandboxError("git could not check the merge.", status=409)
+    if conflicts:
+        raise SandboxError(
+            f"Merging into {into} conflicts in: {', '.join(conflicts[:20])}", code="conflict", status=409
+        )
+    if await current_branch(sb, t) == into:
+        if not await worktree_clean(sb, t):
+            raise SandboxError(
+                f"The project's checkout is on {into} and has uncommitted changes: commit or discard them first.",
+                code="dirty",
+                status=409,
+            )
+        script = (
+            'git merge --no-ff --no-edit -m "$2" "$1" >/dev/null 2>&1 || { git merge --abort 2>/dev/null; exit 3; }'
+            if strategy == "merge"
+            else 'git merge --squash "$1" >/dev/null 2>&1 || { git reset -q --merge 2>/dev/null; exit 3; }; '
+            'git commit -q -m "$2" || { git reset -q --merge 2>/dev/null; exit 3; }'
+        )
+        code, out, err = await _git(sb, t, script + "; git rev-parse HEAD", branch, message, env=identity)
+        if code != 0:
+            raise SandboxError(
+                "The merge did not apply in the project's checkout (an untracked file would be overwritten?).",
+                code="conflict",
+                status=409,
+            )
+        return out.strip().splitlines()[-1]
+    parents = '-p "$old" -p "$1"' if strategy == "merge" else '-p "$old"'
+    code, out, err = await _git(
+        sb,
+        t,
+        'old=$(git rev-parse --verify -q "refs/heads/$3^{commit}") || exit 4; '
+        'tree=$(git merge-tree --write-tree "$old" "$1") || exit 3; '
+        f'new=$(git commit-tree "$tree" {parents} -m "$2") || exit 5; '
+        'git update-ref -m "virelo: merge team branch" "refs/heads/$3" "$new" "$old" || exit 6; echo "$new"',
+        branch,
+        message,
+        into,
+        env=identity,
+    )
+    if code == 3:
+        raise SandboxError(f"Merging into {into} conflicts.", code="conflict", status=409)
+    if code == 6:
+        raise SandboxError(f"{into} changed while merging: try again.", status=409)
+    if code != 0:
+        raise SandboxError(f"Could not merge: {(err or out).strip()[-500:]}", status=409)
+    return out.strip().splitlines()[-1]
 
 
 def clip(text: str, n: int = MAX_RESULT) -> str:

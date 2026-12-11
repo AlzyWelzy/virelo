@@ -1482,6 +1482,11 @@ def _show_team(t: Team) -> None:
         typer.echo(f"note          {t.note}")
     if t.integration_session_id:
         typer.echo(f"integration   session {t.integration_session_id}")
+    if t.models:
+        typer.echo("models        " + ", ".join(f"{k}={v}" for k, v in sorted(t.models.items())))
+    if t.merge.get("commit"):
+        m = t.merge
+        typer.echo(f"merged into   {m.get('into')} ({m.get('strategy')}, {str(m.get('commit'))[:12]})")
     for w in t.warnings:
         typer.secho(f"warning       {w}", fg="yellow")
     tasks = t.tasks
@@ -1490,7 +1495,7 @@ def _show_team(t: Team) -> None:
         table(
             [
                 [
-                    x.key,
+                    x.key + (f" x{x.attempts}" if x.attempts > 1 else ""),
                     x.role,
                     x.status + (f" (round {x.rounds})" if x.rounds else ""),
                     ", ".join(x.depends_on),
@@ -1503,12 +1508,25 @@ def _show_team(t: Team) -> None:
         for x in tasks:
             if x.error:
                 typer.secho(f"{x.key}: {x.error}", fg="red", err=True)
+            for cand in x.candidates:
+                why = f": {cand['reason']}" if cand.get("reason") else ""
+                typer.echo(f"{x.key} attempt {cand.get('n')}: {cand.get('status')}{why}")
     if t.qa:
         verdict = "passed" if t.qa.get("passed") else ("running" if t.qa.get("status") == "running" else "did not pass")
         typer.echo(f"\nQA            {verdict}")
         cmd = t.qa.get("command")
         if isinstance(cmd, dict):
             typer.echo(f"QA command    {cmd.get('command')}: exit {cmd.get('exit_code')}")
+
+
+def _models(pairs: list[str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in pairs or []:
+        role, sep, value = p.partition("=")
+        if not sep or not role.strip() or not value.strip():
+            fail(f"--model {p!r}: give ROLE=MODEL, e.g. reviewer=local")
+        out[role.strip().lower()] = value.strip()
+    return out
 
 
 def _read_tasks(path: str) -> list[dict[str, Any]]:
@@ -1554,6 +1572,14 @@ def team_new(
     review: Annotated[bool, typer.Option(help="Have each task's changes reviewed before merging.")] = True,
     qa_command: Annotated[str, typer.Option("--qa-command", help="A command QA runs, e.g. the tests.")] = "",
     start: Annotated[bool, typer.Option(help="Start at once; --no-start: plan and wait for `team start`.")] = True,
+    model: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--model",
+            help="ROLE=MODEL, repeatable: a role (backend, frontend, ..., planner, reviewer, integration) and "
+            "`local` or an external model id.",
+        ),
+    ] = None,
     wait: Annotated[bool, typer.Option(help="Follow the team until it stops.")] = False,
     as_json: JsonOpt = False,
 ) -> None:
@@ -1564,11 +1590,12 @@ def team_new(
     if not text:
         fail("Give the goal with --goal (or on stdin).")
     tasks = _read_tasks(tasks_file) if tasks_file else None
+    models = _models(model)
     c = client()
     t = run(
         lambda: c.coding.create_team(
             project, title, text, tasks=tasks, base_branch=base, max_parallel=parallel, review=review,
-            qa_command=qa_command, start=start,
+            qa_command=qa_command, start=start, models=models or None,
         )
     )  # fmt: skip
     if wait:
@@ -1667,6 +1694,33 @@ def team_qa(team: TeamArg) -> None:
     """Run QA again once every task is merged."""
     t = run(lambda: client().coding.rerun_team_qa(team))
     typer.echo(f"QA runs again; team {t.status}.")
+
+
+@team_app.command("models")
+def team_models(
+    team: TeamArg,
+    model: Annotated[list[str], typer.Argument(help="ROLE=MODEL pairs (`local`, `default` or a model id).")],
+) -> None:
+    """Choose the models of a team's roles while it is not at work."""
+    t = run(lambda: client().coding.set_team_models(team, _models(model)))
+    typer.echo("models: " + (", ".join(f"{k}={v}" for k, v in sorted(t.models.items())) or "the workspace default"))
+
+
+@team_app.command("merge")
+def team_merge(
+    team: TeamArg,
+    into: Annotated[str | None, typer.Option("--into", help="Your branch (default: the team's base branch).")] = None,
+    squash: Annotated[bool, typer.Option("--squash", help="One commit with all the changes.")] = False,
+    message: Annotated[str | None, typer.Option("--message", "-m", help="The commit message.")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Merge a team that is not done.")] = False,
+) -> None:
+    """Merge the team's branch into your branch. A conflict changes nothing."""
+    t = run(
+        lambda: client().coding.merge_team(
+            team, into=into, strategy="squash" if squash else "merge", message=message, force=force
+        )
+    )
+    typer.echo(f"Merged into {t.merge.get('into')}: {str(t.merge.get('commit'))[:12]}")
 
 
 @team_app.command("delete")

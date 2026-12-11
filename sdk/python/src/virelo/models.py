@@ -424,6 +424,8 @@ class TeamTask(Model):
     run_id: str | None = None
     rounds: int = 0
     retries: int = 0
+    attempts: int = 1
+    candidates: list[dict[str, Any]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
     review: dict[str, Any] = field(default_factory=dict)
@@ -464,6 +466,8 @@ class Team(Model):
     job_id: str | None = None
     warnings: list[str] = field(default_factory=list)
     qa: dict[str, Any] = field(default_factory=dict)
+    models: dict[str, str] = field(default_factory=dict)
+    merge: dict[str, Any] = field(default_factory=dict)
     note: str = ""
     error: str = ""
     task_counts: dict[str, int] = field(default_factory=dict)

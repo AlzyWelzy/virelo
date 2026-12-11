@@ -55,6 +55,20 @@ def test_team_plans_and_access(setup):  # noqa: F811
         r = alice.post(base, json={"title": "Bad", "goal": "g", "tasks": bad})
         assert r.status_code == 422, (why, r.text)
     assert alice.get(base).json() == []
+    # Models: a role that does not exist, or a model the workspace does not have.
+    one = [task("a", ["app/"])]
+    r = alice.post(base, json={"title": "M", "goal": "g", "tasks": one, "models": {"wizard": "local"}})
+    assert r.status_code == 422, r.text
+    r = alice.post(base, json={"title": "M", "goal": "g", "tasks": one,
+                               "models": {"reviewer": "00000000-0000-0000-0000-000000000001"}})  # fmt: skip
+    assert r.status_code == 409 and "not configured" in r.text, r.text
+    assert (
+        alice.post(
+            base, json={"title": "M", "goal": "g", "tasks": [task("a", ["app/"], attempts=4)]}
+        ).status_code
+        == 422
+    )
+    assert alice.get(base).json() == []
 
     # A plan to read first: nothing runs, and shared files are warned about.
     plan = [task("api", ["app/", "README.md"]), task("docs", ["README.md"], ["api"], role="docs")]
@@ -94,6 +108,13 @@ def test_team_plans_and_access(setup):  # noqa: F811
     assert bob.get(base).status_code == 404
 
     # The plan can be replaced before the team starts.
+    r = alice.put(
+        f"/api/code/teams/{tid}/models", json={"models": {"reviewer": "local", "backend": "default"}}
+    )
+    assert r.status_code == 200 and r.json()["models"] == {"reviewer": "local"}, r.text
+    assert carol.put(f"/api/code/teams/{tid}/models", json={"models": {}}).status_code == 403
+    r = alice.post(f"/api/code/teams/{tid}/merge", json={})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_done", r.text
     r = alice.put(f"/api/code/teams/{tid}/tasks", json={"tasks": [task("only", ["docs/"], role="docs")]})
     assert r.status_code == 200, r.text
     assert [x["key"] for x in r.json()["tasks"]] == ["only"] and r.json()["warnings"] == []
@@ -249,4 +270,55 @@ def test_planned_team_and_cancel(setup):  # noqa: F811
     assert all(r["status"] not in ("queued", "running") for r in runs), runs
     time.sleep(20)  # the job stops on its next step and changes nothing more
     assert alice.get(f"/api/code/teams/{tid}").json()["status"] == "cancelled"
+    assert alice.delete(f"/api/code/teams/{tid}").status_code == 204
+
+
+@pytest.mark.skipif(os.environ.get("E2E_SKIP_LLM") == "1", reason="language model tests disabled")
+def test_team_attempts_and_merge_into_your_branch(setup):  # noqa: F811
+    alice, pid = setup["alice"], setup["pid"]
+    t = task(
+        "double",
+        ["app/double.py"],
+        title="A double helper",
+        instructions="Create app/double.py with a function double(x: int) -> int that returns x * 2. Check it with "
+        "`python3 -c 'from app.double import double; assert double(4) == 8'`.",
+        acceptance="double(4) == 8",
+        attempts=2,
+    )
+    r = alice.post(
+        f"/api/code/projects/{pid}/teams",
+        json={"title": "Double", "goal": "A double(x) helper.", "tasks": [t], "models": {"reviewer": "local"},
+              "qa_command": "python3 -c 'from app.double import double; assert double(4) == 8'"},
+    )  # fmt: skip
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    t = wait_team(alice, tid, lambda t: len(t["tasks"][0]["candidates"]) == 2 or t["status"] not in LIVE, 300)
+    assert [c["n"] for c in t["tasks"][0]["candidates"]] == [1, 2], t["tasks"][0]
+    t = wait_team(alice, tid)
+    task_out = t["tasks"][0]
+    if t["status"] != "done":
+        pytest.fail(json.dumps({"team": {k: t[k] for k in ("status", "note", "error", "qa")},
+                                "task": {k: task_out[k] for k in ("status", "error", "candidates", "review")}},
+                               indent=1))  # fmt: skip
+    statuses = sorted(c["status"] for c in task_out["candidates"])
+    assert statuses in (["chosen", "not_chosen"], ["chosen", "dropped"]), task_out["candidates"]
+    chosen = next(c for c in task_out["candidates"] if c["status"] == "chosen")
+    assert task_out["session_id"] == chosen["session_id"] and chosen["reason"]
+    assert t["models"] == {"reviewer": "local"}
+
+    # Merge into main, which the project's checkout is on: one squashed commit.
+    main_before = run(alice, pid, "git rev-parse main")["stdout"].strip()
+    r = alice.post(f"/api/code/teams/{tid}/merge", json={"strategy": "squash", "message": "Add double()"})
+    assert r.status_code == 200, r.text
+    merged = r.json()["merge"]
+    assert merged["into"] == "main" and merged["strategy"] == "squash" and len(merged["commit"]) == 40
+    assert run(alice, pid, "git rev-parse main")["stdout"].strip() == merged["commit"]
+    assert run(alice, pid, "git log -1 --format=%P main")["stdout"].split() == [main_before]
+    assert run(alice, pid, "git log -1 --format=%s main")["stdout"].strip() == "Add double()"
+    assert (
+        run(alice, pid, "python3 -c 'from app.double import double; print(double(21))'")["stdout"].strip()
+        == "42"
+    )
+    r = alice.post(f"/api/code/teams/{tid}/merge", json={"strategy": "squash"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "merged", r.text
     assert alice.delete(f"/api/code/teams/{tid}").status_code == 204

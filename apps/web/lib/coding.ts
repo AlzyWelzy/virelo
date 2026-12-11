@@ -259,6 +259,15 @@ export type TeamTaskStatus =
 
 export const TEAM_ROLES = ["backend", "frontend", "database", "testing", "security", "docs", "devops", "general"] as const;
 
+/** Who can have a model of their own: the planner, the reviewer (who also picks between attempts), the
+ * integration session (conflicts and QA) and each task role. A value is "local" or an external model id. */
+export const TEAM_MODEL_KEYS = ["planner", "reviewer", "integration", ...TEAM_ROLES] as const;
+export const TEAM_MODEL_LABEL: Record<string, string> = {
+  planner: "Planner",
+  reviewer: "Reviewer (and choosing between attempts)",
+  integration: "Integration and QA",
+};
+
 /** A task as given to the API (the plan). */
 export type TeamTaskIn = {
   key: string;
@@ -268,6 +277,19 @@ export type TeamTaskIn = {
   acceptance?: string;
   owns: string[];
   depends_on?: string[];
+  /** Agents that try the task at once (1-3); the best attempt is kept. */
+  attempts?: number;
+};
+
+/** One attempt at a task with several. */
+export type TeamCandidate = {
+  n: number;
+  session_id: string;
+  branch: string;
+  status: "pending" | "running" | "done" | "dropped" | "chosen" | "not_chosen";
+  reason?: string;
+  changed?: string[];
+  result?: string;
 };
 
 export type TeamTask = TeamTaskIn & {
@@ -282,6 +304,8 @@ export type TeamTask = TeamTaskIn & {
   latest_run: Run | null;
   rounds: number;
   retries: number;
+  attempts: number;
+  candidates: TeamCandidate[];
   changed: string[];
   violations: string[];
   review: { approve?: boolean; notes?: string; round?: number; conflicts?: string[]; skipped?: string; approved_by?: string };
@@ -325,6 +349,8 @@ export type Team = {
   job_id: string | null;
   warnings: string[];
   qa: TeamQa;
+  models: Record<string, string>;
+  merge: { into?: string; strategy?: "merge" | "squash"; commit?: string; team_commit?: string; by?: string; at?: string; forced?: boolean };
   note: string;
   error: string;
   task_counts?: Partial<Record<TeamTaskStatus, number>>;
@@ -391,7 +417,7 @@ export function parsePlan(text: string): TeamTaskIn[] {
 /** The plan as editable JSON. */
 export const planText = (tasks: TeamTask[]): string =>
   JSON.stringify(
-    tasks.map(({ key, role, title, instructions, acceptance, owns, depends_on }) => ({ key, role, title, instructions, acceptance, owns, depends_on })),
+    tasks.map(({ key, role, title, instructions, acceptance, owns, depends_on, attempts }) => ({ key, role, title, instructions, acceptance, owns, depends_on, ...(attempts && attempts > 1 ? { attempts } : {}) })),
     null,
     2,
   );
