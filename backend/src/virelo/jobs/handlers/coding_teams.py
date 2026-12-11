@@ -44,7 +44,9 @@ async def _plan(ctx: JobContext, team: CodeTeam, start: bool) -> None:
         files = []
     await ctx.progress(0.1, "Planning the tasks")
     try:
-        plan = await make_plan(team.goal, files)
+        from virelo.services.coding_team_engine import _agent_model
+
+        plan = await make_plan(team.goal, files, model=await _agent_model(ctx.user_id, team, "planner"))
     except Exception as e:
         async with db_session(ctx.user_id) as s:
             t = await s.get(CodeTeam, team.id)

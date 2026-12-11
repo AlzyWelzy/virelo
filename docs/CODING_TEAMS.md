@@ -26,7 +26,8 @@ In the IDE, open **Teams** in the side panel and choose **New team**.
    - the branch to start from;
    - how many agents may work at once (1 to 4);
    - whether each task's changes are reviewed;
-   - an optional **QA command**.
+   - an optional **QA command**;
+   - under **Models**, a model for any role (see [Models per role](#models-per-role)).
 3. Choose how the work starts:
    - Leave **Let me read the plan before the agents start** ticked to see the tasks first. You can edit the plan
      as JSON, then choose **Start**.
@@ -45,6 +46,52 @@ When the team stops with **Needs attention**, choose one of these:
 - **Carry on** continues the team after you changed something by hand.
 - **Run QA again** re-checks the result after you fixed things on the team's branch (**Open the team's branch**).
 
+When the work is what you want, choose **Merge into your branch** (see [Merging into your branch](#merging-into-your-branch)).
+
+### Several attempts at one task
+
+Give a task `"attempts": 2` or `3` in the plan, and that many agents do it at once, each in its own session and
+on its own branch, with the same instructions. Once all of them have finished:
+
+1. attempts whose turn failed, that changed files the task does not own, or that changed nothing are dropped;
+2. if one attempt is left, it is kept; if several are left, the reviewer compares their diffs and summaries and
+   keeps the best (its reason is shown on the task);
+3. the kept attempt goes on like any task: review, merge.
+
+If no attempt is usable as it is, the team carries on with the first that finished its turn, as with one agent:
+it is asked to put back files it does not own, or to make its changes. Every attempt is an agent at work: a task
+with 3 attempts uses 3 of the team's agents at once (it still starts when nothing else runs, whatever the
+limit), 3 coding sessions, and 3 times the tokens. The attempts' sessions stay, to compare by hand.
+
+### Models per role
+
+Each role can use its own model: the task roles (`backend`, `frontend`, …), the `planner`, the `reviewer` (who
+also compares attempts) and `integration` (conflicts and QA). A value is `local`, or one of the workspace's
+external models (**AI providers**, [EXTERNAL_PROVIDERS.md](EXTERNAL_PROVIDERS.md)). Roles left out use the
+workspace default, like any conversation.
+
+- An external model must be enabled and usable when the team is created or its models are changed, and you
+  must have confirmed once (in a chat) that messages then leave the server: the agents send that provider the
+  code they read, their messages and tool results.
+- If a role's external model stops being usable while the team works (an administrator switched providers off,
+  the key was removed), the team stops with an error saying which.
+- Change the models of a team that is not at work with **Models** in its window. New sessions use them; a
+  session that already exists keeps its model: change it in that session.
+
+### Merging into your branch
+
+**Merge into your branch** (`POST /code/teams/{id}/merge`, `virelo team merge TEAM`) merges the team's branch
+into the branch you choose, by default the one it started from:
+
+- **Merge commit** (default) keeps each task's commits; **squash** makes one commit with all the changes.
+- When the project's checkout is on that branch, the merge happens there, and only if it has no uncommitted
+  changes to tracked files (git also refuses to overwrite untracked files). Otherwise the checkout is not
+  touched: the commit is made and the branch moves only if nobody moved it in the meantime.
+- If the branches conflict, nothing changes, and the files are listed. Merge your branch into the team's branch
+  in its integration session (**Open the team's branch**), resolve the conflicts there, then merge again.
+- A team that is not **Done** (QA did not pass, or tasks did not finish) is merged only with **force**
+  (the checkbox in the dialog).
+
 ### From the command line
 
 ```sh
@@ -58,12 +105,17 @@ virelo team watch TEAM                                         # exits 1 unless 
 virelo team retry TEAM api -i "Use SQLite, not Postgres."
 virelo team approve TEAM ui
 virelo team qa TEAM
+virelo team new PROJECT "Items" --goal "…" --model reviewer=local --model backend=MODEL_ID
+virelo team models TEAM frontend=MODEL_ID planner=default
+virelo team merge TEAM                                         # into the branch it started from
+virelo team merge TEAM --into release --squash -m "Items feature"
 virelo team cancel TEAM
 virelo team delete TEAM
 ```
 
 `--tasks plan.json` gives the tasks yourself. Python: `client.coding.create_team(...)`, `team(...)`,
-`wait_team(...)`, `retry_task(...)`, `approve_task(...)` ([SDK.md](SDK.md)).
+`wait_team(...)`, `retry_task(...)`, `approve_task(...)`, `set_team_models(...)`, `merge_team(...)`
+([SDK.md](SDK.md)).
 
 ## The plan
 
@@ -169,6 +221,7 @@ window shows the agent's report, the command's output, and the report from befor
 | Teams at work per project | 2 (planning or running) |
 | New teams per user | 20 per hour (starting and re-running QA count too) |
 | Fix rounds per task | 2 (ownership and review together); 1 continuation after a failed turn |
+| Attempts per task | 1 to 3 (default 1); each is an agent at work and a session |
 | QA fix rounds | 1 |
 | A team's job | up to 24 hours |
 
@@ -179,7 +232,7 @@ window shows the agent's report, the command's output, and the report from befor
 - Each task, and the team itself, is a coding session. They count towards the project's 20 active sessions.
   Retrying a task makes a new session and keeps the old one. Archive the old ones you no longer need.
 - All of the team's agents share the project's sandbox and its CPU, memory and disk limits.
-- Planning, review and QA use the chat model too.
+- Planning, review and QA use the chat model too, unless you chose other models for them.
 - A team's job counts as one running job until the team stops.
 
 ## Roles
@@ -201,7 +254,7 @@ Models-only keys are refused.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/code/projects/{id}/teams` | `{title, goal, base_branch?, tasks?, max_parallel?, review?, qa_command?, start?}`. Returns `201` and the team with its tasks. Without `tasks`, it is planned first. `409` with 2 teams at work |
+| POST | `/code/projects/{id}/teams` | `{title, goal, base_branch?, tasks?, max_parallel?, review?, qa_command?, models?, start?}`. A task may have `attempts` (1-3). `models`: role (or `planner`, `reviewer`, `integration`) to `local` or an external model id. Returns `201` and the team with its tasks. Without `tasks`, it is planned first. `409` with 2 teams at work, an unusable model, or external models before you confirmed (`external_ai_ack_required`) |
 | GET | `/code/projects/{id}/teams?limit=` | Teams with `task_counts`, without tasks |
 | GET, DELETE | `/code/teams/{id}` | GET adds `tasks` (each with `latest_run` and `branch`) and `integration_run`. DELETE: `409` while it is at work |
 | PUT | `/code/teams/{id}/tasks` | `{tasks}`. Only before it starts (planned, or failed while planning) |
@@ -210,6 +263,8 @@ Models-only keys are refused.
 | POST | `/code/teams/{id}/qa` | Clears the QA report and runs QA again; every task must be merged |
 | POST | `/code/teams/{id}/tasks/{key}/retry` | `{instructions?, start?}`. Failed, blocked or cancelled tasks |
 | POST | `/code/teams/{id}/tasks/{key}/approve` | `{start?}`. Failed tasks whose agent worked in a session |
+| PUT | `/code/teams/{id}/models` | `{models}` (`default` clears a role). Not while it is at work |
+| POST | `/code/teams/{id}/merge` | `{into?, strategy? ("merge" or "squash"), message?, force?}`. `409` with `code`: `not_done` (use `force`), `conflict` (and the files), `dirty` (uncommitted changes in the checkout), `merged`. Returns the team with `merge`: `into`, `strategy`, `commit`, `team_commit`, `by`, `at`, `forced` |
 
 Team `status`: `planning`, `planned`, `running`, `needs_attention`, `done`, `failed` or `cancelled`.
 
@@ -218,7 +273,9 @@ Task `status`: `pending`, `running`, `reviewing`, `approved`, `merging`, `merged
 
 Audited actions:
 
-- `coding.team.create`, `plan`, `start`, `cancel`, `qa.rerun`, `task.retry`, `task.approve`, `delete`;
+- `coding.team.create`, `plan`, `start`, `cancel`, `qa.rerun`, `task.retry`, `task.approve`, `models`,
+  `merge_into` (asked) and `merged` (`into`, `strategy`, `commit`), `delete`;
+- `coding.team.attempt.chosen` (`task`, `attempt`, `of`);
 - `coding.team.merge` (`task`, `commit`, and `resolved_by` when the integration agent merged), `conflict`
   (`task`, `files`), `restore` (`task`, `files` put back), `qa` (`passed`, `commit`, and `fixing` when it
   goes to a fix round), `qa.undo` (`commit` the branch went back to);
@@ -251,11 +308,10 @@ Audited actions:
 
 ## Not covered yet
 
-- **Comparing alternatives.** Running the same task with several agents and keeping the best result. Fork a
-  session to try alternatives by hand.
-- **Different models per role.** Every role uses the chat model. The role only changes the instructions.
 - **Teams across projects.** A team works in one project.
-- **Merging into your branch.** The result stays on the team's branch for you to read and merge.
+- **Comparing attempts by running them.** The reviewer compares attempts from their diffs and summaries; it does
+  not run each attempt's tests. Set a QA command to check the kept result.
+- **Pushing.** Merging into your branch is local to the project's repository; push from the project as usual.
 
 ## Testing
 

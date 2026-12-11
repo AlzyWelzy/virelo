@@ -777,10 +777,13 @@ class Coding(_Resource):
         review: bool = True,
         qa_command: str = "",
         start: bool = True,
+        models: dict[str, str] | None = None,
     ) -> Team:
         """Start a team on `goal`. Without `tasks` a planner splits the goal into tasks first. A task is a dict:
-        key, role, title, instructions, owns (path patterns), and optionally acceptance and depends_on. With
-        `start=False` the team waits (after planning) for `start_team`, so the plan can be read and changed."""
+        key, role, title, instructions, owns (path patterns), and optionally acceptance, depends_on and attempts
+        (1-3 agents try it at once; the best attempt is kept). With `start=False` the team waits (after planning)
+        for `start_team`, so the plan can be read and changed. `models`: role (or planner, reviewer,
+        integration) -> "local" or an external model id of the workspace."""
         body: dict[str, Any] = {
             "title": title,
             "goal": goal,
@@ -793,6 +796,8 @@ class Coding(_Resource):
             body["tasks"] = tasks
         if base_branch:
             body["base_branch"] = base_branch
+        if models:
+            body["models"] = models
         return Team.from_dict(await self._c._json("POST", f"/api/code/projects/{path_id(project_id)}/teams", json=body))
 
     async def team(self, team_id: str) -> Team:
@@ -837,6 +842,29 @@ class Coding(_Resource):
                 json={"start": start},
             )
         )
+
+    async def set_team_models(self, team_id: str, models: dict[str, str]) -> Team:
+        """Choose the models of the roles of a team that is not at work ("local", "default" or a model id)."""
+        path = f"/api/code/teams/{path_id(team_id)}/models"
+        return Team.from_dict(await self._c._json("PUT", path, json={"models": models}))
+
+    async def merge_team(
+        self,
+        team_id: str,
+        *,
+        into: str | None = None,
+        strategy: str = "merge",
+        message: str | None = None,
+        force: bool = False,
+    ) -> Team:
+        """Merge the team's branch into yours (`into`, default its base branch): a merge commit, or one commit
+        with `strategy="squash"`. `force` merges a team that is not done. A conflict changes nothing."""
+        body: dict[str, Any] = {"strategy": strategy, "force": force}
+        if into:
+            body["into"] = into
+        if message:
+            body["message"] = message
+        return Team.from_dict(await self._c._json("POST", f"/api/code/teams/{path_id(team_id)}/merge", json=body))
 
     async def delete_team(self, team_id: str) -> None:
         """Delete a team that is not at work (its sessions and branches stay)."""

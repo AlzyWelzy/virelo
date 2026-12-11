@@ -221,3 +221,96 @@ def test_git_helpers(repo: Path):
 def test_prompts_say_to_change_the_files_with_tools():
     assert "with your tools" in teams.review_fix_prompt("Use ints.")
     assert "code you only show in\nyour answer is not applied" in teams.review_fix_prompt("Use ints.")
+
+
+def _team_branch(repo: Path, sb, main, files: dict[str, str]) -> None:
+    sid = uuid.uuid4()
+    run(cs.create_worktree(sb, main, sid, "team", "main"))
+    wt = repo / ".git" / "virelo" / "worktrees" / str(sid)
+    for k, v in files.items():
+        (wt / k).write_text(v)
+    run(teams.commit_all(sb, cs.session_target(main, sid), "team work", ID))
+
+
+def test_merge_into_the_checked_out_branch(repo: Path):
+    sb, main = LocalSandbox(repo), Target(uuid.uuid4(), uuid.uuid4())
+    _team_branch(repo, sb, main, {"app.py": "a = 9\n"})
+    (repo / "notes.txt").write_text("mine, untracked\n")  # untracked files are fine
+    sha = run(
+        teams.merge_into(
+            sb, main, branch="team", into="main", strategy="merge", message="Merge team", identity=ID
+        )
+    )
+    assert git(repo, "rev-parse", "HEAD").strip() == sha
+    assert (repo / "app.py").read_text() == "a = 9\n" and (repo / "notes.txt").exists()
+    assert (
+        git(repo, "log", "-1", "--format=%s %P").split()[0] == "Merge"
+        and len(git(repo, "log", "-1", "--format=%P").split()) == 2
+    )
+    with pytest.raises(SandboxError) as e:  # nothing left to merge
+        run(
+            teams.merge_into(sb, main, branch="team", into="main", strategy="merge", message="x", identity=ID)
+        )
+    assert e.value.code == "merged"
+
+
+def test_merge_into_refuses_uncommitted_changes_and_conflicts(repo: Path):
+    sb, main = LocalSandbox(repo), Target(uuid.uuid4(), uuid.uuid4())
+    _team_branch(repo, sb, main, {"app.py": "a = 9\n"})
+    before = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "web.ts").write_text("my edit\n")
+    with pytest.raises(SandboxError) as e:
+        run(
+            teams.merge_into(
+                sb, main, branch="team", into="main", strategy="squash", message="x", identity=ID
+            )
+        )
+    assert e.value.code == "dirty" and (repo / "web.ts").read_text() == "my edit\n"
+    git(repo, "checkout", "--", "web.ts")
+    (repo / "app.py").write_text("a = 5\n")
+    git(repo, "commit", "-qam", "mine")
+    with pytest.raises(SandboxError) as e:
+        run(
+            teams.merge_into(sb, main, branch="team", into="main", strategy="merge", message="x", identity=ID)
+        )
+    assert e.value.code == "conflict" and "app.py" in e.value.message
+    assert git(repo, "rev-parse", "HEAD~1").strip() == before and (repo / "app.py").read_text() == "a = 5\n"
+
+
+def test_squash_into_a_branch_that_is_not_checked_out(repo: Path):
+    sb, main = LocalSandbox(repo), Target(uuid.uuid4(), uuid.uuid4())
+    git(repo, "branch", "release")
+    _team_branch(repo, sb, main, {"app.py": "a = 9\n", "web.ts": "let w = 2\n"})
+    (repo / "web.ts").write_text("uncommitted on main\n")  # the checkout is not touched
+    head = git(repo, "rev-parse", "HEAD").strip()
+    sha = run(
+        teams.merge_into(
+            sb, main, branch="team", into="release", strategy="squash", message="Team: done", identity=ID
+        )
+    )
+    assert git(repo, "rev-parse", "release").strip() == sha and git(repo, "rev-parse", "HEAD").strip() == head
+    assert git(repo, "log", "-1", "--format=%P", "release").split() == [head]  # one parent: squashed
+    assert (
+        git(repo, "show", "release:app.py") == "a = 9\n"
+        and (repo / "web.ts").read_text() == "uncommitted on main\n"
+    )
+    with pytest.raises(SandboxError):
+        run(
+            teams.merge_into(sb, main, branch="team", into="nope", strategy="merge", message="x", identity=ID)
+        )
+    with pytest.raises(SandboxError):
+        run(
+            teams.merge_into(
+                sb, main, branch="team", into="release", strategy="rebase", message="x", identity=ID
+            )
+        )
+
+
+def test_attempts_field():
+    t = task("api", ["app/"])
+    assert t.attempts == 1
+    with pytest.raises(ValidationError):
+        teams.TaskIn(key="a", role="backend", title="t", instructions="i", owns=["a/"], attempts=4)
+    assert "agents try this task at once" not in teams.task_prompt(
+        goal="g", task=t, branch="b", team_branch="tb", others=[], done_deps=[]
+    )

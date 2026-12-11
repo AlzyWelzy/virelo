@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -61,6 +62,8 @@ def task_out(t: CodeTeamTask, *, run: Run | None = None) -> dict[str, Any]:
         "latest_run": chat.run_out(run) if run else None,
         "rounds": t.rounds,
         "retries": t.retries,
+        "attempts": t.attempts,
+        "candidates": list(t.candidates or []),
         "changed": list(t.changed),
         "violations": list(t.violations),
         "review": dict(t.review or {}),
@@ -91,6 +94,8 @@ def team_out(team: CodeTeam, *, counts: dict[str, int] | None = None) -> dict[st
         "job_id": str(team.job_id) if team.job_id else None,
         "warnings": list(team.warnings or []),
         "qa": dict(team.qa or {}),
+        "models": dict(team.models or {}),
+        "merge": dict(team.merge or {}),
         "note": team.note,
         "error": team.error,
         "created_by": str(team.created_by) if team.created_by else None,
@@ -218,6 +223,47 @@ async def _tasks(s, team_id: uuid.UUID) -> list[CodeTeamTask]:
     )
 
 
+def _models_shape(v: dict[str, str]) -> dict[str, str]:
+    out = {}
+    for k, val in (v or {}).items():
+        k, val = str(k).strip().lower(), str(val).strip()
+        if k not in teams.MODEL_KEYS:
+            raise ValueError(f"{k!r} is not one of {', '.join(teams.MODEL_KEYS)}")
+        if not val or val == "default":
+            continue
+        if val != "local":
+            try:
+                val = str(uuid.UUID(val))
+            except ValueError as e:
+                raise ValueError(f"{k}: give 'local', 'default' or a model id") from e
+        out[k] = val
+    return out
+
+
+async def _check_models(s, workspace_id: uuid.UUID, user_id: uuid.UUID, models: dict[str, str]) -> None:
+    """Every external model must be usable in the workspace, and the user must have confirmed once that
+    messages then leave the server (as in a conversation): a team cannot wait for that later."""
+    from virelo.byok.errors import ExternalModelUnavailable
+    from virelo.byok.service import has_acknowledged, resolve_model
+
+    external = {k: v for k, v in models.items() if v != "local"}
+    for k, v in external.items():
+        try:
+            await resolve_model(s, workspace_id, v, source="agent")
+        except ExternalModelUnavailable as e:
+            raise HTTPException(409, f"The {k} model: {e}") from e
+    if external and not await has_acknowledged(s, user_id):
+        raise HTTPException(
+            409,
+            {
+                "code": "external_ai_ack_required",
+                "message": "Some roles use external models: the agents' messages, the project's code they read "
+                "and tool results are sent to those providers. Confirm once that you understand this "
+                "(PUT /external-ai/acknowledgement), then try again.",
+            },
+        )
+
+
 def _replace_tasks(s, team: CodeTeam, tasks: list[teams.TaskIn]) -> None:
     for i, t in enumerate(tasks):
         s.add(CodeTeamTask(workspace_id=team.workspace_id, team_id=team.id, position=i, **t.model_dump()))
@@ -235,6 +281,9 @@ class TeamIn(BaseModel):
     max_parallel: int = Field(default=2, ge=1, le=teams.MAX_PARALLEL)
     review: bool = True
     qa_command: str = Field(default="", max_length=2000)
+    # The model of each role, the planner, the reviewer (who also chooses between attempts) and the integration
+    # session: "local" or an external model id of the workspace. Roles left out use the workspace's default.
+    models: dict[str, str] = Field(default_factory=dict, max_length=len(teams.MODEL_KEYS))
     # Start at once (after planning, when there are no tasks). False: plan (or take the tasks) and wait for
     # POST /start, so the plan can be read and changed first.
     start: bool = True
@@ -251,6 +300,11 @@ class TeamIn(BaseModel):
             raise ValueError("must not be empty")
         return v
 
+    @field_validator("models")
+    @classmethod
+    def _models(cls, v: dict[str, str]) -> dict[str, str]:
+        return _models_shape(v)
+
 
 @router.post("/code/projects/{project_id}/teams", status_code=201)
 async def create_team(
@@ -263,6 +317,7 @@ async def create_team(
             raise HTTPException(404, "Project not found")
         _need_writer(await my_role(s, proj.workspace_id, p.user.id))
         _need_ready(proj)
+        await _check_models(s, proj.workspace_id, p.user.id, body.models)
     warnings: list[str] = []
     if body.tasks is not None:
         if not body.tasks:
@@ -292,6 +347,7 @@ async def create_team(
             max_parallel=body.max_parallel,
             review=body.review,
             qa_command=body.qa_command,
+            models=body.models,
             warnings=warnings,
             created_by=p.user.id,
         )
@@ -311,6 +367,7 @@ async def create_team(
             branch=branch,
             base=base,
             tasks=len(body.tasks or []),
+            models=body.models,
         )
     if body.tasks is None or body.start:
         try:
@@ -537,6 +594,7 @@ async def retry_task(
         if extra:
             t.instructions = f"{t.instructions}\n\nFor this attempt: {extra}"[:30_000]
         t.status, t.session_id, t.run_id, t.rounds, t.retries = "pending", None, None, 0, 0
+        t.candidates = []
         t.changed, t.violations, t.review, t.result, t.error = [], [], {}, "", ""
         t.started_at = t.finished_at = None
         t.updated_at = func.now()
@@ -586,6 +644,107 @@ async def approve_task(
             if other.status == "blocked":
                 other.status, other.error, other.updated_at = "pending", "", func.now()
     await _carry_on(p, team, body.start)
+    return await get_team(team_id, p)
+
+
+class ModelsIn(BaseModel):
+    models: dict[str, str] = Field(default_factory=dict, max_length=len(teams.MODEL_KEYS))
+
+    @field_validator("models")
+    @classmethod
+    def _models(cls, v: dict[str, str]) -> dict[str, str]:
+        return _models_shape(v)
+
+
+@router.put("/code/teams/{team_id}/models")
+async def set_models(
+    team_id: uuid.UUID, body: ModelsIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    """Choose the models of the roles while the team is not at work. New sessions use them; a session that
+    already exists keeps its own (change it in the session)."""
+    team, _ = await _team_ctx(team_id, p, request, "coding.team.models", models=body.models)
+    async with db_session(p.user.id) as s:
+        await _check_models(s, team.workspace_id, p.user.id, body.models)
+        t = await s.get(CodeTeam, team_id, with_for_update=True)
+        if t.status in LIVE and await _job_active(s, t.job_id):
+            raise HTTPException(409, "The team is at work: change its models when it stops.")
+        t.models, t.updated_at = body.models, func.now()
+    return await get_team(team_id, p)
+
+
+class MergeIn(BaseModel):
+    # Your branch: the team's base branch when left out.
+    into: str | None = Field(default=None, max_length=200)
+    # merge: a merge commit that keeps the tasks' history; squash: one commit with all the changes.
+    strategy: str = Field(default="merge", pattern="^(merge|squash)$")
+    message: str | None = Field(default=None, max_length=5000)
+    # Merge a team whose QA did not pass (or that stopped with tasks unfinished) anyway.
+    force: bool = False
+
+
+@router.post("/code/teams/{team_id}/merge")
+async def merge_team(
+    team_id: uuid.UUID, body: MergeIn, request: Request, p: Principal = Depends(current_principal)
+) -> dict:
+    """Merge the team's branch into yours. In the project's checkout when it is on that branch (only if it has no
+    uncommitted changes), else without touching the checkout. A conflict changes nothing: resolve it in the
+    team's integration session (merge your branch into the team's there), then merge again."""
+    await rate_limit(f"code-team:{p.user.id}", 20, 3600)
+    into = (body.into or "").strip()
+    team, proj = await _team_ctx(
+        team_id, p, request, "coding.team.merge_into", into=into, strategy=body.strategy, force=body.force
+    )
+    into = into or team.base_branch
+    try:
+        ops.check_branch(into)
+    except SandboxError as e:
+        raise HTTPException(400, e.message) from e
+    async with db_session(p.user.id) as s:
+        t = await s.get(CodeTeam, team_id)
+        running = t.status in LIVE and await _job_active(s, t.job_id)
+    if running:
+        raise HTTPException(409, "The team is at work: wait for it to finish, or cancel it.")
+    if team.status != "done" and not body.force:
+        raise HTTPException(
+            409,
+            {
+                "code": "not_done",
+                "message": f"The team is {team.status}, not done (QA did not pass or tasks are unfinished). "
+                "Merge anyway with force.",
+            },
+        )
+    sb = SandboxClient()
+    main = target_for(proj)
+    head = await teams.head(sb, main, team.branch)
+    if not head:
+        raise HTTPException(409, f"The team's branch {team.branch} is gone.")
+    done = team.merge or {}
+    if done.get("team_commit") == head and done.get("into") == into:
+        raise HTTPException(409, {"code": "merged", "message": f"This team was already merged into {into}."})
+    from virelo.jobs.handlers.coding import git_identity
+
+    message = (body.message or "").strip() or (
+        f"{'Merge' if body.strategy == 'merge' else 'Squash'} team {team.title}\n\n{teams.clip(team.goal, 2000)}"
+    )
+    try:
+        sha = await teams.merge_into(
+            sb, main, branch=team.branch, into=into, strategy=body.strategy, message=message,
+            identity=git_identity(p.user),
+        )  # fmt: skip
+    except SandboxError as e:
+        raise HTTPException(e.status or 409, {"code": e.code or "merge_failed", "message": e.message}) from e
+    record = {
+        "into": into, "strategy": body.strategy, "commit": sha, "team_commit": head,
+        "by": str(p.user.id), "at": datetime.now(UTC).isoformat(), "forced": body.force,
+    }  # fmt: skip
+    async with db_session(p.user.id) as s:
+        t = await s.get(CodeTeam, team_id, with_for_update=True)
+        t.merge, t.updated_at = record, func.now()
+        await audit(
+            s, "coding.team.merged", actor=p.user.id, target_type="code_team", target_id=team_id,
+            workspace_id=team.workspace_id, ip=client_ip(request), project=str(proj.id), into=into,
+            strategy=body.strategy, commit=sha,
+        )  # fmt: skip
     return await get_team(team_id, p)
 
 

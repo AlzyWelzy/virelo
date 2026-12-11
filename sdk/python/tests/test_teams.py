@@ -100,3 +100,39 @@ def test_cli_team_commands(wired, tmp_path):  # noqa: F811
         assert r.exit_code == 0, (args, r.output)
     r = invoke("team", "new", PID, "Items", "--goal", "")
     assert r.exit_code != 0 and "goal" in r.output.lower()
+
+
+MERGED = {**TEAM, "status": "done", "models": {"reviewer": "local"},
+          "merge": {"into": "main", "strategy": "squash", "commit": "f" * 40}}  # fmt: skip
+
+
+def test_client_team_models_merge_and_attempts(api, client):
+    _routes(api)
+    api.on("PUT", f"/api/code/teams/{TID}/models", MERGED)
+    api.on("POST", f"/api/code/teams/{TID}/merge", MERGED)
+    client.coding.create_team(PID, "Items", "Add items", models={"reviewer": "local"})
+    assert api.json_of(api.last("POST", "/teams$"))["models"] == {"reviewer": "local"}
+    assert client.coding.set_team_models(TID, {"backend": "local"}).models == {"reviewer": "local"}
+    assert api.json_of(api.last("PUT", "/models$")) == {"models": {"backend": "local"}}
+    t = client.coding.merge_team(TID, into="main", strategy="squash", force=True)
+    assert api.json_of(api.last("POST", "/merge$")) == {"strategy": "squash", "force": True, "into": "main"}
+    assert t.merge["commit"] == "f" * 40
+    task = {**TASK, "attempts": 2, "candidates": [{"n": 1, "status": "chosen", "reason": "Better."}]}
+    api.on("GET", f"/api/code/teams/{TID}", {**MERGED, "tasks": [task]})
+    shown = client.coding.team(TID).tasks[0]
+    assert shown.attempts == 2 and shown.candidates[0]["status"] == "chosen"
+
+
+def test_cli_team_merge_and_models(wired):  # noqa: F811
+    _routes(wired)
+    wired.on("PUT", f"/api/code/teams/{TID}/models", MERGED)
+    wired.on("POST", f"/api/code/teams/{TID}/merge", MERGED)
+    r = invoke("team", "new", PID, "Items", "--goal", "Add items", "--model", "reviewer=local", "--model", "backend=x")
+    assert r.exit_code == 0, r.output
+    assert wired.json_of(wired.last("POST", "/teams$"))["models"] == {"reviewer": "local", "backend": "x"}
+    assert invoke("team", "new", PID, "Items", "--goal", "g", "--model", "nope").exit_code != 0
+    r = invoke("team", "models", TID, "reviewer=local")
+    assert r.exit_code == 0 and "reviewer=local" in r.output
+    r = invoke("team", "merge", TID, "--squash", "--into", "main")
+    assert r.exit_code == 0 and "Merged into main: ffffffffffff" in r.output
+    assert wired.json_of(wired.last("POST", "/merge$")) == {"strategy": "squash", "force": False, "into": "main"}

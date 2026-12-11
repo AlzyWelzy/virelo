@@ -43,7 +43,7 @@ class World:
             id=uuid.uuid4(), workspace_id=self.main.workspace_id, project_id=self.main.project_id,
             title="T", goal="Build it", base_branch="main", branch="virelo/team", base_commit="",
             status="running", max_parallel=2, review=True, qa_command="", integration_session_id=None,
-            qa={}, note="", error="", finished_at=None,
+            qa={}, note="", error="", finished_at=None, models={}, merge={},
         )  # fmt: skip
         for k, v in team.items():
             setattr(self.team, k, v)
@@ -58,6 +58,8 @@ class World:
                 acceptance="",
                 owns=t["owns"],
                 depends_on=t.get("deps", []),
+                attempts=t.get("attempts", 1),
+                candidates=[],
                 status="pending",
                 session_id=None,
                 run_id=None,
@@ -136,10 +138,21 @@ class World:
             self.keys[sid] = title.split(" · ", 1)[1]
             return s
 
+        self.models_used: list[tuple[str, str]] = []  # (session title key, model key)
+        self.choices: list[int] = []  # attempts the chooser was shown
+        self.chooser: Callable[[list[dict]], int] = lambda attempts: 1
+
+        async def _use_model(uid, team, session, key):
+            if (team.models or {}).get(key):
+                self.models_used.append((self.keys[session.id], key))
+
+        async def _agent_model(uid, team, key):
+            return (team.models or {}).get(key)
+
         for name, fn in {
             "_load": _load, "_actor": _actor, "_update_task": _update_task, "_update_team": _update_team,
             "_session": _session, "_latest": _latest, "_audit": _audit, "_send": _send,
-            "_open_session": _open_session,
+            "_open_session": _open_session, "_use_model": _use_model, "_agent_model": _agent_model,
         }.items():  # fmt: skip
             monkeypatch.setattr(engine, name, fn)
         monkeypatch.setattr(engine, "target_for", lambda proj: self.main)
@@ -150,15 +163,23 @@ class World:
     def task(self, key: str) -> NS:
         return next(t for t in self.tasks if t.key == key)
 
-    async def _review(self, *, task, diff, truncated, summary):
+    async def _choose(self, *, task, attempts, model=None):
+        self.choices.append(len(attempts))
+        self.chooser_model = model
+        return NS(best=self.chooser(attempts), reason="It is better.")
+
+    async def _review(self, *, task, diff, truncated, summary, model=None):
         key = task.split(" ", 2)[1]
+        self.reviewer_model = model
         self.reviews.append(key)
         self.review_tasks.append(task)
         ok, notes = self.reviewer(key, diff)
         return NS(approve=ok, notes=notes)
 
     def step(self) -> bool:
-        return run(engine.step(self.team.id, uuid.uuid4(), sb=self.sb, reviewer=self._review))
+        return run(
+            engine.step(self.team.id, uuid.uuid4(), sb=self.sb, reviewer=self._review, chooser=self._choose)
+        )
 
     def until_done(self, limit: int = 30) -> int:
         for i in range(limit):
@@ -583,3 +604,119 @@ def test_qa_fix_that_breaks_the_command_is_undone(repo: Path, monkeypatch):
     assert w.team.status == "done" and qa["passed"] is True  # the fix round's PASS, on the branch that passes
     assert "app/broken.py" not in git(w.repo, "ls-tree", "-r", "--name-only", w.team.branch)
     assert any(a == "coding.team.qa.undo" for a, _ in w.audits)
+
+
+# ---------------------------------------------------------------------------- several attempts at one task
+
+
+def test_attempts_run_at_once_and_the_chosen_one_is_merged(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"], "attempts": 2}], max_parallel=1)
+    w.agents = {
+        "api · 1": coder({"app/a.py": "first = 1\n"}, "Attempt one."),
+        "api · 2": coder({"app/a.py": "second = 2\n"}, "Attempt two."),
+        "integration": qa("PASS"),
+    }
+    w.chooser = lambda attempts: 2
+    w.step()
+    t = w.task("api")
+    # Both attempts started at once, though the limit is 1: a task with more attempts runs when nothing else does.
+    assert t.status == "running" and [c["status"] for c in t.candidates] == ["running", "running"]
+    assert "2 agents try this task at once" in w.prompts["api · 1"][0]
+    w.until_done()
+    assert w.team.status == "done" and t.status == "merged"
+    assert w.choices == [2]
+    assert [c["status"] for c in t.candidates] == ["not_chosen", "chosen"]
+    assert t.candidates[1]["reason"] == "It is better." and t.session_id == uuid.UUID(
+        t.candidates[1]["session_id"]
+    )
+    assert w.show("app/a.py") == "second = 2\n"
+    assert ("coding.team.attempt.chosen", {"task": "api", "attempt": 2, "of": 2}) in w.audits
+
+
+def test_attempts_that_break_the_rules_are_dropped_without_asking(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"], "attempts": 3}], review=False)
+    w.agents = {
+        "api · 1": coder({"web/index.ts": "hacked\n"}),  # outside what the task owns
+        "api · 2": lambda wt, p: ("Here is the code: ...", RunStatus.succeeded),  # changed nothing
+        "api · 3": coder({"app/b.py": "b = 1\n"}),
+        "integration": qa("PASS"),
+    }
+    w.until_done()
+    t = w.task("api")
+    assert w.choices == []  # one usable attempt: nothing to compare
+    assert [c["status"] for c in t.candidates] == ["dropped", "dropped", "chosen"]
+    assert "does not own: web/index.ts" in t.candidates[0]["reason"]
+    assert t.candidates[1]["reason"] == "It changed nothing."
+    assert w.show("app/b.py") == "b = 1\n" and w.show("web/index.ts") == "let x = 1\n"
+
+
+def test_waits_for_every_attempt_and_retries_the_chooser(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"], "attempts": 2}], review=False)
+    w.agents = {
+        "api · 1": coder({"app/a.py": "a = 1\n"}),
+        "api · 2": coder({"app/a.py": "a = 2\n"}),
+        "integration": qa("PASS"),
+    }
+    w.busy.add("api · 2")
+    w.step()
+    w.step()
+    assert w.choices == [] and [c["status"] for c in w.task("api").candidates] == ["running", "running"]
+    w.busy.clear()
+    calls = {"n": 0}
+
+    def flaky(attempts):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the model is down")
+        return 1
+
+    w.chooser = flaky
+    w.step()  # the chooser failed: nothing chosen, the attempts' commits are kept
+    assert [c["status"] for c in w.task("api").candidates] == ["done", "done"]
+    w.until_done()
+    assert w.show("app/a.py") == "a = 1\n" and calls["n"] == 2
+
+
+def test_no_usable_attempt_carries_on_with_the_first(repo: Path, monkeypatch):
+    w = World(repo, monkeypatch, [{"key": "api", "owns": ["app/"], "attempts": 2}], review=False)
+
+    def first(wt: Path, prompt: str):
+        if "do not own" in prompt:
+            git(wt, "checkout", "HEAD~1", "--", "web/index.ts")
+            write(wt, "app/a.py", "a = 1\n")
+        else:
+            write(wt, "web/index.ts", "hacked\n")
+        return "Done.", RunStatus.succeeded
+
+    w.agents = {
+        "api · 1": first,
+        "api · 2": lambda wt, p: ("boom", RunStatus.failed),
+        "integration": qa("PASS"),
+    }
+    w.until_done()
+    t = w.task("api")
+    assert [c["status"] for c in t.candidates] == ["chosen", "dropped"]
+    assert t.candidates[1]["reason"] == "Its turn failed."
+    assert (
+        t.status == "merged" and w.show("web/index.ts") == "let x = 1\n" and w.show("app/a.py") == "a = 1\n"
+    )
+
+
+# ---------------------------------------------------------------------------- models per role
+
+
+def test_models_per_role(repo: Path, monkeypatch):
+    w = World(
+        repo, monkeypatch,
+        [{"key": "api", "owns": ["app/"]}, {"key": "ui", "owns": ["web/"], "role": "frontend"}],
+        models={"backend": "11111111-1111-1111-1111-111111111111", "reviewer": "local-or-id",
+                "integration": "local"},
+    )  # fmt: skip
+    w.agents = {
+        "api": coder({"app/a.py": "a = 1\n"}),
+        "ui": coder({"web/b.ts": "b\n"}),
+        "integration": qa("PASS"),
+    }
+    w.until_done()
+    assert sorted(w.models_used) == [("api", "backend"), ("integration", "integration")]  # frontend: default
+    assert w.reviewer_model == "local-or-id"

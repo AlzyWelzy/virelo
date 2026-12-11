@@ -9,6 +9,20 @@ version they lead to.
 
 ## [Unreleased]
 
+### Added
+
+- Coding teams (`docs/CODING_TEAMS.md`):
+  - **Merge into your branch**: `POST /code/teams/{id}/merge`, `virelo team merge`, and a button in the team's
+    window. A merge commit or one squashed commit, into the checked-out branch (only without uncommitted
+    changes) or any other branch without touching the checkout. A conflict changes nothing.
+  - **Models per role**: each task role, the planner, the reviewer and the integration session can use the local
+    model or one of the workspace's external models (`models` when creating, `PUT /code/teams/{id}/models`,
+    `virelo team new --model ROLE=MODEL`, `virelo team models`).
+  - **Several attempts at one task**: `"attempts": 2` or `3` in the plan runs that many agents on the task at
+    once; attempts that break the rules are dropped and the reviewer keeps the best of the rest
+    (`coding.team.attempt.chosen`).
+  - Migration `coding_05`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

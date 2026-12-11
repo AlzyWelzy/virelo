@@ -47,6 +47,7 @@ BUSY = ("running", "reviewing", "merging")
 OPEN = ("pending", "running", "reviewing", "approved", "merging")
 
 Reviewer = Callable[..., Awaitable[Any]]
+Chooser = Callable[..., Awaitable[Any]]
 
 
 class Halt(Exception):
@@ -171,6 +172,47 @@ async def _audit(user_id: uuid.UUID, team: CodeTeam, action: str, **details: Any
         )
 
 
+# ---------------------------------------------------------------------------- models per role
+
+
+async def _use_model(user_id: uuid.UUID, team: CodeTeam, cs: CodeSession, key: str) -> None:
+    """Give a session's conversation the model the team chose for `key` (a role, or "integration")."""
+    value = (team.models or {}).get(key)
+    if not value:
+        return
+    from virelo.db.models_byok import ExternalAIConversationModel
+
+    async with db_session(user_id) as s:
+        row = await s.get(ExternalAIConversationModel, cs.conversation_id)
+        if row is None:
+            row = ExternalAIConversationModel(
+                conversation_id=cs.conversation_id, workspace_id=team.workspace_id
+            )
+            s.add(row)
+        row.model_id = None if value == "local" else uuid.UUID(str(value))
+        row.updated_by, row.updated_at = user_id, _now()
+
+
+async def _agent_model(user_id: uuid.UUID, team: CodeTeam, key: str) -> Any:
+    """The model for the reviewer or the chooser: None for the local model, else the workspace's external one."""
+    value = (team.models or {}).get(key)
+    if not value or value == "local":
+        return None
+    from virelo.byok.errors import ExternalModelUnavailable
+    from virelo.byok.service import open_model, resolve_model
+
+    try:
+        async with db_session(user_id) as s:
+            choice = await resolve_model(s, team.workspace_id, value, source="agent")
+        return await open_model(str(user_id), str(team.workspace_id), choice.ref)
+    except ExternalModelUnavailable as e:
+        raise Halt(f"The {key}'s model cannot be used: {e}") from e
+
+
+def _with_model(model: Any) -> dict[str, Any]:
+    return {"model": model} if model is not None else {}
+
+
 # ---------------------------------------------------------------------------- talking to agents
 
 
@@ -182,6 +224,9 @@ async def _send(p: Principal, cs: CodeSession, text: str) -> uuid.UUID | None:
     try:
         out = await chat.send_message(cs.conversation_id, chat.MessageIn(content=text), p)
     except HTTPException as e:
+        code = e.detail.get("code") if isinstance(e.detail, dict) else None
+        if code in ("external_model_unavailable", "external_ai_ack_required"):  # waiting would not help
+            raise Halt(f"An agent could not be started: {e.detail.get('message')}") from e
         if e.status_code in (409, 429, 503):
             log.info("team turn not started yet (%s): %s", e.status_code, e.detail)
             return None
@@ -230,24 +275,33 @@ async def step(
     *,
     sb: SandboxClient | None = None,
     reviewer: Reviewer | None = None,
+    chooser: Chooser | None = None,
 ) -> bool:
     """Move the team forward once. True when it no longer runs (done, needs attention, cancelled, failed)."""
     sb = sb or SandboxClient()
     if reviewer is None:
         from virelo.agents.team_agents import review as reviewer
+    if chooser is None:
+        from virelo.agents.team_agents import choose as chooser
     try:
         team, tasks, proj = await _load(user_id, team_id)
         if team is None or team.status != "running":
             return True
         p = await _actor(user_id)
-        return await _step(team, tasks, proj, p, sb, reviewer)
+        return await _step(team, tasks, proj, p, sb, reviewer, chooser)
     except Halt as e:
         await _update_team(user_id, team_id, status="failed", error=str(e)[:2000], finished_at=_now())
         return True
 
 
 async def _step(
-    team: CodeTeam, tasks: list[CodeTeamTask], proj: CodeProject, p: Principal, sb: SandboxClient, reviewer
+    team: CodeTeam,
+    tasks: list[CodeTeamTask],
+    proj: CodeProject,
+    p: Principal,
+    sb: SandboxClient,
+    reviewer,
+    chooser=None,
 ) -> bool:
     from virelo.jobs.handlers.coding import git_identity
 
@@ -263,6 +317,7 @@ async def _step(
         )
         team.integration_session_id, team.base_commit = integ.id, integ.base_commit
         await _update_team(uid, team.id, integration_session_id=integ.id, base_commit=integ.base_commit)
+        await _use_model(uid, team, integ, "integration")
     integ_t = session_target(main, integ.id)
     integ_run, integ_answer = await _latest(uid, integ.conversation_id)
     integ_busy = integ_run is not None and integ_run.status in ACTIVE_RUN
@@ -271,7 +326,7 @@ async def _step(
     # 1. Tasks whose agent may have finished.
     for t in tasks:
         if t.status in ("running", "reviewing"):
-            await _check(team, t, tasks, views, p, sb, main, identity, reviewer)
+            await _check(team, t, tasks, views, p, sb, main, identity, reviewer, chooser)
 
     # 2. A conflict the integration agent was resolving.
     for t in tasks:
@@ -386,15 +441,16 @@ async def _step(
                     uid, t.id, status="blocked", error=f"Waits for {', '.join(bad)}, which did not finish."
                 )
                 t.status = status[t.key] = "blocked"
-    busy = sum(1 for t in tasks if t.status in BUSY)
+    # Each attempt is an agent at work. A task with more attempts than the limit still starts when nothing else runs.
+    busy = sum(_agents(t) for t in tasks if t.status in BUSY)
     for key in teams.order(tasks):
         t = next(x for x in tasks if x.key == key)
-        if t.status != "pending" or busy >= team.max_parallel:
+        if t.status != "pending" or (busy and busy + _agents(t) > team.max_parallel):
             continue
         if not all(status.get(d) == "merged" for d in t.depends_on):
             continue
         if await _start(team, t, tasks, views, p, proj):
-            busy += 1
+            busy += _agents(t)
 
     # 5. The end: QA when everything is merged; otherwise wait, or stop for the user.
     if any(t.status in OPEN for t in tasks):
@@ -414,7 +470,16 @@ async def _step(
     return True
 
 
+def _agents(t: CodeTeamTask) -> int:
+    """Agents working on the task now: its attempts until one is chosen, then one."""
+    if any(c.get("status") == "chosen" for c in (getattr(t, "candidates", None) or [])):
+        return 1
+    return max(1, getattr(t, "attempts", 1) or 1)
+
+
 async def _start(team, t: CodeTeamTask, tasks, views, p: Principal, proj) -> bool:
+    if (getattr(t, "attempts", 1) or 1) > 1:
+        return await _start_attempts(team, t, views, p, proj)
     uid = p.user.id
     cs = await _session(uid, t.session_id)
     if cs is None or cs.status != "active":
@@ -422,6 +487,7 @@ async def _start(team, t: CodeTeamTask, tasks, views, p: Principal, proj) -> boo
         cs = await _open_session(p, proj, team, f"{team.title} · {t.key}", team.branch, branch)
         await _update_task(uid, t.id, session_id=cs.id)
         t.session_id = cs.id
+        await _use_model(uid, team, cs, t.role)
     prompt = teams.task_prompt(
         goal=team.goal,
         task=t,
@@ -438,8 +504,143 @@ async def _start(team, t: CodeTeamTask, tasks, views, p: Principal, proj) -> boo
     return True
 
 
-async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, identity, reviewer) -> None:
+async def _start_attempts(team, t: CodeTeamTask, views, p: Principal, proj) -> bool:
+    """Start every attempt of a task: a session and branch each, the same instructions. Resumes where a step that
+    was cut short (or a turn that could not start yet) left off."""
     uid = p.user.id
+    cands = [dict(c) for c in (t.candidates or [])]
+    for i in range(t.attempts):
+        c = cands[i] if i < len(cands) else None
+        cs = await _session(uid, uuid.UUID(c["session_id"])) if c and c.get("session_id") else None
+        if cs is not None and cs.status == "active":
+            continue
+        branch = f"virelo/team-{team.id.hex[:6]}-{t.key}-a{i + 1}-{secrets.token_hex(2)}"
+        cs = await _open_session(p, proj, team, f"{team.title} · {t.key} · {i + 1}", team.branch, branch)
+        await _use_model(uid, team, cs, t.role)
+        c = {"n": i + 1, "session_id": str(cs.id), "branch": cs.branch, "status": "pending"}
+        if i < len(cands):
+            cands[i] = c
+        else:
+            cands.append(c)
+        await _update_task(uid, t.id, candidates=cands, session_id=uuid.UUID(cands[0]["session_id"]))
+    t.candidates, t.session_id = cands, uuid.UUID(cands[0]["session_id"])
+    for c in cands:
+        if c["status"] != "pending":
+            continue
+        cs = await _session(uid, uuid.UUID(c["session_id"]))
+        prompt = teams.task_prompt(
+            goal=team.goal,
+            task=t,
+            branch=cs.branch,
+            team_branch=team.branch,
+            others=[v for k, v in views.items() if k != t.key],
+            done_deps=[views[d] for d in t.depends_on if d in views],
+        )
+        run_id = await _send(p, cs, prompt)
+        if run_id is None:
+            await _update_task(uid, t.id, candidates=cands)
+            return False
+        c.update(status="running", run_id=str(run_id))
+    await _update_task(uid, t.id, candidates=cands, status="running", started_at=_now(), error="")
+    t.status = "running"
+    return True
+
+
+async def _compare(team, t: CodeTeamTask, views, p: Principal, sb, main, identity, chooser) -> bool:
+    """With several attempts: once every agent finished, drop the attempts that changed files the task does not
+    own, changed nothing or whose turn failed, and keep the best of the rest (the chooser compares them). True
+    when an attempt is chosen and `t.session_id` is it; False to wait."""
+    uid = p.user.id
+    cands = [dict(c) for c in (t.candidates or [])]
+    if not cands or any(c.get("status") == "chosen" for c in cands):
+        return True
+    live = []
+    for c in cands:
+        if c["status"] in ("dropped", "pending"):
+            continue
+        cs = await _session(uid, uuid.UUID(c["session_id"]))
+        if cs is None or cs.status != "active":
+            c.update(status="dropped", reason="Its session was archived or deleted.")
+            continue
+        run, answer = await _latest(uid, cs.conversation_id)
+        if run is None or run.status in ACTIVE_RUN:
+            return False  # wait for every attempt
+        live.append((c, cs, run, answer))
+    usable = []
+    for c, cs, run, answer in live:
+        if run.status != RunStatus.succeeded:
+            c.update(status="dropped", reason=f"Its turn {run.status.value}.")
+            continue
+        tt = session_target(main, cs.id)
+        if c["status"] == "running":
+            await teams.commit_all(sb, tt, f"{t.title} ({t.key}, attempt {c['n']})", identity)
+        changed = await teams.changed_files(sb, tt, cs.base_commit)
+        bad = teams.outside(changed, list(t.owns))
+        c.update(status="done", changed=changed[:200], result=teams.clip(answer, 1500))
+        if bad:
+            c.update(
+                status="dropped", reason=f"It changed files the task does not own: {', '.join(bad[:10])}"
+            )
+        elif not changed:
+            c.update(status="dropped", reason="It changed nothing.")
+        else:
+            usable.append((c, cs, tt, answer))
+    reason = ""
+    if not usable:
+        # No attempt is usable as it is: carry on with the first one that is still there, as with one agent
+        # (it is asked to put back files it does not own, or to make its changes).
+        first = next(((c, cs) for c, cs, run, _ in live if run.status == RunStatus.succeeded), None)
+        if first is None:
+            await _update_task(
+                uid, t.id, candidates=cands, status="failed", finished_at=_now(),
+                error="None of the attempts finished: " + "; ".join(
+                    f"{c['n']}: {c.get('reason', '')}" for c in cands),
+            )  # fmt: skip
+            t.status = "failed"
+            return False
+        keep, keep_cs = first
+        reason = "No attempt was usable as it was; carrying on with this one."
+    elif len(usable) == 1:
+        keep, keep_cs = usable[0][0], usable[0][1]
+        reason = "The only usable attempt."
+    else:
+        attempts = []
+        for c, cs, tt, answer in usable:
+            diff, truncated = await teams.diff_text(sb, tt, cs.base_commit)
+            attempts.append({"diff": diff, "truncated": truncated, "summary": teams.clip(answer)})
+        try:
+            choice = await chooser(
+                task=_task_text(t, views),
+                attempts=attempts,
+                **_with_model(await _agent_model(uid, team, "reviewer")),
+            )
+        except Halt:
+            raise
+        except Exception as e:  # the model is down or gave no valid answer: try again on the next step
+            log.warning("team %s task %s: choosing an attempt failed: %s", team.id, t.key, e)
+            await _update_task(uid, t.id, candidates=cands)
+            t.candidates = cands
+            return False
+        keep, keep_cs = usable[choice.best - 1][0], usable[choice.best - 1][1]
+        reason = teams.clip(choice.reason or "", 2000)
+    for c in cands:
+        if c is keep:
+            c.update(status="chosen", reason=reason)
+        elif c["status"] == "done":
+            c.update(status="not_chosen")
+    await _update_task(uid, t.id, candidates=cands, session_id=keep_cs.id)
+    t.candidates, t.session_id = cands, keep_cs.id
+    await _audit(uid, team, "coding.team.attempt.chosen", task=t.key, attempt=keep["n"], of=len(cands))
+    return True
+
+
+async def _check(
+    team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, identity, reviewer, chooser=None
+) -> None:
+    uid = p.user.id
+    several = t.status == "running" and (getattr(t, "attempts", 1) or 1) > 1
+    if several and not await _compare(team, t, views, p, sb, main, identity, chooser):
+        return
     cs = await _session(uid, t.session_id)
     if cs is None or cs.status != "active":
         await _update_task(
@@ -538,7 +739,12 @@ async def _check(team, t: CodeTeamTask, tasks, views, p: Principal, sb, main, id
     await _update_task(uid, t.id, status="reviewing", changed=changed, violations=restored, result=result)
     diff, truncated = await teams.diff_text(sb, tt, cs.base_commit)
     try:
-        verdict = await reviewer(task=_task_text(t, views), diff=diff, truncated=truncated, summary=result)
+        verdict = await reviewer(
+            task=_task_text(t, views), diff=diff, truncated=truncated, summary=result,
+            **_with_model(await _agent_model(uid, team, "reviewer")),
+        )  # fmt: skip
+    except Halt:
+        raise
     except Exception as e:  # the model is down or gave no valid answer: try again on the next step
         log.warning("team %s task %s: review failed: %s", team.id, t.key, e)
         return
