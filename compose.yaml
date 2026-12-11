@@ -35,6 +35,10 @@ x-backend: &backend
     # Every SSRF-guarded outbound connection (fetch_url, webhooks, Hub, social, OIDC, external AI) leaves
     # through the egress proxy below, which cannot reach internal services (docs/security.md#egress-proxy).
     VIRELO_EGRESS_PROXY: egress:3128
+    # Libraries that make their own https connections (the model downloader, mail APIs) go through the egress
+    # proxy too; it only lets them reach the infrastructure hosts (VIRELO_EGRESS_INFRA_HOSTS).
+    HTTPS_PROXY: http://egress:3128
+    NO_PROXY: localhost,127.0.0.1,api,gateway,worker,web,admin,postgres,valkey,seaweedfs,temporal,llm,llm-cpu,coder,comfyui,speech,rerank-cpu,searxng,browser,sandboxd,recovery,loki,tempo,prometheus,grafana,egress
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
     # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
@@ -124,7 +128,7 @@ services:
       - --providers.docker=true
       - --providers.docker.endpoint=tcp://socket-proxy:2375
       - --providers.docker.exposedByDefault=false
-      - --providers.docker.network=virelo_edge
+      - --providers.docker.network=virelo_web
       - --providers.docker.constraints=Label(`virelo.stack`,`virelo`)
       - --api.dashboard=true
       - --api.basePath=/ops/traefik
@@ -137,7 +141,7 @@ services:
       - --accesslog.format=json
       - --log.level=INFO
     ports: ["127.0.0.1:${VIRELO_HTTP_PORT:-8080}:8000"]
-    networks: [edge, socket]
+    networks: [edge, web, socket]
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
@@ -278,7 +282,7 @@ services:
       TEMPORAL_UI_PUBLIC_PATH: /ops/temporal
       TEMPORAL_DEFAULT_NAMESPACE: virelo
       TEMPORAL_CORS_ORIGINS: ${VIRELO_PUBLIC_URL}
-    networks: [backend, edge]
+    networks: [backend, web]
     labels:
       virelo.stack: virelo
       traefik.enable: "true"
@@ -616,13 +620,19 @@ services:
     environment:
       VIRELO_EGRESS_ALLOW_LAN: ${VIRELO_EGRESS_ALLOW_LAN:-true}
       VIRELO_EGRESS_BLOCKED_NETS: ${VIRELO_EGRESS_BLOCKED_NETS:-172.16.0.0/12}
+      VIRELO_EGRESS_INFRA_HOSTS: ${VIRELO_EGRESS_INFRA_HOSTS:-huggingface.co,*.huggingface.co,hf.co,*.hf.co,github.com,*.github.com,*.githubusercontent.com,ghcr.io,pypi.org,files.pythonhosted.org,api.resend.com,api.brevo.com}
+      # Name resolution for the api, worker and migrate, which sit only on internal networks.
+      VIRELO_EGRESS_DNS_LISTEN: 0.0.0.0:53
       VIRELO_LOG_LEVEL: ${VIRELO_LOG_LEVEL:-INFO}
     volumes: []
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    networks: [egress, outbound]
+    sysctls: { net.ipv4.ip_unprivileged_port_start: "53" }
+    networks:
+      egress: {}
+      outbound: { ipv4_address: "${VIRELO_EGRESS_IP:-172.30.253.53}" }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3128/health',timeout=4).status==200 else 1)"]
       interval: 15s
@@ -641,6 +651,9 @@ services:
       VIRELO_DATABASE_OWNER_URL: postgresql+psycopg://virelo:${POSTGRES_PASSWORD}@postgres:5432/virelo
       VIRELO_DB_APP_PASSWORD: ${VIRELO_DB_APP_PASSWORD}
     depends_on: { postgres: { condition: service_healthy } }
+    # `outbound` for `virelo-cli models pull` (through the egress proxy, infrastructure hosts only)
+    networks: [backend, outbound]
+    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
 
   api:
     <<: *backend
@@ -650,7 +663,8 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
-    networks: [backend, edge, sandbox, outbound]
+    networks: [backend, web, sandbox, outbound]
+    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -690,7 +704,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
-    networks: [backend, edge]
+    networks: [backend, web]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/healthz',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -727,6 +741,7 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
     networks: [backend, research, ops, sandbox, outbound]
+    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -741,7 +756,7 @@ services:
     restart: unless-stopped
     depends_on: { api: { condition: service_healthy } }
     environment: { VIRELO_API_INTERNAL_URL: "http://api:8000" }
-    networks: [edge]
+    networks: [web]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -762,7 +777,7 @@ services:
     image: virelo/admin:local
     restart: unless-stopped
     depends_on: { api: { condition: service_healthy } }
-    networks: [edge]
+    networks: [web]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/admin/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -788,7 +803,7 @@ services:
       - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infrastructure/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/prometheus:/prometheus
-    networks: [backend, edge]
+    networks: [backend, web]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
       interval: 15s
@@ -885,7 +900,7 @@ services:
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/data/grafana:/var/lib/grafana
       - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-    networks: [backend, edge]
+    networks: [backend, web]
     labels:
       virelo.stack: virelo
       traefik.enable: "true"
@@ -896,8 +911,12 @@ services:
     mem_limit: 512m
 
 networks:
+  # traefik only: the one network with a route out, for the published port
   edge: { name: virelo_edge }
-  backend: { name: virelo_backend }
+  # traefik <-> the services it routes to; no internet
+  web: { name: virelo_web, internal: true }
+  # the data services, model servers and the backend; no internet (outbound traffic goes through `egress`)
+  backend: { name: virelo_backend, internal: true }
   socket: { name: virelo_socket, internal: true }
   # worker <-> searxng/browser only; no internet, no other services
   research: { name: virelo_research, internal: true }
@@ -911,7 +930,10 @@ networks:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }
   # api/worker <-> egress proxy only (the proxy's other network is `egress`)
-  outbound: { name: virelo_outbound, internal: true }
+  outbound:
+    name: virelo_outbound
+    internal: true
+    ipam: { config: [{ subnet: "${VIRELO_OUTBOUND_SUBNET:-172.30.253.0/24}" }] }
   # worker <-> recovery controller only
   ops: { name: virelo_ops, internal: true }
   # recovery controller <-> its restart-only Docker socket proxy

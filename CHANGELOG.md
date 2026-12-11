@@ -29,6 +29,15 @@ version they lead to.
   files as they are and asked once to make the changes; review fix rounds also show the files it changed. In a
   live run an agent reported an `add` function its branch did not contain, and failed the review twice.
 
+### Security
+
+- Egress: the api, worker and migrate containers no longer have any route out except the egress proxy. The
+  backend network is internal, and a new internal `web` network joins Traefik to the services it routes to.
+  Anything that skips Virelo's own address check (the model downloader, mail APIs, libraries that use
+  `HTTPS_PROXY`) can only reach the hosts in `VIRELO_EGRESS_INFRA_HOSTS`. SMTP and administrator-allowed private
+  hosts now go through the proxy, which also relays DNS for the internal networks. `doctor.sh` checks this
+  (docs/security.md#egress-proxy).
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

@@ -18,6 +18,18 @@ Settings (environment):
   VIRELO_EGRESS_BLOCKED_NETS     comma-separated networks refused in addition (default 172.16.0.0/12)
   VIRELO_EGRESS_MAX_CONNECTIONS  concurrent tunnels (default 256)
   VIRELO_EGRESS_IDLE_SECONDS     close a tunnel idle this long (default 300)
+  VIRELO_EGRESS_INFRA_HOSTS      host names any client may reach without its own address check (comma-separated,
+                                 "*.example.org" matches subdomains; default: model hubs, GitHub, PyPI, mail APIs)
+  VIRELO_EGRESS_DNS_LISTEN       host:port for the DNS relay (default off; compose sets 0.0.0.0:53)
+  VIRELO_EGRESS_DNS_UPSTREAM     resolver the relay forwards to (default Docker's 127.0.0.11:53)
+
+Two kinds of client use it. Virelo's guarded clients have already resolved and checked the address and send
+`X-Virelo-Egress: checked` with `CONNECT ip:port`; the proxy checks the address again and connects. Everything
+else (a library honouring HTTPS_PROXY, the model downloader, SMTP) gets only the infrastructure host names: the
+target must be a name on the list, and its addresses must still pass the address rule.
+
+The api, the worker and migrate sit only on internal networks, so the proxy is their one way out; the DNS relay
+lets them resolve names (Docker's resolver cannot reach upstream DNS from an internal-only network).
 """
 
 from __future__ import annotations
@@ -50,18 +62,55 @@ def parse_nets(value: str) -> tuple[Net, ...]:
     return tuple(ipaddress.ip_network(x.strip(), strict=False) for x in value.split(",") if x.strip())
 
 
+DEFAULT_INFRA_HOSTS = (
+    "huggingface.co,*.huggingface.co,hf.co,*.hf.co,github.com,*.github.com,*.githubusercontent.com,ghcr.io,"
+    "pypi.org,files.pythonhosted.org,api.resend.com,api.brevo.com"
+)
+CHECKED_HEADER = "x-virelo-egress"
+
+
+def parse_hosts(value: str) -> tuple[str, ...]:
+    return tuple(x.strip().lower().rstrip(".") for x in value.split(",") if x.strip())
+
+
+def host_allowed(host: str, patterns: tuple[str, ...]) -> bool:
+    host = host.lower().rstrip(".")
+    for p in patterns:
+        if p.startswith("*."):
+            if host.endswith(p[1:]) and len(host) > len(p) - 1:
+                return True
+        elif host == p:
+            return True
+    return False
+
+
 @dataclass
 class Policy:
     allow_lan: bool = True
     blocked: tuple[Net, ...] = field(default_factory=lambda: parse_nets("172.16.0.0/12"))
     own: Callable[[], tuple[Net, ...]] = own_networks
+    infra: tuple[str, ...] = field(default_factory=lambda: parse_hosts(DEFAULT_INFRA_HOSTS))
 
     @classmethod
     def from_env(cls) -> Policy:
         return cls(
             allow_lan=_env("ALLOW_LAN", "true").lower() in ("1", "true", "yes", "on"),
             blocked=parse_nets(_env("BLOCKED_NETS", "172.16.0.0/12")),
+            infra=parse_hosts(_env("INFRA_HOSTS", DEFAULT_INFRA_HOSTS)),
         )
+
+    def target_refusal(self, host: str, checked: bool) -> str | None:
+        """Unchecked clients may only name an infrastructure host; checked ones may name any address."""
+        if checked:
+            return None
+        try:
+            ipaddress.ip_address(host)
+            return "an address target needs the caller's own address check"
+        except ValueError:
+            pass
+        if host_allowed(host, self.infra):
+            return None
+        return f"{host} is not on the egress allowlist (VIRELO_EGRESS_INFRA_HOSTS)"
 
     def refusal(self, ip: str) -> str | None:
         """Why this address may not be reached, or None if it may."""
@@ -150,6 +199,14 @@ class EgressProxy:
             except ValueError as e:
                 await self._reply(w, "400 Bad Request", str(e))
                 return
+            checked = any(
+                k.strip().lower() == CHECKED_HEADER and v.strip().lower() == "checked"
+                for k, _, v in (x.partition(":") for x in head.decode("latin-1").split("\r\n")[1:])
+            )
+            if why := self.policy.target_refusal(host, checked):
+                await self._reply(w, "403 Forbidden", why)
+                log.warning("egress refused %s from %s: %s", target, peer, why)
+                return
             try:
                 ips = await asyncio.wait_for(self.resolver(host, port), CONNECT_TIMEOUT)
             except (OSError, TimeoutError):
@@ -211,6 +268,67 @@ class EgressProxy:
         return await asyncio.start_server(self.handle, host, port, limit=MAX_HEADER)
 
 
+class DnsRelay(asyncio.DatagramProtocol):
+    """Forwards each UDP query to the upstream resolver and sends the answer back. No caching, no parsing."""
+
+    def __init__(self, upstream: tuple[str, int], timeout: float = 5.0) -> None:
+        self.upstream = upstream
+        self.timeout = timeout
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: tuple) -> None:
+        asyncio.get_running_loop().create_task(self._forward(data, addr))
+
+    async def _forward(self, data: bytes, addr: tuple) -> None:
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setblocking(False)
+        try:
+            await loop.sock_connect(sock, self.upstream)
+            await loop.sock_sendall(sock, data)
+            answer = await asyncio.wait_for(loop.sock_recv(sock, 65535), self.timeout)
+            if self.transport is not None:
+                self.transport.sendto(answer, addr)
+        except (OSError, TimeoutError):
+            pass
+        finally:
+            sock.close()
+
+
+async def _dns_tcp(upstream: tuple[str, int], r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+    """DNS over TCP (large answers): copy length-prefixed messages both ways."""
+    try:
+        ur, uw = await asyncio.wait_for(asyncio.open_connection(*upstream), 5.0)
+    except (OSError, TimeoutError):
+        w.close()
+        return
+
+    async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        try:
+            while data := await asyncio.wait_for(src.read(65536), 30.0):
+                dst.write(data)
+                await dst.drain()
+        except (OSError, TimeoutError):
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                dst.close()
+
+    await asyncio.gather(pipe(r, uw), pipe(ur, w))
+
+
+async def serve_dns(listen: str, upstream: str) -> tuple[asyncio.DatagramTransport, asyncio.Server]:
+    host, port = parse_target(listen)
+    up = parse_target(upstream)
+    loop = asyncio.get_running_loop()
+    transport, _ = await loop.create_datagram_endpoint(lambda: DnsRelay(up), local_addr=(host, port))
+    server = await asyncio.start_server(lambda r, w: _dns_tcp(up, r, w), host, port)
+    return transport, server  # type: ignore[return-value]
+
+
 async def _main() -> None:
     host, port = parse_target(_env("LISTEN", "0.0.0.0:3128"))
     policy = Policy.from_env()
@@ -220,6 +338,10 @@ async def _main() -> None:
         idle_seconds=float(_env("IDLE_SECONDS", "300")),
     )
     server = await proxy.serve(host, port)
+    dns = None
+    if listen := _env("DNS_LISTEN", ""):
+        dns = await serve_dns(listen, _env("DNS_UPSTREAM", "127.0.0.11:53"))
+        log.info("virelo-egress DNS relay on %s", listen)
     log.info(
         "virelo-egress listening on %s:%d (LAN %s; blocked %s; own networks %s)",
         host,
@@ -234,6 +356,9 @@ async def _main() -> None:
         loop.add_signal_handler(sig, stop.set)
     async with server:
         await stop.wait()
+    if dns is not None:
+        dns[0].close()
+        dns[1].close()
 
 
 def main() -> None:

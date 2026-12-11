@@ -21,6 +21,7 @@ import httpx
 
 from virelo import __version__
 from virelo.agents.tools import _PublicOnlyBackend, _resolve_public
+from virelo.egress.client import dial_private
 
 TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 UPLOAD_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
@@ -63,8 +64,14 @@ class _SocialBackend(_PublicOnlyBackend):
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):  # type: ignore[override]
         if host_allowed(host, port, self._private):
-            return await self._inner.connect_tcp(
-                host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+            return await dial_private(
+                self._inner,
+                host,
+                port,
+                error=httpcore.ConnectError,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
             )
         return await super().connect_tcp(
             host, port, timeout=timeout, local_address=local_address, socket_options=socket_options

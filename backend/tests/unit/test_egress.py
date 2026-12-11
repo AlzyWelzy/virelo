@@ -14,7 +14,15 @@ import pytest
 from virelo.agents import tools
 from virelo.config import get_settings
 from virelo.egress import client
-from virelo.egress.proxy import EgressProxy, Policy, parse_nets, parse_target
+from virelo.egress.proxy import (
+    EgressProxy,
+    Policy,
+    host_allowed,
+    parse_hosts,
+    parse_nets,
+    parse_target,
+    serve_dns,
+)
 
 
 class Open(Policy):
@@ -115,8 +123,9 @@ async def test_names_are_resolved_and_checked_by_the_proxy():
     async with server:
         for name in ("rebind.example", "meta.example"):
             r, w = await asyncio.open_connection(host, int(port))
-            w.write(f"CONNECT {name}:443 HTTP/1.1\r\n\r\n".encode())
-            assert (await r.read(200)).startswith(b"HTTP/1.1 403"), name
+            w.write(f"CONNECT {name}:443 HTTP/1.1\r\nX-Virelo-Egress: checked\r\n\r\n".encode())
+            reply = await r.read(200)
+            assert reply.startswith(b"HTTP/1.1 403") and b"allowlist" not in reply, name
             w.close()
 
 
@@ -203,3 +212,167 @@ async def test_guarded_http_client_goes_through_the_proxy(use_proxy, monkeypatch
     async with server, up, httpx.AsyncClient(transport=tools._public_transport()) as c:
         r = await c.get(f"http://site.example:{port}/")
     assert r.text == "ok" and seen == [1]
+
+
+def test_unchecked_clients_get_only_infrastructure_hosts():
+    p = Policy(infra=parse_hosts("huggingface.co,*.hf.co, PyPI.org."))
+    assert p.target_refusal("huggingface.co", checked=False) is None
+    assert p.target_refusal("cas-bridge.xethub.hf.co", checked=False) is None
+    assert p.target_refusal("pypi.org", checked=False) is None
+    assert "allowlist" in p.target_refusal("example.com", checked=False)
+    assert "allowlist" in p.target_refusal("hf.co.evil.example", checked=False)
+    assert "allowlist" in p.target_refusal("evilhf.co", checked=False)
+    assert "address check" in p.target_refusal("93.184.215.14", checked=False)
+    assert p.target_refusal("93.184.215.14", checked=True) is None
+    assert p.target_refusal("example.com", checked=True) is None
+    assert not host_allowed("hf.co", parse_hosts("*.hf.co"))
+
+
+async def test_unchecked_connect_names_an_allowed_host():
+    async def resolver(host, port):
+        return ["93.184.215.14"]
+
+    server, addr = await start(EgressProxy(Policy(infra=("allowed.example",)), resolver=resolver))
+    host, port = addr.split(":")
+    async with server:
+        for target, ok in (("other.example:443", False), ("93.184.215.14:443", False)):
+            r, w = await asyncio.open_connection(host, int(port))
+            w.write(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
+            reply = await r.read(300)
+            assert reply.startswith(b"HTTP/1.1 403") and b"X-Egress-Reason" in reply, target
+            w.close()
+
+
+async def test_sync_tunnel_for_smtp(use_proxy):
+    up, port = await echo_server()
+    server, addr = await start(EgressProxy(Open()))
+    use_proxy(addr)
+    async with server, up:
+
+        def run() -> bytes:
+            sock = client.open_tunnel("127.0.0.1", port, 5, checked=True)
+            try:
+                sock.sendall(b"ehlo")
+                return sock.recv(10)
+            finally:
+                sock.close()
+
+        assert await asyncio.to_thread(run) == b"EHLO"
+
+        def refused() -> None:
+            client.open_tunnel("127.0.0.1", port, 5)  # unchecked address target
+
+        with pytest.raises(OSError, match="needs the caller's own address check"):
+            await asyncio.to_thread(refused)
+
+
+async def test_dns_relay_forwards_udp_and_tcp():
+    loop = asyncio.get_running_loop()
+
+    class Upstream(asyncio.DatagramProtocol):
+        def connection_made(self, t):
+            self.t = t
+
+        def datagram_received(self, data, addr):
+            self.t.sendto(b"answer:" + data, addr)
+
+    ut, _ = await loop.create_datagram_endpoint(Upstream, local_addr=("127.0.0.1", 0))
+    uport = ut.get_extra_info("sockname")[1]
+
+    async def tcp_up(r, w):
+        w.write(b"tcp:" + await r.read(100))
+        await w.drain()
+        w.close()
+
+    tserver = await asyncio.start_server(tcp_up, "127.0.0.1", uport)
+    # The relay listens on one port for both; pick a free one.
+    probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    lport = probe.sockets[0].getsockname()[1]
+    probe.close()
+    await probe.wait_closed()
+    transport, server = await serve_dns(f"127.0.0.1:{lport}", f"127.0.0.1:{uport}")
+    try:
+        got: asyncio.Future = loop.create_future()
+
+        class Client(asyncio.DatagramProtocol):
+            def datagram_received(self, data, addr):
+                got.set_result(data)
+
+        ct, _ = await loop.create_datagram_endpoint(Client, remote_addr=("127.0.0.1", lport))
+        ct.sendto(b"q1")
+        assert await asyncio.wait_for(got, 5) == b"answer:q1"
+        ct.close()
+        r, w = await asyncio.open_connection("127.0.0.1", lport)
+        w.write(b"q2")
+        await w.drain()
+        assert await asyncio.wait_for(r.read(100), 5) == b"tcp:q2"
+        w.close()
+    finally:
+        transport.close()
+        server.close()
+        tserver.close()
+        ut.close()
+
+
+async def test_smtp_goes_through_the_proxy_to_a_checked_address(use_proxy, monkeypatch):
+    from virelo.services import email as email_service
+
+    async def smtp(r, w):
+        w.write(b"220 mail.example ESMTP\r\n")
+        await w.drain()
+        await r.readline()  # EHLO
+        w.write(b"250 mail.example\r\n")
+        await w.drain()
+        await r.readline()  # QUIT
+        w.write(b"221 bye\r\n")
+        await w.drain()
+        w.close()
+
+    up = await asyncio.start_server(smtp, "127.0.0.1", 0)
+    port = up.sockets[0].getsockname()[1]
+    seen: list[str] = []
+
+    class Record(Open):
+        def target_refusal(self, host: str, checked: bool) -> str | None:
+            seen.append(f"{host}:{checked}")
+            return None
+
+    server, addr = await start(EgressProxy(Record()))
+    use_proxy(addr)
+    monkeypatch.setattr(email_service, "classify", lambda ip: "public")
+    async with server, up:
+
+        def run() -> None:
+            s = email_service._SMTP("127.0.0.1", port, timeout=5)
+            s.ehlo()
+            s.quit()
+
+        await asyncio.to_thread(run)
+    assert seen == ["127.0.0.1:True"]
+    monkeypatch.setattr(email_service, "classify", lambda ip: None)
+    with pytest.raises(OSError, match="internal or reserved"):
+        email_service._smtp_socket("127.0.0.1", 25, 5)
+
+
+async def test_private_hosts_go_through_the_proxy_unless_they_are_own_containers(use_proxy, monkeypatch):
+    from virelo.security import outbound
+
+    up, port = await echo_server()
+    seen: list[str] = []
+
+    class Record(Open):
+        def target_refusal(self, host: str, checked: bool) -> str | None:
+            seen.append(host)
+            return None
+
+    server, addr = await start(EgressProxy(Record()))
+    use_proxy(addr)
+    async with server, up:
+        monkeypatch.setattr(outbound, "own_networks", lambda: ())
+        s = await client.dial_private(httpcore.AnyIOBackend(), "127.0.0.1", port, error=httpcore.ConnectError)
+        await s.aclose()
+        assert seen == ["127.0.0.1"]  # a LAN host: through the proxy
+        monkeypatch.setattr(outbound, "own_networks", lambda: (ipaddress.ip_network("127.0.0.0/8"),))
+        s = await client.dial_private(httpcore.AnyIOBackend(), "127.0.0.1", port, error=httpcore.ConnectError)
+        await s.aclose()
+        assert seen == ["127.0.0.1"]  # one of Virelo's own containers: direct

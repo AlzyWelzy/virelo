@@ -206,10 +206,46 @@ address it checked (`CONNECT 203.0.113.7:443`). The proxy:
 
 The client side fails closed: when `VIRELO_EGRESS_PROXY` is set (it is, in
 `compose.yaml`) and the proxy cannot be reached, the request fails instead
-of going direct. Two kinds of connection go direct on purpose: hosts an
-administrator explicitly allowed as private (a local Mastodon or model
-server, by name), and traffic Virelo itself directs at fixed services (model
-downloads from Hugging Face, the language model, internal APIs).
+of going direct.
+
+**The proxy is the only way out.** The api, the worker and `migrate` sit only
+on internal Docker networks (`backend`, `web`, `sandbox`, `research`, `ops`,
+`outbound`); none of them routes to the internet or the LAN. Only Traefik is
+on `edge`, the network with the published port. So a library that opens its
+own connection, a dependency that phones home, or code that skips the guarded
+clients cannot reach anything except through the proxy, which gives it far
+less than the guarded clients get:
+
+- Guarded clients send `X-Virelo-Egress: checked` with `CONNECT ip:port`
+  after their own address check; the proxy checks the address again.
+- Everything else (the model downloader, the Resend and Brevo mail APIs,
+  anything honouring `HTTPS_PROXY`) may only name a host on
+  `VIRELO_EGRESS_INFRA_HOSTS` (default: `huggingface.co`, `*.huggingface.co`,
+  `hf.co`, `*.hf.co`, `github.com`, `*.github.com`, `*.githubusercontent.com`,
+  `ghcr.io`, `pypi.org`, `files.pythonhosted.org`, `api.resend.com`,
+  `api.brevo.com`), and the address it resolves to must still pass the
+  address rule. Bare-address targets are refused. Each refusal is logged with
+  its reason.
+- SMTP resolves and checks the mail server's address like any outbound URL,
+  then tunnels through the proxy to it.
+- Private hosts an administrator allowed by name (a LAN Mastodon or model
+  server) go through the proxy too, under its LAN rule; only Virelo's own
+  containers are reached directly.
+- Name resolution: Docker's resolver cannot reach upstream DNS from an
+  internal-only network, so the proxy also runs a small DNS relay (UDP and
+  TCP port 53, forwarding to Docker's resolver) at a fixed address,
+  `VIRELO_EGRESS_IP` (default `172.30.253.53` on `VIRELO_OUTBOUND_SUBNET`,
+  default `172.30.253.0/24`; change both if that range is used on your
+  network). The relay answers names but carries no other traffic.
+
+`./doctor.sh` checks all of this from inside the api container: a direct
+connection must fail, an infrastructure host must work through the proxy and
+any other host must be refused. Restic backups and the media model pulls run
+on the host and are not affected. Services that never need the internet
+(database, Valkey, Temporal, model servers, monitoring) are on internal
+networks only; the language model server runs with `HF_HUB_OFFLINE=1`
+(`VIRELO_HF_OFFLINE=0` no longer lets it download: use
+`virelo-cli models pull`).
 
 If your server has a LAN address that should not be reachable from
 webhooks (the server's own `192.168.x.y`, for example), add it to

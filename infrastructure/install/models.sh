@@ -4,6 +4,9 @@
 # expects CPU_ONLY (0/1).
 # shellcheck shell=bash
 
+# Model downloads leave through the egress proxy (migrate has no other way out), so start it first.
+_egress_up() { compose up -d --no-deps --wait egress >/dev/null; }
+
 # The language model for the current mode (gpt-oss-20b on GPU, a Qwen3.5-4B GGUF on CPU).
 pull_default_model() {
   local llm=$VIRELO_DATA_DIR/config/llm.env
@@ -12,7 +15,7 @@ pull_default_model() {
     [[ -f $VIRELO_DATA_DIR/models/${gguf#/models/} ]] && { ok "Language model present: $gguf"; return 0; }
     step "Downloading the CPU language model (ggml-org/Qwen3.5-4B-GGUF, Q4_K_M)"
     ensure_backend_image
-    compose run --rm --no-deps migrate virelo-cli models pull ggml-org/Qwen3.5-4B-GGUF --include 'Qwen3.5-4B-Q4_K_M.gguf'
+    _egress_up && compose run --rm --no-deps migrate virelo-cli models pull ggml-org/Qwen3.5-4B-GGUF --include 'Qwen3.5-4B-Q4_K_M.gguf'
     return 0
   fi
   local path; path=$(kv_get "$llm" VIRELO_LLM_PATH)
@@ -23,7 +26,7 @@ pull_default_model() {
   fi
   step "Downloading the default language model (openai/gpt-oss-20b, ~14 GB)"
   ensure_backend_image
-  compose run --rm --no-deps migrate virelo-cli models pull openai/gpt-oss-20b --exclude 'original/*' --exclude 'metal/*'
+  _egress_up && compose run --rm --no-deps migrate virelo-cli models pull openai/gpt-oss-20b --exclude 'original/*' --exclude 'metal/*'
 }
 
 # Embedding and reranking models for the knowledge base (BAAI/bge-m3 MIT, bge-reranker-v2-m3 Apache-2.0).
@@ -36,7 +39,7 @@ pull_support_models() {
       ls "$VIRELO_DATA_DIR/models/$repo"/*.{bin,safetensors} >/dev/null 2>&1 && { ok "Model present: $repo"; continue; }
     step "Downloading $repo (~2.3 GB)"
     ensure_backend_image
-    compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.jpg' --exclude "${spec#*|}"
+    _egress_up && compose run --rm --no-deps migrate virelo-cli models pull "$repo" --exclude 'onnx/*' --exclude 'imgs/*' --exclude '*.jpg' --exclude "${spec#*|}"
   done
 }
 
@@ -110,7 +113,7 @@ pull_autocomplete_model() {
   [[ -n $repo ]] || { warn "Autocomplete model $path is not downloaded and coder.env names no VIRELO_CODER_REPO"; return 0; }
   step "Downloading the autocomplete model ($repo)"
   ensure_backend_image
-  compose run --rm --no-deps migrate virelo-cli models pull "$repo"
+  _egress_up && compose run --rm --no-deps migrate virelo-cli models pull "$repo"
 }
 
 pull_models() {
