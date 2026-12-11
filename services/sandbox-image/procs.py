@@ -220,13 +220,16 @@ def _supervise(d: str, command: str, cwd: str) -> None:
         chunk = child.stdout.read1(65536) if hasattr(child.stdout, "read1") else child.stdout.read(65536)
         if not chunk:
             break
-        if written + len(chunk) > LOG_MAX:
-            log.close()
-            os.replace(log_path, log_path + ".1")
-            log = open(log_path, "ab", buffering=0)
-            written = 0
-        log.write(chunk)
-        written += len(chunk)
+        # A read can be up to 64 KB: split it at the limit so no part grows past LOG_MAX.
+        while chunk:
+            if written >= LOG_MAX:
+                log.close()
+                os.replace(log_path, log_path + ".1")
+                log = open(log_path, "ab", buffering=0)
+                written = 0
+            piece, chunk = chunk[: LOG_MAX - written], chunk[LOG_MAX - written :]
+            log.write(piece)
+            written += len(piece)
     code = child.wait()
     log.close()
     exit_path = os.path.join(d, "exit")
