@@ -9,7 +9,7 @@ version they lead to.
 
 ## [Unreleased]
 
-## [0.5.0] - release candidate
+## [0.5.0] - 2026-12-11
 
 ### Added
 

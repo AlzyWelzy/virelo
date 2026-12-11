@@ -185,3 +185,11 @@ def test_restart_does_not_revive_a_process(root: Path):
     info = next(x for x in procs(root, "list")["processes"] if x["id"] == p["id"])
     assert info["running"] is False
     assert procs(root, "stop", p["id"])["stopped"] is False  # nothing is signalled
+
+
+def test_one_large_write_is_split_at_the_limit(root: Path):
+    # A single read can bring in up to 64 KB: no log part may grow past PROCS_LOG_MAX because of it.
+    env = {"PROCS_LOG_MAX": "4000"}
+    procs(root, "start", "--cwd", str(root), "--", "python3 -c \"import sys; sys.stdout.write('x' * 20000)\"", env=env)
+    until(lambda: procs(root, "list")["processes"][0]["exit_code"] is not None, "the write to finish")
+    assert procs(root, "list")["processes"][0]["log_bytes"] == 8000  # two full parts of 4000
