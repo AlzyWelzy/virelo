@@ -68,19 +68,18 @@ def open_tunnel(
             if checked
             else f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode()
         )
+        # One byte at a time, so nothing past the proxy's reply is consumed: a mail server speaks first, and its
+        # greeting may follow the reply in the same packet.
         reply = b""
-        while b"\r\n\r\n" not in reply:
-            chunk = sock.recv(1024)
+        while not reply.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(1)
             if not chunk:
                 raise OSError("the egress proxy closed the connection")
             reply += chunk
             if len(reply) > MAX_REPLY:
                 raise OSError("the egress proxy sent an oversized reply")
-        head, _, rest = reply.partition(b"\r\n\r\n")
-        if err := _reply_error(head):
+        if err := _reply_error(reply[:-4]):
             raise OSError(err)
-        if rest:
-            raise OSError("the egress proxy sent data before the tunnel was used")
         return sock
     except BaseException:
         sock.close()
