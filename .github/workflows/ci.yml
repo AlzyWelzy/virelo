@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: backend } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "3.12" }
       - run: uv sync --locked --group dev
@@ -35,7 +35,7 @@ jobs:
       matrix: { python: ["3.10", "3.13"] }
     defaults: { run: { working-directory: sdk/python } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "${{ matrix.python }}" }
       - run: uv sync --locked --group dev
@@ -48,7 +48,7 @@ jobs:
     name: Sandbox helpers (file helper, code index)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "3.13" }  # the sandbox image's Python (Debian trixie)
       - name: Install the code index's pinned parsers and pytest
@@ -63,7 +63,7 @@ jobs:
     name: Sandbox daemon
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "3.12" }  # the daemon image's Python
       - name: Install the pinned requirements
@@ -96,7 +96,7 @@ jobs:
       VIRELO_DATABASE_URL: postgresql+psycopg://virelo_app:ci-app@localhost:5432/virelo
       VIRELO_DB_APP_PASSWORD: ci-app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "3.12" }
       - name: Initialise the database like a fresh install
@@ -124,7 +124,7 @@ jobs:
     defaults: { run: { working-directory: "apps/${{ matrix.app }}" } }
     env: { NEXT_TELEMETRY_DISABLED: "1" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -139,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: extensions/vscode } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -156,7 +156,7 @@ jobs:
     name: Shell scripts and compose file
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shellcheck (every tracked shell script)
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning -x
       - name: Script tests (installer helpers, restore/uninstall flags)
@@ -184,7 +184,7 @@ jobs:
     name: Licence headers and forbidden content
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Every source file has an SPDX header
         run: |
           missing=$(git ls-files '*.py' '*.ts' '*.tsx' '*.sh' '*.sql' '*.yml' '*.yaml' '*.css' '*.alloy' \
@@ -204,7 +204,7 @@ jobs:
     needs: [backend, frontend]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: anchore/sbom-action@v0
         with:
           path: .
