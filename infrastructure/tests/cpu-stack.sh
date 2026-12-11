@@ -29,7 +29,7 @@ source infrastructure/install/gpu.sh
 source infrastructure/install/images.sh
 export VIRELO_ROOT=$ROOT
 SERVICES=(socket-proxy traefik postgres valkey seaweedfs temporal-schema temporal temporal-namespace
-          llm-cpu embed-cpu rerank-cpu migrate api worker searxng browser)
+          llm-cpu embed-cpu rerank-cpu egress migrate api worker searxng browser)
 
 dc() {
   local files=(-f compose.yaml)
