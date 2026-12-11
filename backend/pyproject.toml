@@ -15,7 +15,7 @@ dependencies = [
   "email-validator>=2.4",
   "pydantic-ai-slim[openai,temporal,anthropic,google,mistral]>=2.78,<2.79",
   # Bring-your-own-key external providers (docs/EXTERNAL_PROVIDERS.md): only used when an administrator enables them.
-  "anthropic==2.17.0",
+  "anthropic==2.18.0",
   "google-genai==2.34.0",
   "mistralai==3.11.0",
   "temporalio>=1.37,<1.38",
