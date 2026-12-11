@@ -214,9 +214,11 @@ migrate_networks() {
   info "Docker networks changed in this version ($changed): stopping the stack to recreate them (data is kept)"
   compose_profiles "gpu,cpu,autocomplete" down --remove-orphans >/dev/null 2>&1 || true
   for n in $changed; do
+    # `down` usually removed it already. (Callers run with set -e: no failing command may end this loop.)
+    docker network inspect "$n" >/dev/null 2>&1 || continue
     # Anything still attached (a container of another profile, a leftover one-off run) holds the old network.
-    users=$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$n" 2>/dev/null)
-    [[ -n ${users// } ]] && docker rm -f $users >/dev/null 2>&1
+    users=$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$n" 2>/dev/null) || users=""
+    if [[ -n ${users// } ]]; then docker rm -f $users >/dev/null 2>&1 || true; fi
     docker network rm "$n" >/dev/null 2>&1 || fail "could not remove Docker network $n (still in use: $(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$n" 2>/dev/null)); stop what uses it and run this again"
   done
   ok "networks will be recreated: $changed"

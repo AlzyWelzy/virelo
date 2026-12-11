@@ -166,6 +166,13 @@ JSON
   migrate_networks >/dev/null
   t_eq "compose gpu,cpu,autocomplete down --remove-orphans|rm-container virelo-llm-cpu-1|rm virelo_backend|rm virelo_outbound" \
     "$(paste -sd'|' "$NETLOG")" "migrate_networks stops the stack and removes only the changed networks"
+  # As stack.sh runs it (set -e), when `down` already removed the networks.
+  : >"$NETLOG"
+  REMOVED=1
+  docker() { case "$1 $2" in "network inspect") return 1 ;; "network rm") echo "rm $3" >>"$NETLOG"; return 1 ;; esac; }
+  changed_networks() { echo virelo_backend; }
+  t_eq "finished" "$(set -e; migrate_networks >/dev/null; echo finished)" "migrate_networks survives set -e when down removed the networks"
+  t_eq "compose gpu,cpu,autocomplete down --remove-orphans" "$(cat "$NETLOG")" "a network down already removed is not removed again"
   : >"$NETLOG"
   changed_networks() { :; }
   migrate_networks >/dev/null
