@@ -162,6 +162,8 @@ fi
 CPU_ONLY=0; [[ $(env_get VIRELO_PROFILES) == *cpu* ]] && CPU_ONLY=1
 
 prepare_images --pull-base
+# Before anything starts (model downloads start the egress proxy): networks whose settings changed.
+migrate_networks
 # New versions can need models the old one did not (install.sh --skip-stack does not download them).
 pull_models
 

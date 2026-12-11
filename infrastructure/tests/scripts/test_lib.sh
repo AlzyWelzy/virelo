@@ -136,4 +136,41 @@ if docker compose version >/dev/null 2>&1; then
 else
   t_skip "docker compose not available: inactive-profile tests"
 fi
+# migrate_networks: a network whose internal flag or subnet changed is removed (after stopping the stack) so
+# `up` recreates it; unchanged and not-yet-created networks are left alone.
+  NETLOG=$T_TMP/net.log; : >"$NETLOG"
+  compose() { [[ $1 == config ]] && cat <<'JSON'
+{"networks": {"backend": {"name": "virelo_backend", "internal": true},
+  "edge": {"name": "virelo_edge"},
+  "outbound": {"name": "virelo_outbound", "internal": true, "ipam": {"config": [{"subnet": "10.253.53.0/24"}]}},
+  "web": {"name": "virelo_web", "internal": true}}}
+JSON
+  }
+  compose_profiles() { echo "compose $*" >>"$NETLOG"; }
+  env_get() { echo gpu; }
+  docker() {
+    case "$1 $2" in
+      "network inspect")
+        local fmt=${4:-} name=${!#}
+        case $name in virelo_web) return 1 ;; esac  # not created yet
+        case $fmt in
+          *Internal*) case $name in virelo_outbound) echo true ;; *) echo false ;; esac ;;
+          *Subnet*) case $name in virelo_outbound) echo "172.24.0.0/16 " ;; *) echo "172.18.0.0/16 " ;; esac ;;
+          *Containers*) case $name in virelo_backend) echo "virelo-llm-cpu-1 " ;; esac ;;
+        esac ;;
+      "network rm") echo "rm $3" >>"$NETLOG" ;;
+      "rm -f") echo "rm-container ${*:3}" >>"$NETLOG" ;;
+    esac
+  }
+  t_eq "virelo_backend virelo_outbound" "$(changed_networks | tr '\n' ' ' | sed 's/ $//')" "changed_networks finds internal and subnet changes"
+  migrate_networks >/dev/null
+  t_eq "compose gpu,cpu,autocomplete down --remove-orphans|rm-container virelo-llm-cpu-1|rm virelo_backend|rm virelo_outbound" \
+    "$(paste -sd'|' "$NETLOG")" "migrate_networks stops the stack and removes only the changed networks"
+  : >"$NETLOG"
+  changed_networks() { :; }
+  migrate_networks >/dev/null
+  t_eq "" "$(cat "$NETLOG")" "nothing changed: the stack is not stopped"
+unset -f compose compose_profiles env_get docker changed_networks
+source "$(dirname "$0")/../../install/lib.sh"; set +e
+
 t_done
