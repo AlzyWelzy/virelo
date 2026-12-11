@@ -25,9 +25,21 @@ version they lead to.
 
 ### Changed
 
+- Coding sessions: a checkpoint could miss an edit that kept the file's size and was made in the same second as
+  the previous one (the copied git index lost its timestamp, so git trusted stale file metadata).
+
 - Coding teams: when an agent's summary names files or code its branch does not have, the agent is shown the
   files as they are and asked once to make the changes; review fix rounds also show the files it changed. In a
   live run an agent reported an `add` function its branch did not contain, and failed the review twice.
+
+### Security
+
+- Egress: the api, worker and migrate containers no longer have any route out except the egress proxy. The
+  backend network is internal, and a new internal `web` network joins Traefik to the services it routes to.
+  Anything that skips Virelo's own address check (the model downloader, mail APIs, libraries that use
+  `HTTPS_PROXY`) can only reach the hosts in `VIRELO_EGRESS_INFRA_HOSTS`. SMTP and administrator-allowed private
+  hosts now go through the proxy, which also relays DNS for the internal networks. `doctor.sh` checks this
+  (docs/security.md#egress-proxy).
 
 ## [0.4.0] - 2026-12-10
 

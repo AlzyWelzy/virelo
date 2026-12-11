@@ -9,7 +9,9 @@ so a fresh installation still works (sign-up is then by invitation or admin acti
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import smtplib
+import socket
 import ssl
 import unicodedata
 import uuid
@@ -21,6 +23,8 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from virelo.db.models import EmailOutbox
+from virelo.egress.client import open_tunnel, proxy_address
+from virelo.security.outbound import classify
 from virelo.services.settings_store import get_setting
 
 SETTING_KEY = "email"
@@ -56,14 +60,41 @@ async def enqueue(session: AsyncSession, to: str, subject: str, body: str) -> uu
     return row.id
 
 
+def _smtp_socket(host: str, port: int, timeout: float) -> socket.socket:
+    """Through the egress proxy when configured: resolve and check the mail server's address here (public or LAN,
+    the same rule as every outbound URL), then tunnel to that address."""
+    if proxy_address() is None:
+        return socket.create_connection((host, port), timeout)
+    try:
+        ips = [str(ipaddress.ip_address(host.strip("[]")))]
+    except ValueError:
+        ips = list(
+            dict.fromkeys(str(i[4][0]) for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        )
+    if not ips or any(classify(ip) is None for ip in ips):
+        raise OSError(f"the mail server {host} has an internal or reserved address")
+    return open_tunnel(ips[0], port, timeout, checked=True)
+
+
+class _SMTP(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):  # type: ignore[no-untyped-def]
+        return _smtp_socket(host, port, timeout)
+
+
+class _SMTPSSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host, port, timeout):  # type: ignore[no-untyped-def]
+        sock = _smtp_socket(host, port, timeout)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
+
+
 def _smtp_send(cfg: dict[str, Any], secret: dict[str, Any], msg: EmailMessage) -> None:
     host, port = cfg["host"], int(cfg.get("port", 587))
     security = cfg.get("security", "starttls")  # starttls | ssl | none
     ctx = ssl.create_default_context()
     if security == "ssl":
-        server: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=30, context=ctx)
+        server: smtplib.SMTP = _SMTPSSL(host, port, timeout=30, context=ctx)
     else:
-        server = smtplib.SMTP(host, port, timeout=30)
+        server = _SMTP(host, port, timeout=30)
     try:
         server.ehlo()
         if security == "starttls":

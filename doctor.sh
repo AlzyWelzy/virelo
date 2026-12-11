@@ -104,6 +104,33 @@ if [[ $public == https://* ]]; then
 fi
 
 section "Security and backups"
+# Egress: the api has no route out except the egress proxy. A direct connection must fail; through the proxy,
+# an infrastructure host must work and an arbitrary one must be refused.
+if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then
+  eg=$(compose exec -T api python - 2>/dev/null <<'PY'
+import socket, urllib.request
+r = []
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=4).close(); r.append("direct-open")
+except OSError:
+    r.append("direct-blocked")
+for host, ok in (("huggingface.co", "infra-ok"), ("example.com", "other-open")):
+    try:
+        urllib.request.urlopen(f"https://{host}/", timeout=10); r.append(ok)
+    except urllib.error.HTTPError:
+        r.append(ok)
+    except Exception:
+        r.append(ok.replace("-ok", "-fail").replace("-open", "-refused"))
+print(" ".join(r))
+PY
+)
+  case $eg in
+    "direct-blocked infra-ok other-refused") pass_ egress "api: no direct route out; proxy allows infrastructure hosts only" ;;
+    "") warn_ egress "could not run the egress check in the api container" ;;
+    *direct-open*) fail_ egress "the api can connect to the internet directly (expected only through the egress proxy): $eg" ;;
+    *) warn_ egress "unexpected egress result: $eg (./infrastructure/install/stack.sh logs --tail 50 egress)" ;;
+  esac
+fi
 if [[ -r $VIRELO_SECRETS_DIR ]] || [[ $EUID -eq 0 ]]; then
   perm=$(stat -c '%a %U:%G' "$VIRELO_SECRETS_DIR" 2>/dev/null)
   [[ $perm == "750 root:"* ]] && pass_ secrets "$VIRELO_SECRETS_DIR $perm" || warn_ secrets "$VIRELO_SECRETS_DIR is $perm (expected 750 root:10001)"
