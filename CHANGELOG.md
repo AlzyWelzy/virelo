@@ -43,6 +43,11 @@ version they lead to.
   hosts now go through the proxy, which also relays DNS for the internal networks. `doctor.sh` checks this
   (docs/security.md#egress-proxy).
 
+### Fixed
+
+- Release workflow: signing, SBOM attestation and checksum signing retry with backoff when Sigstore's
+  transparency log fails, and one image's failure no longer cancels the others (0.5.0-rc.1 failed this way).
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
