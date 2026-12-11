@@ -48,7 +48,7 @@ dependencies = [
   "opentelemetry-instrumentation-httpx==0.66b3",
   "opentelemetry-instrumentation-sqlalchemy==0.66b3",
   "jsonschema==4.26.0",
-  "regex==2026.12.2",
+  "regex==2026.12.6",
   # Terminal relay from the API to sandboxd (already present through uvicorn[standard]; used directly).
   "websockets==17.4",
   "fonttools==4.69.1",
