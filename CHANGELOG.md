@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.5.0] - release candidate
+
 ### Added
 
 - Coding teams (`docs/CODING_TEAMS.md`):
