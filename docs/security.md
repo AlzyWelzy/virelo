@@ -234,9 +234,9 @@ less than the guarded clients get:
 - Name resolution: Docker's resolver cannot reach upstream DNS from an
   internal-only network, so the proxy also runs a small DNS relay (UDP and
   TCP port 53, forwarding to Docker's resolver) at a fixed address,
-  `VIRELO_EGRESS_IP` (default `172.30.253.53` on `VIRELO_OUTBOUND_SUBNET`,
-  default `172.30.253.0/24`; change both if that range is used on your
-  network). The relay answers names but carries no other traffic.
+  `VIRELO_EGRESS_IP` (default `10.253.53.53` on `VIRELO_OUTBOUND_SUBNET`,
+  default `10.253.53.0/24`; change both if that range is used on your
+  network; it is outside Docker's automatic `172.17–31.x` pool on purpose, so other networks never take it). The relay answers names but carries no other traffic.
 
 `./doctor.sh` checks all of this from inside the api container: a direct
 connection must fail, an infrastructure host must work through the proxy and

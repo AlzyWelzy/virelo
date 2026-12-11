@@ -66,8 +66,8 @@ setup() {
   env_default VIRELO_SIGNUP_MODE approval
   env_set VIRELO_CPU_ONLY 1
   # Its own outbound subnet, so its egress proxy's fixed address does not clash with the live stack's.
-  env_set VIRELO_OUTBOUND_SUBNET 172.30.252.0/24
-  env_set VIRELO_EGRESS_IP 172.30.252.53
+  env_set VIRELO_OUTBOUND_SUBNET 10.253.52.0/24
+  env_set VIRELO_EGRESS_IP 10.253.52.53
   env_set VIRELO_PROFILES cpu
   env_set VIRELO_GPU_COUNT 0
   env_set VIRELO_MEDIA_MODELS 0

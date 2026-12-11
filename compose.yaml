@@ -632,7 +632,7 @@ services:
     sysctls: { net.ipv4.ip_unprivileged_port_start: "53" }
     networks:
       egress: {}
-      outbound: { ipv4_address: "${VIRELO_EGRESS_IP:-172.30.253.53}" }
+      outbound: { ipv4_address: "${VIRELO_EGRESS_IP:-10.253.53.53}" }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3128/health',timeout=4).status==200 else 1)"]
       interval: 15s
@@ -653,7 +653,7 @@ services:
     depends_on: { postgres: { condition: service_healthy } }
     # `outbound` for `virelo-cli models pull` (through the egress proxy, infrastructure hosts only)
     networks: [backend, outbound]
-    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
+    dns: ["${VIRELO_EGRESS_IP:-10.253.53.53}"]
 
   api:
     <<: *backend
@@ -664,7 +664,7 @@ services:
       temporal-namespace: { condition: service_completed_successfully }
       seaweedfs: { condition: service_healthy }
     networks: [backend, web, sandbox, outbound]
-    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
+    dns: ["${VIRELO_EGRESS_IP:-10.253.53.53}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=4).status==200 else 1)"]
       interval: 10s
@@ -741,7 +741,7 @@ services:
       valkey: { condition: service_healthy }
       temporal-namespace: { condition: service_completed_successfully }
     networks: [backend, research, ops, sandbox, outbound]
-    dns: ["${VIRELO_EGRESS_IP:-172.30.253.53}"]
+    dns: ["${VIRELO_EGRESS_IP:-10.253.53.53}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(0 if time.time()-os.path.getmtime('/tmp/virelo-worker-alive')<60 else 1)"]
       interval: 15s
@@ -933,7 +933,7 @@ networks:
   outbound:
     name: virelo_outbound
     internal: true
-    ipam: { config: [{ subnet: "${VIRELO_OUTBOUND_SUBNET:-172.30.253.0/24}" }] }
+    ipam: { config: [{ subnet: "${VIRELO_OUTBOUND_SUBNET:-10.253.53.0/24}" }] }
   # worker <-> recovery controller only
   ops: { name: virelo_ops, internal: true }
   # recovery controller <-> its restart-only Docker socket proxy
