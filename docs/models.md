@@ -209,6 +209,12 @@ gpt-oss-20b) and only about 15,800 tokens of KV cache in total, too little
 context for agent work. It may be worth revisiting across two GPUs or on a
 GPU with 48 GB or more. Details: [MODEL_REGISTRY.md](../MODEL_REGISTRY.md).
 
+`QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ` (Apache-2.0, 16.8 GB) runs on
+one L4 with 32k context and the `qwen3_coder` tool parser, and passes the
+gateway tests, but it did no better than gpt-oss-20b on the coding-team test
+(2 of 4 against 2 of 3) with half the context, so gpt-oss-20b stays the
+default. Details: [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md#language-models).
+
 `openai/gpt-oss-120b` (Apache-2.0, 65.8 GB) does not fit a server with
 2× L4 and 64 GB of RAM, even with its expert layers offloaded to the CPU.
 It needs 128 GB or more of RAM, or one 80–96 GB GPU.
