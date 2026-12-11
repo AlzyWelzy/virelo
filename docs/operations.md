@@ -101,7 +101,7 @@ restic password), `/srv/virelo/objects`, and Grafana's data.
 
 **Not backed up:** model weights (download them again), metrics and logs.
 
-**Retention:** 7 daily, 4 weekly and 6 monthly snapshots. Each run ends
+**Retention:** 7 daily, 4 weekly and 6 monthly snapshots, plus the last 3 pre-update rollback points. Each run ends
 with `restic check`.
 
 **Testing a backup:** `sudo ./backup.sh --verify` restores the database

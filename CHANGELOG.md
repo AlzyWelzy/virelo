@@ -45,6 +45,9 @@ version they lead to.
 
 ### Fixed
 
+- The snapshot `update.sh` takes is tagged `pre-update` and kept (the last 3) instead of being pruned by the
+  next backup the same day: on the test VM a retried update deleted the rollback point the first attempt
+  printed.
 - `update.sh` and `stack.sh up` recreate Docker networks whose settings changed (0.5.0 makes `backend`
   internal and gives `outbound` a fixed subnet). Docker Compose leaves such a network alone while containers
   use it and then cannot attach new ones, so the update to 0.5.0-rc.2 stopped half-way on a test VM. The stack

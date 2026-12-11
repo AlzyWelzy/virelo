@@ -215,7 +215,7 @@ What uses space under `/srv/virelo`:
 | `models/` | Every model you download (`gpt-oss-20b` about 14 GB; BGE-M3 and the reranker about 2.3 GB each) | Nothing: delete models you no longer use |
 | `data/postgres/` | Users' data | Nothing |
 | `objects/` | Uploaded files | The per-user `max_storage_gb` quota (default 50) |
-| `backups/restic/` | Changes in data | Retention: 7 daily, 4 weekly, 6 monthly snapshots |
+| `backups/restic/` | Changes in data | Retention: 7 daily, 4 weekly, 6 monthly snapshots, plus the last 3 pre-update ones |
 | `data/prometheus/`, `data/loki/` | Time | 30 days |
 
 ```sh
