@@ -22,6 +22,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,18 @@ HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
 class RepoFile:
     path: str
     size: int
+
+
+def aria2_proxy_args(env: Mapping[str, str]) -> list[str]:
+    """aria2c ignores HTTPS_PROXY (it reads only lower-case names, and not all of them): pass the proxy the
+    container is given (the egress proxy, the only way out of the api, worker and migrate) explicitly."""
+    proxy = env.get("https_proxy") or env.get("HTTPS_PROXY") or env.get("all_proxy") or env.get("ALL_PROXY")
+    if not proxy:
+        return []
+    args = [f"--all-proxy={proxy}"]
+    if no_proxy := env.get("no_proxy") or env.get("NO_PROXY"):
+        args.append(f"--no-proxy={no_proxy}")
+    return args
 
 
 def _request(url: str, token: str | None) -> urllib.request.Request:
@@ -115,6 +128,7 @@ def download(
             "--max-tries=20",
             "--summary-interval=30",
             "--console-log-level=warn",
+            *aria2_proxy_args(os.environ),
         ]
         env = dict(os.environ)
         if token:

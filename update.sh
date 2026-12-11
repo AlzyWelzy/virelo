@@ -51,6 +51,9 @@ print_rollback() {
   local now_tag; now_tag=$(env_get VIRELO_IMAGE_TAG)
   {
     echo "    cd $root"
+    # 0. stop with these scripts: an older version cannot recreate Docker networks this one changed while
+    #    containers use them (0.5.0 -> 0.4.0 failed that way); the steps below start the stack again
+    echo "    sudo ./infrastructure/install/stack.sh down"
     # 1. the code
     if (( IS_GIT )) && [[ $after != "$BEFORE" ]]; then
       if [[ -n $BRANCH ]]; then

@@ -123,6 +123,13 @@ lost in that case.
 When an update fails, `update.sh` prints the commands for you, filled in.
 They follow this pattern (run from the checkout):
 
+0. **Rolling back from 0.5.0 or later to 0.4.x or earlier:** stop the stack
+   first, with the newer scripts still checked out:
+   `sudo ./infrastructure/install/stack.sh down`. 0.5.0 changed two Docker
+   networks (`backend` became internal and `outbound` has a fixed subnet).
+   Older versions cannot recreate those networks while containers use them.
+   On a test machine the restore then stopped with `temporal-schema` failing.
+
 1. **The code.** Back to the previous commit, staying on your branch so the
    next `update.sh` can move forward again:
 
@@ -189,6 +196,10 @@ again if they were removed).
 - **Not a git checkout** (for example a release tarball): unpack the new
   version over the old one, then `sudo ./update.sh --no-pull` (add
   `--use-release <version>` for a release).
+- **Updating to 0.5.0** stops the whole stack once, between the model
+  downloads and the restart, because two Docker networks changed
+  (docs/security.md#egress-proxy). Data and volumes are kept. Expect a few
+  minutes more downtime than a usual update.
 - **Changing settings is not an update.** After editing `virelo.env` or
   `llm.env`, run `./infrastructure/install/stack.sh up` (or restart the one
   service, such as `stack.sh restart llm`).
