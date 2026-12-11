@@ -51,7 +51,7 @@ version they lead to.
 - `update.sh` and `stack.sh up` recreate Docker networks whose settings changed (0.5.0 makes `backend`
   internal and gives `outbound` a fixed subnet). Docker Compose leaves such a network alone while containers
   use it and then cannot attach new ones, so the update to 0.5.0-rc.2 stopped half-way on a test VM. The stack
-  is stopped once for this; data and volumes are kept.
+  is stopped once for this; data and volumes are kept. (rc.3 stopped silently after `down`, which had already removed the networks.)
 
 - Release workflow: signing, SBOM attestation and checksum signing retry with backoff when Sigstore's
   transparency log fails, and one image's failure no longer cancels the others (0.5.0-rc.1 failed this way).
