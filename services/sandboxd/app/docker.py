@@ -3,8 +3,8 @@
 
 It talks to the filtering socket proxy over TCP, never to the Docker socket. JSON endpoints use httpx; the
 interactive part of `exec` (a hijacked HTTP connection carrying stdin/stdout) uses a raw asyncio stream.
-Containers are always addressed by name, because the proxy only allows container endpoints whose path
-contains the sandbox name prefix.
+Containers and networks are always addressed by name, because the proxy only allows container and network
+endpoints whose path contains the sandbox name prefix.
 """
 
 from __future__ import annotations
@@ -151,6 +151,43 @@ class Docker:
         return await self.request(
             "GET", "/containers/json", params={"all": "true", "filters": json.dumps(filters)}
         )
+
+    # ------------------------------------------------------------------ networks
+
+    async def network_inspect(self, name: str) -> dict[str, Any] | None:
+        try:
+            return await self.request("GET", f"/networks/{quote(name)}")
+        except DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def network_list(self) -> list[dict[str, Any]]:
+        return await self.request("GET", "/networks") or []
+
+    async def network_create(self, body: dict[str, Any]) -> str:
+        res = await self.request("POST", "/networks/create", body=body)
+        return res["Id"]
+
+    async def network_connect(self, name: str, container: str, ip: str) -> None:
+        body = {"Container": container, "EndpointConfig": {"IPAMConfig": {"IPv4Address": ip}}}
+        await self.request("POST", f"/networks/{quote(name)}/connect", body=body)
+
+    async def network_disconnect(self, name: str, container: str) -> None:
+        try:
+            await self.request(
+                "POST", f"/networks/{quote(name)}/disconnect", body={"Container": container, "Force": True}
+            )
+        except DockerError as e:
+            if e.status not in (404, 403):
+                raise
+
+    async def network_remove(self, name: str) -> None:
+        try:
+            await self.request("DELETE", f"/networks/{quote(name)}")
+        except DockerError as e:
+            if e.status != 404:
+                raise
 
     # ------------------------------------------------------------------ exec
 

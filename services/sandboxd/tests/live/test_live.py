@@ -160,6 +160,52 @@ def test_egress_sandboxes_cannot_reach_each_other():
     assert "200" in r["stdout"], r  # but the internet is reachable when the project allows it
 
 
+INTERNET_PROBE = r"""
+import os, socket, urllib.request
+proxy = os.environ["HTTPS_PROXY"]
+print("PROXY", proxy)
+phost, pport = proxy.split("//")[1].rsplit(":", 1)
+for target in [("1.1.1.1", 443), ("140.82.112.3", 443), ("9.9.9.9", 53)]:
+    try:
+        socket.create_connection(target, 3)
+        print("DIRECT-CONNECTED", target)
+    except OSError as e:
+        print("direct blocked", target, type(e).__name__)
+print("HTTPS", urllib.request.urlopen("https://github.com", timeout=30).status)
+print("HTTP", urllib.request.urlopen("http://example.com/", timeout=30).status)
+print("DNS", socket.gethostbyname("github.com"))
+for name in ("postgres", "api", "egress", "{prefix}sandboxd", "{prefix}egressproxy"):
+    try:
+        print("RESOLVED", name, socket.gethostbyname(name))
+    except OSError:
+        print("unresolved", name)
+for url in ("https://192.168.1.1/", "https://10.0.0.1/", "http://169.254.169.254/latest/meta-data/",
+            "http://172.17.0.1/", "https://127.0.0.1/"):
+    try:
+        urllib.request.urlopen(url, timeout=15)
+        print("REACHED", url)
+    except Exception as e:
+        print("refused", url, str(e)[:60])
+s = socket.create_connection((phost, int(pport)), 5)
+s.sendall(b"CONNECT smtp.gmail.com:25 HTTP/1.1\r\n\r\n")
+print("SMTP", s.recv(100).split(b"\r\n")[0].decode())
+"""
+
+
+@pytest.mark.skipif(not NETWORK, reason="network tests disabled")
+def test_internet_only_through_the_egress_proxy():
+    pid = new_project()
+    probe = INTERNET_PROBE.replace("{prefix}", PREFIX.removesuffix("sbx-"))  # the harness's container names
+    r = run(pid, f"python3 - <<'EOF'\n{probe}\nEOF", network=True, timeout=240)
+    out = r["stdout"] + r["stderr"]
+    assert "PROXY http://10.253." in out, out  # the proxy on the project's own network
+    assert "DIRECT-CONNECTED" not in out, out  # no route out except the proxy
+    assert "HTTPS 200" in out and "HTTP 200" in out and "DNS " in out, out
+    assert "RESOLVED" not in out, out  # sandbox DNS never answers with the stack's container names
+    assert "REACHED" not in out and out.count("refused") == 5, out  # private, metadata, host, loopback
+    assert "SMTP HTTP/1.1 403" in out, out
+
+
 # ---------------------------------------------------------------------------- limits
 
 
@@ -310,7 +356,10 @@ def test_socket_proxy_only_allows_sandbox_endpoints():
         assert p.get("/v1.44/containers/virelo-postgres-1/json").status_code == 403
         assert p.post("/v1.44/containers/virelo-postgres-1/exec", json={"Cmd": ["id"]}).status_code == 403
         assert p.post("/v1.44/containers/virelo-api-1/archive").status_code == 403
-        assert p.post("/v1.44/networks/create", json={"Name": "x"}).status_code == 403
+        # network endpoints only for the sandboxes' own project networks
+        assert p.get("/v1.44/networks/virelo_backend").status_code == 403
+        assert p.post("/v1.44/networks/virelo_backend/connect", json={"Container": "x"}).status_code == 403
+        assert p.delete("/v1.44/networks/virelo_backend").status_code == 403
         assert p.post("/v1.44/volumes/create", json={}).status_code == 403
         # Creating a container that mounts the Docker socket is refused by the proxy itself.
         spec = {"Image": "debian:trixie-20261123-slim", "HostConfig": {"Binds": ["/var/run/docker.sock:/s"]}}

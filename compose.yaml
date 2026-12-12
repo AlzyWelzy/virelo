@@ -568,9 +568,11 @@ services:
       - -allowfrom=sandboxd
       - -loglevel=WARN
       - -allowHEAD=^(/v1\.[0-9]+)?/_ping$$
-      - -allowGET=^(/v1\.[0-9]+)?/_ping$$|^/v1\.[0-9]+/(containers/json|containers/virelo-sbx-[a-z0-9-]+/json|exec/[a-f0-9]+/json)$$
-      - -allowPOST=^/v1\.[0-9]+/(containers/create|containers/virelo-sbx-[a-z0-9-]+/(start|stop|kill|exec)|exec/[a-f0-9]+/(start|resize))$$
-      - -allowDELETE=^/v1\.[0-9]+/containers/virelo-sbx-[a-z0-9-]+$$
+      # Networks: each project with internet access gets its own internal network (virelo-sbx-net-<id>),
+      # shared only with the egress proxy.
+      - -allowGET=^(/v1\.[0-9]+)?/_ping$$|^/v1\.[0-9]+/(containers/json|containers/virelo-sbx-[a-z0-9-]+/json|exec/[a-f0-9]+/json|networks|networks/virelo-sbx-net-[a-z0-9-]+)$$
+      - -allowPOST=^/v1\.[0-9]+/(containers/create|containers/virelo-sbx-[a-z0-9-]+/(start|stop|kill|exec)|exec/[a-f0-9]+/(start|resize)|networks/create|networks/virelo-sbx-net-[a-z0-9-]+/(connect|disconnect))$$
+      - -allowDELETE=^/v1\.[0-9]+/(containers/virelo-sbx-[a-z0-9-]+|networks/virelo-sbx-net-[a-z0-9-]+)$$
       - -allowbindmountfrom=${VIRELO_DATA_DIR:-/srv/virelo}/projects
     volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
     read_only: true
@@ -588,19 +590,21 @@ services:
     depends_on:
       sandbox-socket-proxy: { condition: service_started }
       sandbox-image: { condition: service_completed_successfully }
+      egress: { condition: service_started }
     environment:
       SANDBOXD_TOKEN_FILE: /run/virelo-secrets/sandboxd.token
       DOCKER_URL: http://sandbox-socket-proxy:2375
       SANDBOX_IMAGES: '{"dev": "virelo/sandbox-dev:local"}'
       SANDBOX_PROJECTS_HOST_DIR: ${VIRELO_DATA_DIR:-/srv/virelo}/projects
-      SANDBOX_EGRESS_NETWORK: virelo_egress
+      # Internet access only through the egress proxy, on a per-project internal network from this pool
+      SANDBOX_EGRESS_CONTAINER: ${COMPOSE_PROJECT_NAME}-egress-1
+      SANDBOX_NET_POOL: ${VIRELO_SANDBOX_NET_POOL:-10.253.64.0/18}
       SANDBOX_CPUS: ${VIRELO_SANDBOX_CPUS:-2}
       SANDBOX_MEMORY_MB: ${VIRELO_SANDBOX_MEMORY_MB:-2048}
       SANDBOX_PIDS: ${VIRELO_SANDBOX_PIDS:-512}
       SANDBOX_DISK_MB: ${VIRELO_SANDBOX_DISK_MB:-5120}
       SANDBOX_MAX_RUNNING: ${VIRELO_SANDBOX_MAX_RUNNING:-8}
       SANDBOX_IDLE_S: ${VIRELO_SANDBOX_IDLE_S:-1800}
-      SANDBOX_DNS: ${VIRELO_SANDBOX_DNS:-9.9.9.9,149.112.112.112}
     volumes:
       - ${VIRELO_DATA_DIR:-/srv/virelo}/projects:/projects
       - ${VIRELO_DATA_DIR:-/srv/virelo}/secrets/sandboxd.token:/run/virelo-secrets/sandboxd.token:ro
@@ -625,6 +629,11 @@ services:
       VIRELO_EGRESS_INFRA_HOSTS: ${VIRELO_EGRESS_INFRA_HOSTS:-huggingface.co,*.huggingface.co,hf.co,*.hf.co,github.com,*.github.com,*.githubusercontent.com,ghcr.io,pypi.org,files.pythonhosted.org,api.resend.com,api.brevo.com}
       # Name resolution for the api, worker and migrate, which sit only on internal networks.
       VIRELO_EGRESS_DNS_LISTEN: 0.0.0.0:53
+      # Code sandboxes with internet access (sandboxd connects this container to their project networks):
+      # any public host, never the LAN or an internal address; their DNS goes to public resolvers.
+      VIRELO_EGRESS_SANDBOX_NETS: ${VIRELO_SANDBOX_NET_POOL:-10.253.64.0/18}
+      VIRELO_EGRESS_SANDBOX_DNS: ${VIRELO_SANDBOX_DNS:-9.9.9.9,149.112.112.112}
+      VIRELO_EGRESS_SANDBOX_BLOCKED_PORTS: ${VIRELO_SANDBOX_BLOCKED_PORTS:-25}
       VIRELO_LOG_LEVEL: ${VIRELO_LOG_LEVEL:-INFO}
     volumes: []
     user: "10001:10001"
@@ -926,8 +935,8 @@ networks:
   sandbox: { name: virelo_sandbox, internal: true }
   # sandboxd <-> its filtering Docker API proxy only
   sandbox-docker: { name: virelo_sandbox_docker, internal: true }
-  # internet access for the research services (and code sandboxes whose project allows it);
-  # containers on it cannot reach each other
+  # internet access for the research services and the egress proxy; containers on it cannot reach each
+  # other. Code sandboxes are never on it: they reach the internet through the proxy (docs/CODING.md).
   egress:
     name: virelo_egress
     driver_opts: { com.docker.network.bridge.enable_icc: "false" }

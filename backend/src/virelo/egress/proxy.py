@@ -22,11 +22,20 @@ Settings (environment):
                                  "*.example.org" matches subdomains; default: model hubs, GitHub, PyPI, mail APIs)
   VIRELO_EGRESS_DNS_LISTEN       host:port for the DNS relay (default off; compose sets 0.0.0.0:53)
   VIRELO_EGRESS_DNS_UPSTREAM     resolver the relay forwards to (default Docker's 127.0.0.11:53)
+  VIRELO_EGRESS_SANDBOX_NETS     networks code sandboxes connect from (default off; compose sets sandboxd's pool)
+  VIRELO_EGRESS_SANDBOX_DNS      resolvers for sandbox DNS queries (default 9.9.9.9,149.112.112.112)
+  VIRELO_EGRESS_SANDBOX_BLOCKED_PORTS  ports sandboxes may not connect to (default 25: no direct mail)
 
-Two kinds of client use it. Virelo's guarded clients have already resolved and checked the address and send
+Three kinds of client use it. Virelo's guarded clients have already resolved and checked the address and send
 `X-Virelo-Egress: checked` with `CONNECT ip:port`; the proxy checks the address again and connects. Everything
 else (a library honouring HTTPS_PROXY, the model downloader, SMTP) gets only the infrastructure host names: the
 target must be a name on the list, and its addresses must still pass the address rule.
+
+Code sandboxes whose project has internet access connect from VIRELO_EGRESS_SANDBOX_NETS (sandboxd gives each such
+project its own internal network shared only with this proxy). They may name any host and use CONNECT or plain
+`GET http://...`, but only public addresses are reached: never the LAN, never an internal or blocked address,
+whatever header they send. Their DNS queries go to public resolvers, not Docker's (which knows the stack's
+container names).
 
 The api, the worker and migrate sit only on internal networks, so the proxy is their one way out; the DNS relay
 lets them resolve names (Docker's resolver cannot reach upstream DNS from an internal-only network).
@@ -44,6 +53,7 @@ import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from virelo.security.outbound import Net, classify, own_networks
 
@@ -90,6 +100,12 @@ class Policy:
     blocked: tuple[Net, ...] = field(default_factory=lambda: parse_nets("172.16.0.0/12"))
     own: Callable[[], tuple[Net, ...]] = own_networks
     infra: tuple[str, ...] = field(default_factory=lambda: parse_hosts(DEFAULT_INFRA_HOSTS))
+    sandbox_nets: tuple[Net, ...] = ()
+    sandbox_blocked_ports: frozenset[int] = frozenset({25})
+
+    def __post_init__(self) -> None:
+        # Nobody reaches a sandbox through the proxy, whatever the LAN setting.
+        self.blocked = tuple(dict.fromkeys(self.blocked + self.sandbox_nets))
 
     @classmethod
     def from_env(cls) -> Policy:
@@ -97,10 +113,20 @@ class Policy:
             allow_lan=_env("ALLOW_LAN", "true").lower() in ("1", "true", "yes", "on"),
             blocked=parse_nets(_env("BLOCKED_NETS", "172.16.0.0/12")),
             infra=parse_hosts(_env("INFRA_HOSTS", DEFAULT_INFRA_HOSTS)),
+            sandbox_nets=parse_nets(_env("SANDBOX_NETS", "")),
+            sandbox_blocked_ports=parse_ports(_env("SANDBOX_BLOCKED_PORTS", "25")),
         )
 
-    def target_refusal(self, host: str, checked: bool) -> str | None:
-        """Unchecked clients may only name an infrastructure host; checked ones may name any address."""
+    def is_sandbox(self, peer: str | None) -> bool:
+        return in_nets(peer, self.sandbox_nets)
+
+    def target_refusal(self, host: str, checked: bool, port: int = 443, sandbox: bool = False) -> str | None:
+        """Sandboxes may name any host (but not every port); unchecked clients may only name an infrastructure
+        host; checked ones may name any address."""
+        if sandbox:
+            if port in self.sandbox_blocked_ports:
+                return f"port {port} is closed to code sandboxes"
+            return None
         if checked:
             return None
         try:
@@ -112,14 +138,32 @@ class Policy:
             return None
         return f"{host} is not on the egress allowlist (VIRELO_EGRESS_INFRA_HOSTS)"
 
-    def refusal(self, ip: str) -> str | None:
-        """Why this address may not be reached, or None if it may."""
+    def refusal(self, ip: str, sandbox: bool = False) -> str | None:
+        """Why this address may not be reached, or None if it may. Sandboxes only ever reach public addresses."""
         kind = classify(ip, self.own() + self.blocked)
-        if kind == "public" or (kind == "lan" and self.allow_lan):
+        if kind == "public" or (kind == "lan" and self.allow_lan and not sandbox):
             return None
+        if kind == "lan" and sandbox:
+            return f"{ip} is a private address; code sandboxes only reach the public internet"
         if kind == "lan":
             return f"{ip} is a private address and LAN destinations are disabled"
         return f"{ip} is an internal, reserved or blocked address"
+
+
+def in_nets(peer: str | None, nets: tuple[Net, ...]) -> bool:
+    if not peer or not nets:
+        return False
+    try:
+        addr = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr in n for n in nets)
+
+
+def parse_ports(value: str) -> frozenset[int]:
+    return frozenset(int(x) for x in value.split(",") if x.strip())
 
 
 def parse_target(target: str) -> tuple[str, int]:
@@ -131,6 +175,49 @@ def parse_target(target: str) -> tuple[str, int]:
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
         raise ValueError(f"bad CONNECT target {target!r}")
     return host, int(port)
+
+
+_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "upgrade",
+}
+
+
+def origin_request(head: bytes, method: str, url: str, version: str) -> tuple[str, int, bytes]:
+    """A proxy request (`GET http://host/path HTTP/1.1`) -> (host, port, the request to send the origin).
+
+    The origin gets the path form, the client's end-to-end headers and `Connection: close`: one request per
+    connection, so every request is checked on its own.
+    """
+    u = urlsplit(url)
+    try:
+        port = u.port or 80
+    except ValueError as e:
+        raise ValueError(f"bad URL {url[:200]!r}") from e
+    host = u.hostname or ""
+    if not host or u.username or u.password or any(c in url for c in "\r\n "):
+        raise ValueError(f"bad URL {url[:200]!r}")
+    path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    lines = []
+    has_host = False
+    for line in head.decode("latin-1").split("\r\n")[1:]:
+        if not line:
+            continue
+        name = line.partition(":")[0].strip().lower()
+        if name in _HOP_HEADERS or name == CHECKED_HEADER:
+            continue
+        has_host = has_host or name == "host"
+        lines.append(line)
+    if not has_host:
+        lines.insert(0, f"Host: {u.netloc}")
+    lines.append("Connection: close")
+    return host, port, (f"{method} {path} {version}\r\n" + "\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
 
 
 async def resolve(host: str, port: int) -> list[str]:
@@ -190,12 +277,19 @@ class EgressProxy:
                 )
                 await w.drain()
                 return
-            if parts[0] != "CONNECT":
-                await self._reply(w, "405 Method Not Allowed", "only CONNECT is supported")
-                return
+            sandbox = self.policy.is_sandbox(peer[0] if isinstance(peer, tuple) and peer else None)
+            method = parts[0]
             target = parts[1]
+            forward = b""  # a plain-HTTP request, rewritten for the origin server
             try:
-                host, port = parse_target(target)
+                if method == "CONNECT":
+                    host, port = parse_target(target)
+                elif sandbox and target[:7].lower() == "http://":
+                    host, port, forward = origin_request(head, method, target, parts[2])
+                else:
+                    allowed = "CONNECT and http:// requests are" if sandbox else "only CONNECT is"
+                    await self._reply(w, "405 Method Not Allowed", f"{allowed} supported")
+                    return
             except ValueError as e:
                 await self._reply(w, "400 Bad Request", str(e))
                 return
@@ -203,21 +297,22 @@ class EgressProxy:
                 k.strip().lower() == CHECKED_HEADER and v.strip().lower() == "checked"
                 for k, _, v in (x.partition(":") for x in head.decode("latin-1").split("\r\n")[1:])
             )
-            if why := self.policy.target_refusal(host, checked):
+            who = f"sandbox {peer[0]}" if sandbox else str(peer)
+            if why := self.policy.target_refusal(host, checked, port, sandbox):
                 await self._reply(w, "403 Forbidden", why)
-                log.warning("egress refused %s from %s: %s", target, peer, why)
+                log.warning("egress refused %s from %s: %s", target, who, why)
                 return
             try:
                 ips = await asyncio.wait_for(self.resolver(host, port), CONNECT_TIMEOUT)
             except (OSError, TimeoutError):
                 await self._reply(w, "502 Bad Gateway", f"{host} could not be resolved")
-                log.info("egress refused %s from %s: unresolvable", target, peer)
+                log.info("egress refused %s from %s: unresolvable", target, who)
                 return
-            refused = [x for x in (self.policy.refusal(ip) for ip in ips) if x]
+            refused = [x for x in (self.policy.refusal(ip, sandbox) for ip in ips) if x]
             if not ips or refused:
                 reason = refused[0] if refused else f"{host} has no address"
                 await self._reply(w, "403 Forbidden", reason)
-                log.warning("egress refused %s from %s: %s", target, peer, reason)
+                log.warning("egress refused %s from %s: %s", target, who, reason)
                 return
             upstream = None
             last = ""
@@ -228,14 +323,23 @@ class EgressProxy:
                 except (OSError, TimeoutError) as e:
                     last = str(e) or type(e).__name__
             if upstream is None:
-                await self._reply(w, "502 Bad Gateway", f"connection to {target} failed: {last}"[:200])
+                await self._reply(w, "502 Bad Gateway", f"connection to {host}:{port} failed: {last}"[:200])
                 return
             ur, uw = upstream
-            w.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            await w.drain()
+            if forward:
+                uw.write(forward)
+            else:
+                w.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                await w.drain()
             up, down = await asyncio.gather(self._pipe(r, uw), self._pipe(ur, w))
             log.info(
-                "egress %s from %s up=%d down=%d %.1fs", target, peer, up, down, time.monotonic() - start
+                "egress %s%s from %s up=%d down=%d %.1fs",
+                "" if method == "CONNECT" else method + " ",
+                target if method == "CONNECT" else f"{host}:{port}",
+                who,
+                up,
+                down,
+                time.monotonic() - start,
             )
         except OSError:
             pass
@@ -268,11 +372,26 @@ class EgressProxy:
         return await asyncio.start_server(self.handle, host, port, limit=MAX_HEADER)
 
 
-class DnsRelay(asyncio.DatagramProtocol):
-    """Forwards each UDP query to the upstream resolver and sends the answer back. No caching, no parsing."""
+Upstream = tuple[str, int]
 
-    def __init__(self, upstream: tuple[str, int], timeout: float = 5.0) -> None:
-        self.upstream = upstream
+
+@dataclass(frozen=True)
+class DnsRoutes:
+    """Where a query goes: sandboxes' to public resolvers, everybody else's to Docker's resolver."""
+
+    default: tuple[Upstream, ...]
+    sandbox_nets: tuple[Net, ...] = ()
+    sandbox: tuple[Upstream, ...] = ()
+
+    def for_peer(self, peer: str | None) -> tuple[Upstream, ...]:
+        return self.sandbox if self.sandbox and in_nets(peer, self.sandbox_nets) else self.default
+
+
+class DnsRelay(asyncio.DatagramProtocol):
+    """Forwards each UDP query to an upstream resolver and sends the answer back. No caching, no parsing."""
+
+    def __init__(self, routes: DnsRoutes | Upstream, timeout: float = 5.0) -> None:
+        self.routes = routes if isinstance(routes, DnsRoutes) else DnsRoutes((routes,))
         self.timeout = timeout
         self.transport: asyncio.DatagramTransport | None = None
 
@@ -283,28 +402,43 @@ class DnsRelay(asyncio.DatagramProtocol):
         asyncio.get_running_loop().create_task(self._forward(data, addr))
 
     async def _forward(self, data: bytes, addr: tuple) -> None:
+        ups = self.routes.for_peer(addr[0] if addr else None)
+        each = self.timeout / len(ups)
+        for up in ups:
+            answer = await self._ask(up, data, each)
+            if answer is not None:
+                if self.transport is not None:
+                    self.transport.sendto(answer, addr)
+                return
+
+    async def _ask(self, up: Upstream, data: bytes, timeout: float) -> bytes | None:
         loop = asyncio.get_running_loop()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock = socket.socket(socket.AF_INET6 if ":" in up[0] else socket.AF_INET, socket.SOCK_DGRAM)
         sock.setblocking(False)
         try:
-            await loop.sock_connect(sock, self.upstream)
+            await loop.sock_connect(sock, up)
             await loop.sock_sendall(sock, data)
-            answer = await asyncio.wait_for(loop.sock_recv(sock, 65535), self.timeout)
-            if self.transport is not None:
-                self.transport.sendto(answer, addr)
+            return await asyncio.wait_for(loop.sock_recv(sock, 65535), timeout)
         except (OSError, TimeoutError):
-            pass
+            return None
         finally:
             sock.close()
 
 
-async def _dns_tcp(upstream: tuple[str, int], r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+async def _dns_tcp(routes: DnsRoutes, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
     """DNS over TCP (large answers): copy length-prefixed messages both ways."""
-    try:
-        ur, uw = await asyncio.wait_for(asyncio.open_connection(*upstream), 5.0)
-    except (OSError, TimeoutError):
+    peer = w.get_extra_info("peername")
+    conn = None
+    for up in routes.for_peer(peer[0] if isinstance(peer, tuple) and peer else None):
+        try:
+            conn = await asyncio.wait_for(asyncio.open_connection(*up), 5.0)
+            break
+        except (OSError, TimeoutError):
+            continue
+    if conn is None:
         w.close()
         return
+    ur, uw = conn
 
     async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
         try:
@@ -320,12 +454,28 @@ async def _dns_tcp(upstream: tuple[str, int], r: asyncio.StreamReader, w: asynci
     await asyncio.gather(pipe(r, uw), pipe(ur, w))
 
 
-async def serve_dns(listen: str, upstream: str) -> tuple[asyncio.DatagramTransport, asyncio.Server]:
+def parse_upstreams(value: str, default_port: int = 53) -> tuple[Upstream, ...]:
+    """'9.9.9.9,149.112.112.112:53,[2620:fe::fe]:53' -> ((ip, port), ...)."""
+    out = []
+    for x in value.split(","):
+        x = x.strip()
+        if not x:
+            continue
+        try:
+            out.append((str(ipaddress.ip_address(x)), default_port))
+        except ValueError:
+            out.append(parse_target(x))
+    return tuple(out)
+
+
+async def serve_dns(
+    listen: str, upstream: str | DnsRoutes
+) -> tuple[asyncio.DatagramTransport, asyncio.Server]:
     host, port = parse_target(listen)
-    up = parse_target(upstream)
+    routes = upstream if isinstance(upstream, DnsRoutes) else DnsRoutes((parse_target(upstream),))
     loop = asyncio.get_running_loop()
-    transport, _ = await loop.create_datagram_endpoint(lambda: DnsRelay(up), local_addr=(host, port))
-    server = await asyncio.start_server(lambda r, w: _dns_tcp(up, r, w), host, port)
+    transport, _ = await loop.create_datagram_endpoint(lambda: DnsRelay(routes), local_addr=(host, port))
+    server = await asyncio.start_server(lambda r, w: _dns_tcp(routes, r, w), host, port)
     return transport, server  # type: ignore[return-value]
 
 
@@ -340,14 +490,20 @@ async def _main() -> None:
     server = await proxy.serve(host, port)
     dns = None
     if listen := _env("DNS_LISTEN", ""):
-        dns = await serve_dns(listen, _env("DNS_UPSTREAM", "127.0.0.11:53"))
+        routes = DnsRoutes(
+            (parse_target(_env("DNS_UPSTREAM", "127.0.0.11:53")),),
+            policy.sandbox_nets,
+            parse_upstreams(_env("SANDBOX_DNS", "9.9.9.9,149.112.112.112")),
+        )
+        dns = await serve_dns(listen, routes)
         log.info("virelo-egress DNS relay on %s", listen)
     log.info(
-        "virelo-egress listening on %s:%d (LAN %s; blocked %s; own networks %s)",
+        "virelo-egress listening on %s:%d (LAN %s; blocked %s; sandboxes %s; own networks %s)",
         host,
         port,
         "allowed" if policy.allow_lan else "refused",
         ",".join(map(str, policy.blocked)) or "none",
+        ",".join(map(str, policy.sandbox_nets)) or "none",
         ",".join(map(str, own_networks())) or "none",
     )
     stop = asyncio.Event()

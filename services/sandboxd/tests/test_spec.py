@@ -6,28 +6,53 @@ from __future__ import annotations
 import copy
 
 import pytest
-from app.spec import PolicyError, git_spec, sandbox_spec, validate_spec
+from app.spec import PolicyError, SandboxNet, git_spec, net_name, sandbox_spec, validate_spec
 
 from tests.conftest import PID, WID
 
+NET = SandboxNet(f"virelo-sbx-net-{PID}", "10.253.64.2")
+
 
 def test_built_specs_pass(cfg):
-    for net in (False, True):
-        s = sandbox_spec(cfg, PID, WID, network=net)
+    for net in (None, NET):
+        s = sandbox_spec(cfg, PID, WID, net=net)
         validate_spec(cfg, s, PID)
         hc = s["HostConfig"]
         assert hc["Runtime"] == "runsc"
-        assert hc["NetworkMode"] == ("virelo_egress" if net else "none")
+        assert hc["NetworkMode"] == (NET.name if net else "none")
         assert hc["Binds"] == [f"/srv/virelo/projects/{PID}:/workspace:rw"]
         assert hc["ReadonlyRootfs"] and hc["CapDrop"] == ["ALL"] and not hc["Privileged"]
         assert s["User"] == "10001:10001"
         # NetworkMode alone keeps it off the network; NetworkDisabled would also take away loopback under gVisor.
         assert "NetworkDisabled" not in s and s["Labels"]["virelo.sandbox.spec"]
-    assert sandbox_spec(cfg, PID, WID, network=False)["Cmd"] == ["sleep", "infinity"]
-    assert "dnsfwd.py" in " ".join(sandbox_spec(cfg, PID, WID, network=True)["Cmd"])
-    g = git_spec(cfg, PID, WID, read_only_project=True)
+    assert sandbox_spec(cfg, PID, WID, net=None)["Cmd"] == ["sleep", "infinity"]
+    networked = sandbox_spec(cfg, PID, WID, net=NET)
+    assert networked["Cmd"][-2:] == ["--upstream", "10.253.64.2"]  # DNS through the proxy's relay
+    assert "HTTPS_PROXY=http://10.253.64.2:3128" in networked["Env"]
+    assert "NO_PROXY=localhost,127.0.0.1,::1" in networked["Env"]
+    assert not any("PROXY" in e for e in sandbox_spec(cfg, PID, WID, net=None)["Env"])
+    g = git_spec(cfg, PID, WID, net=NET, read_only_project=True)
     validate_spec(cfg, g, PID)
-    assert g["HostConfig"]["Binds"][0].endswith(":ro")
+    assert g["HostConfig"]["Binds"][0].endswith(":ro") and g["HostConfig"]["NetworkMode"] == NET.name
+    assert net_name(cfg, PID) == NET.name
+
+
+OTHER_NET = "virelo-sbx-net-99999999-2222-4333-8444-555555555555"
+NET_MUTATIONS = [
+    ("old shared egress network", lambda s: s["HostConfig"].update(NetworkMode="virelo_egress")),
+    ("another project's network", lambda s: s["HostConfig"].update(NetworkMode=OTHER_NET)),
+    ("backend network", lambda s: s["HostConfig"].update(NetworkMode="virelo_backend")),
+    ("dns outside the pool", lambda s: s.update(Cmd=[*s["Cmd"][:-1], "9.9.9.9"])),
+    ("no dns forwarder", lambda s: s.update(Cmd=["sleep", "infinity"])),
+]
+
+
+@pytest.mark.parametrize(("what", "mutate"), NET_MUTATIONS, ids=[m[0] for m in NET_MUTATIONS])
+def test_network_relaxations_are_refused(cfg, what, mutate):
+    s = copy.deepcopy(sandbox_spec(cfg, PID, WID, net=NET))
+    mutate(s)
+    with pytest.raises(PolicyError):
+        validate_spec(cfg, s, PID)
 
 
 MUTATIONS = [
@@ -85,7 +110,7 @@ MUTATIONS = [
 
 @pytest.mark.parametrize(("what", "mutate"), MUTATIONS, ids=[m[0] for m in MUTATIONS])
 def test_relaxations_are_refused(cfg, what, mutate):
-    s = copy.deepcopy(sandbox_spec(cfg, PID, WID, network=False))
+    s = copy.deepcopy(sandbox_spec(cfg, PID, WID, net=None))
     mutate(s)
     with pytest.raises(PolicyError):
         validate_spec(cfg, s, PID)
@@ -93,6 +118,6 @@ def test_relaxations_are_refused(cfg, what, mutate):
 
 def test_bad_ids_and_images(cfg):
     with pytest.raises(PolicyError):
-        sandbox_spec(cfg, "../../etc", WID, network=False)
+        sandbox_spec(cfg, "../../etc", WID, net=None)
     with pytest.raises(PolicyError):
-        sandbox_spec(cfg, PID, WID, network=False, image_key="docker")
+        sandbox_spec(cfg, PID, WID, net=None, image_key="docker")
