@@ -29,7 +29,7 @@ docker volume create $P-state >/dev/null
 docker run -d --name $P-proxy --network $NET --user 99:99 --group-add "$(stat -c %g /var/run/docker.sock)" \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 64m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  -v "$here/services/recovery/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.2.28-alpine >/dev/null
+  -v "$here/services/recovery/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.4.8-alpine >/dev/null
 for svc in dummy postgres; do
   docker run -d --name "$P-$([[ $svc == dummy ]] && echo target || echo pg)" --network none \
     --label com.docker.compose.project=vdevops --label "com.docker.compose.service=$svc" \

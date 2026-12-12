@@ -27,7 +27,7 @@ key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 
 | Service | Image (tag pinned in compose.yaml) | Upstream project | Licence |
 | --- | --- | --- | --- |
-| socket-proxy | `tecnativa/docker-socket-proxy:v0.4.2` | Tecnativa/docker-socket-proxy | Apache-2.0 (the image runs HAProxy, which is GPL-2.0-or-later with exceptions for its headers) |
+| socket-proxy | `tecnativa/docker-socket-proxy:v0.5.0` | Tecnativa/docker-socket-proxy | Apache-2.0 (the image runs HAProxy, which is GPL-2.0-or-later with exceptions for its headers) |
 | traefik | `traefik:v3.8.0` | traefik/traefik | MIT |
 | postgres | `pgvector/pgvector:0.8.7-pg19` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
 | valkey | `valkey/valkey:9.2-alpine` | valkey-io/valkey | BSD-3-Clause |
@@ -44,12 +44,12 @@ key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 | prometheus | `prom/prometheus:v3.16.0` | prometheus/prometheus | Apache-2.0 |
 | node-exporter | `prom/node-exporter:v1.13.1` | prometheus/node_exporter | Apache-2.0 |
 | dcgm-exporter (GPU profile) | `nvidia/dcgm-exporter` (`DCGM_EXPORTER_VERSION`, default `4.10.0`) | NVIDIA/dcgm-exporter, NVIDIA/DCGM | Apache-2.0 (see note on CUDA below) |
-| loki | `grafana/loki:3.7.9` | grafana/loki | **AGPL-3.0-only** (some subdirectories are Apache-2.0, per upstream `LICENSING.md`) |
+| loki | `grafana/loki:3.7.11` | grafana/loki | **AGPL-3.0-only** (some subdirectories are Apache-2.0, per upstream `LICENSING.md`) |
 | alloy | `grafana/alloy:v1.22.0` | grafana/alloy | **Apache-2.0** |
 | sandbox-socket-proxy | `wollomatic/socket-proxy:1.14.0` (pinned by digest) | wollomatic/socket-proxy | MIT |
-| grafana | `grafana/grafana:13.0.14` | grafana/grafana | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
+| grafana | `grafana/grafana:13.4.0` | grafana/grafana | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
 | tempo | `grafana/tempo:3.1.1` | grafana/tempo | **AGPL-3.0-only** (some packages are Apache-2.0, per upstream `LICENSING.md`) |
-| recovery-proxy | `haproxy:3.2.28-alpine` | haproxy/haproxy (Docker official image) | GPL-2.0-or-later (with exceptions for its headers); runs unmodified with a Virelo configuration file |
+| recovery-proxy | `haproxy:3.4.8-alpine` | haproxy/haproxy (Docker official image) | GPL-2.0-or-later (with exceptions for its headers); runs unmodified with a Virelo configuration file |
 
 Notes:
 
