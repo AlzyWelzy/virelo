@@ -29,7 +29,7 @@ key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 | --- | --- | --- | --- |
 | socket-proxy | `tecnativa/docker-socket-proxy:v0.4.2` | Tecnativa/docker-socket-proxy | Apache-2.0 (the image runs HAProxy, which is GPL-2.0-or-later with exceptions for its headers) |
 | traefik | `traefik:v3.8.0` | traefik/traefik | MIT |
-| postgres | `pgvector/pgvector:0.8.7-pg19` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
+| postgres | `pgvector/pgvector:1.0.0-pg19-bookworm` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
 | valkey | `valkey/valkey:9.2-alpine` | valkey-io/valkey | BSD-3-Clause |
 | seaweedfs | `chrislusf/seaweedfs` (`SEAWEEDFS_VERSION`, default `4.56`) | seaweedfs/seaweedfs | Apache-2.0 |
 | temporal-schema, temporal-namespace | `temporalio/admin-tools:1.32.2` | temporalio/temporal, temporalio/cli | MIT |

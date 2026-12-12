@@ -68,7 +68,7 @@ This is binding: [FOSS_POLICY.md](../FOSS_POLICY.md).
 | --- | --- | --- | --- |
 | D-12 | Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, uv | The AI ecosystem is Python; typed async web framework; locked dependencies. | Built |
 | D-13 | Two Next.js and TypeScript apps with Tailwind: `web` for users and `admin` for administrators | The admin console can be gated separately at the proxy. | Built; interactive use against the live backend not fully verified. |
-| D-14 | The newest stable PostgreSQL (19) with pgvector | One database for relational data, row-level security and vectors. | Built: `pgvector/pgvector:0.8.7-pg19`. Temporal runs on it through its `postgres12` SQL plugin. |
+| D-14 | The newest stable PostgreSQL (19) with pgvector | One database for relational data, row-level security and vectors. | Built: `pgvector/pgvector:1.0.0-pg19-bookworm`. Temporal runs on it through its `postgres12` SQL plugin. |
 | D-15 | Valkey | Redis-compatible and under a free licence. | Built (rate-limit counters). |
 | D-16 | Temporal for all durable jobs, workflows and schedules | Chat runs, email delivery and jobs must survive crashes and reboots and complete exactly once. | Built and verified (worker killed mid-run; host rebooted mid-run). |
 | D-17 | Pydantic AI agents with Temporal durable execution | Each model request and tool call becomes a Temporal activity with its own timeout and retries. | Built and verified. See [AGENT_GUIDE.md](AGENT_GUIDE.md). |

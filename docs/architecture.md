@@ -126,7 +126,7 @@ only while no provider is configured; see [IDENTITY.md](IDENTITY.md).
 
 ## Data
 
-**Postgres 19 + pgvector** (`pgvector/pgvector:0.8.7-pg19`). Databases:
+**Postgres 19 + pgvector** (`pgvector/pgvector:1.0.0-pg19-bookworm`). Databases:
 `virelo` (application), `temporal` and `temporal_visibility`. Extensions
 `vector` and `pg_trgm` are installed in `virelo`.
 
