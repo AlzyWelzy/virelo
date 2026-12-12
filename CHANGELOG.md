@@ -32,6 +32,12 @@ version they lead to.
   `doctor.sh` warns when the value does not fit. Without the setting, `cloudflare` applies as before. Header
   values are used only when they are addresses.
 
+### Fixed
+
+- `virelo acp`: permission requests for edits now carry the proposed change, so editors show the diff before
+  you allow it (Zed showed an empty card). Tested inside Zed 1.32 on Linux, local and remote agents
+  (`docs/ZED_SETUP.md`).
+
 ## [0.5.1] - 2026-12-12
 
 ### Fixed
