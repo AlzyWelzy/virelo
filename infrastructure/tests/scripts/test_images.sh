@@ -17,7 +17,7 @@ t_eq "localhost:5000 x/y latest" "$(parse localhost:5000/x/y)" "registry with po
 t_eq "registry-1.docker.io library/alpine latest" "$(parse alpine)" "bare name"
 
 t_eq docker.io/library/traefik:v3.8.0 "$(oci_full_name traefik:v3.8.0)" "qualified official image"
-t_eq docker.io/grafana/grafana:13.0.14 "$(oci_full_name grafana/grafana:13.0.14)" "qualified Docker Hub image"
+t_eq docker.io/grafana/grafana:13.4.0 "$(oci_full_name grafana/grafana:13.4.0)" "qualified Docker Hub image"
 t_eq ghcr.io/a/b:1 "$(oci_full_name ghcr.io/a/b:1)" "already qualified"
 t_eq 1.2.3 "$(normalize_version v1.2.3)" "strip v"
 t_eq 1.2.3-rc.1 "$(normalize_version 1.2.3-rc.1)" "pre-release"
@@ -40,8 +40,8 @@ t_eq $'pull pull -q traefik:v3.8.0\noci traefik:v3.8.0 traefik:v3.8.0' "$(cat "$
 t_eq $'pull pull -q ghcr.io/a/virelo-web@sha256:1\ntag ghcr.io/a/virelo-web@sha256:1 ghcr.io/a/virelo-web:1.0.0' "$(cat "$LOG")" "pull by digest, then tag"
 t_stub docker 'case $1 in image) exit 1 ;; pull) sleep 20 ;; esac'
 : >"$LOG"; start=$SECONDS
-VIRELO_PULL_TIMEOUT=1 pull_image grafana/grafana:13.0.14 2>/dev/null
-t_eq "oci grafana/grafana:13.0.14 grafana/grafana:13.0.14" "$(cat "$LOG")" "hanging pull times out and falls back"
+VIRELO_PULL_TIMEOUT=1 pull_image grafana/grafana:13.4.0 2>/dev/null
+t_eq "oci grafana/grafana:13.4.0 grafana/grafana:13.4.0" "$(cat "$LOG")" "hanging pull times out and falls back"
 (( SECONDS - start < 15 )); t_ok "the timeout is enforced" test $? -eq 0
 unset -f oci_pull_resumable; source "$(dirname "$0")/../../install/images.sh"
 rm -f "$T_TMP/bin/docker"; hash -r

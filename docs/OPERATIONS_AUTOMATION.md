@@ -35,7 +35,7 @@ Services added to `compose.yaml`:
 | Service          | Image                     | Networks                       | Purpose |
 |------------------|---------------------------|--------------------------------|---------|
 | `recovery`       | `virelo/recovery:local` (built from `services/recovery`, Python standard library only) | `ops`, `recovery-socket` | The only component that can restart containers. Enforces the allowlist and limits, records every request. |
-| `recovery-proxy` | `haproxy:3.2.28-alpine`   | `recovery-socket`              | Filtering Docker socket proxy: allows listing containers and `POST /containers/{id}/restart`, nothing else. |
+| `recovery-proxy` | `haproxy:3.4.8-alpine`    | `recovery-socket`              | Filtering Docker socket proxy: allows listing containers and `POST /containers/{id}/restart`, nothing else. |
 | `tempo`          | `grafana/tempo:3.1.1`     | `backend`                      | Local trace store (OTLP/HTTP in, Grafana reads it). 3-day retention. |
 
 Both new networks are `internal: true` (no internet). `ops` connects only the worker and `recovery`;
