@@ -2,7 +2,7 @@
   "name": "virelo",
   "displayName": "Virelo",
   "description": "Inline code completion from your own self-hosted Virelo server.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "publisher": "virelo",
   "license": "AGPL-3.0-or-later",
   "repository": {
