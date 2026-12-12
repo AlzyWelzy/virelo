@@ -202,7 +202,8 @@ def test_internet_only_through_the_egress_proxy():
     assert "DIRECT-CONNECTED" not in out, out  # no route out except the proxy
     assert "HTTPS 200" in out and "HTTP 200" in out and "DNS " in out, out
     assert "RESOLVED" not in out, out  # sandbox DNS never answers with the stack's container names
-    assert "REACHED" not in out and out.count("refused") == 5, out  # private, metadata, host, loopback
+    refused = [line for line in out.splitlines() if line.startswith("refused ")]
+    assert "REACHED" not in out and len(refused) == 5, out  # private, metadata, host, loopback
     assert "SMTP HTTP/1.1 403" in out, out
 
 
