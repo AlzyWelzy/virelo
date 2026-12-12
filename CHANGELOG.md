@@ -9,6 +9,12 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- `NO_PROXY` names every service. With `HTTPS_PROXY` pointing at the egress proxy, clients that honour it (the
+  websockets library, even for `ws://`) sent internal traffic such as WebSockets to `traefik` to the proxy, which
+  refused it. A unit test now checks the list against `compose.yaml`.
+
 ### Changed
 
 - `update.sh` removes the images of releases older than the one a rollback would use, and warns before
