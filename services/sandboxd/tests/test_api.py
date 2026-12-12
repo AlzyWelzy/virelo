@@ -273,7 +273,7 @@ async def test_push_keeps_token_out_of_project_and_output(cfg, docker):
     assert "secret-token-123" not in res.stdout and "***" in res.stdout
     ((name, spec),) = docker.created
     assert spec["HostConfig"]["Binds"][0].endswith(":/workspace:ro")
-    assert spec["HostConfig"]["NetworkMode"] == "virelo_egress"
+    assert spec["HostConfig"]["NetworkMode"] == f"virelo-sbx-net-{PID}"
     steps = [e for e in docker.execs.values() if e["name"] == name]
     # Only the final push step sees the token; the fetch from the project runs without it.
     with_token = [s for s in steps if any("VIRELO_GIT_TOKEN" in v for v in s["env"] or [])]
@@ -530,3 +530,98 @@ async def test_status_reports_open_terminals(cfg, docker):
     assert (await mgr.status(PID))["terminals"] == 0
     mgr.ttys[f"virelo-sbx-{PID}"] += 2
     assert (await mgr.status(PID))["terminals"] == 2
+
+
+# ---------------------------------------------------------------- internet through the egress proxy
+
+PID2 = "22222222-2222-4333-8444-555555555555"
+
+
+@pytest.mark.asyncio
+async def test_network_sandbox_gets_its_own_internal_network_with_the_proxy(cfg, docker):
+    mgr = Manager(cfg, docker)
+    await mgr.ensure(PID, WID, network=True)
+    net = docker.networks[f"virelo-sbx-net-{PID}"]["body"]
+    assert net["Internal"] is True and net["Options"]["com.docker.network.bridge.inhibit_ipv4"] == "true"
+    assert net["Labels"]["virelo.project"] == PID and net["Labels"]["virelo.sandbox.owner"] == cfg.owner
+    subnet = net["IPAM"]["Config"][0]["Subnet"]
+    assert subnet.startswith("10.253.") and subnet.endswith("/28")
+    proxy_ip = docker.networks[f"virelo-sbx-net-{PID}"]["members"]["virelo-egress-1"]
+    spec = docker.containers[cfg.container_name(PID)]["spec"]
+    assert spec["HostConfig"]["NetworkMode"] == f"virelo-sbx-net-{PID}"
+    assert f"HTTPS_PROXY=http://{proxy_ip}:3128" in spec["Env"] and spec["Cmd"][-1] == proxy_ip
+    # a second project gets a different network and subnet
+    await mgr.ensure(PID2, WID, network=True)
+    other = docker.networks[f"virelo-sbx-net-{PID2}"]["body"]["IPAM"]["Config"][0]["Subnet"]
+    assert other != subnet
+    # projects without internet access get no network at all
+    docker.networks.clear()
+    await mgr.ensure(PID, WID, network=False)
+    assert docker.networks == {}
+
+
+@pytest.mark.asyncio
+async def test_subnets_in_use_elsewhere_are_skipped(cfg, docker):
+    mgr = Manager(cfg, docker)
+    docker.foreign_subnets = ["10.253.64.0/18"]  # the whole pool is taken by something else
+    with pytest.raises(Exception, match="exhausted"):
+        await mgr.ensure(PID, WID, network=True)
+    docker.foreign_subnets = ["10.253.64.0/19"]
+    await mgr.ensure(PID, WID, network=True)
+    subnet = docker.networks[f"virelo-sbx-net-{PID}"]["body"]["IPAM"]["Config"][0]["Subnet"]
+    assert subnet.startswith("10.253.") and int(subnet.split(".")[2]) >= 96
+
+
+@pytest.mark.asyncio
+async def test_proxy_is_reconnected_after_it_was_recreated(cfg, docker):
+    mgr = Manager(cfg, docker)
+    await mgr.ensure(PID, WID, network=True)
+    name = f"virelo-sbx-net-{PID}"
+    ip = docker.networks[name]["members"].pop("virelo-egress-1")  # `docker compose up` recreated the proxy
+    created = len(docker.created)
+    await mgr.ensure(PID, WID, network=True)
+    assert docker.networks[name]["members"]["virelo-egress-1"] == ip and len(docker.created) == created
+
+
+@pytest.mark.asyncio
+async def test_git_uses_the_project_network(cfg, docker):
+    mgr = Manager(cfg, docker)
+    await mgr.git("clone", PID, WID, url="https://github.com/a/b.git", depth=1)
+    ((_, spec),) = docker.created
+    assert spec["HostConfig"]["NetworkMode"] == f"virelo-sbx-net-{PID}"
+    assert any(e.startswith("HTTPS_PROXY=") for e in spec["Env"])
+
+
+@pytest.mark.asyncio
+async def test_unused_networks_are_swept_and_deleted_with_the_project(cfg, docker):
+    mgr = Manager(cfg, docker)
+    await mgr.ensure(PID, WID, network=True)
+    await mgr.ensure(PID2, WID, network=True)
+    docker.networks["virelo_backend"] = {
+        "body": {
+            "Name": "virelo_backend",
+            "Labels": {},
+            "Internal": True,
+            "Options": {},
+            "IPAM": {},
+        },
+        "members": {},
+    }
+    assert await mgr.sweep_networks() == []  # both in use
+    await mgr.stop(PID2)
+    assert await mgr.sweep_networks() == [f"virelo-sbx-net-{PID2}"]
+    assert "virelo_backend" in docker.networks  # never touches networks it does not own
+    await mgr.delete_project(PID)
+    assert set(docker.networks) == {"virelo_backend"}
+
+
+@pytest.mark.asyncio
+async def test_foreign_network_with_the_project_name_is_refused(cfg, docker):
+    mgr = Manager(cfg, docker)
+    docker.networks[f"virelo-sbx-net-{PID}"] = {
+        "body": {"Name": "x", "Labels": {"virelo.sandbox.owner": "someone-else"}, "Internal": False,
+                 "Options": {}, "IPAM": {"Config": [{"Subnet": "10.253.64.0/28"}]}},
+        "members": {},
+    }  # fmt: skip
+    with pytest.raises(PolicyError):
+        await mgr.ensure(PID, WID, network=True)

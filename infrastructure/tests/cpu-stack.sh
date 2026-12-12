@@ -111,6 +111,9 @@ networks:
 services:
   llm-cpu:
     cpuset: "8-15"
+  sandboxd:
+    # its own owner label: the test sandboxd must never reap the live sandboxes or sweep their networks
+    environment: { SANDBOX_OWNER: virelo-cpu }
   api:
     labels: { virelo.stack: virelo-cpu }
   gateway:

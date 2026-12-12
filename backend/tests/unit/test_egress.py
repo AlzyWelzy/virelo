@@ -15,12 +15,16 @@ from virelo.agents import tools
 from virelo.config import get_settings
 from virelo.egress import client
 from virelo.egress.proxy import (
+    DnsRoutes,
     EgressProxy,
     Policy,
     host_allowed,
+    origin_request,
     parse_hosts,
     parse_nets,
+    parse_ports,
     parse_target,
+    parse_upstreams,
     serve_dns,
 )
 
@@ -28,7 +32,7 @@ from virelo.egress.proxy import (
 class Open(Policy):
     """Allows everything (the tests' upstream servers listen on loopback, which the real policy refuses)."""
 
-    def refusal(self, ip: str) -> str | None:
+    def refusal(self, ip: str, sandbox: bool = False) -> str | None:
         return None
 
 
@@ -333,7 +337,9 @@ async def test_smtp_goes_through_the_proxy_to_a_checked_address(use_proxy, monke
     seen: list[str] = []
 
     class Record(Open):
-        def target_refusal(self, host: str, checked: bool) -> str | None:
+        def target_refusal(
+            self, host: str, checked: bool, port: int = 443, sandbox: bool = False
+        ) -> str | None:
             seen.append(f"{host}:{checked}")
             return None
 
@@ -361,7 +367,9 @@ async def test_private_hosts_go_through_the_proxy_unless_they_are_own_containers
     seen: list[str] = []
 
     class Record(Open):
-        def target_refusal(self, host: str, checked: bool) -> str | None:
+        def target_refusal(
+            self, host: str, checked: bool, port: int = 443, sandbox: bool = False
+        ) -> str | None:
             seen.append(host)
             return None
 
@@ -376,3 +384,129 @@ async def test_private_hosts_go_through_the_proxy_unless_they_are_own_containers
         s = await client.dial_private(httpcore.AnyIOBackend(), "127.0.0.1", port, error=httpcore.ConnectError)
         await s.aclose()
         assert seen == ["127.0.0.1"]  # one of Virelo's own containers: direct
+
+
+# ---------------------------------------------------------------- code sandboxes
+
+SANDBOX_NETS = parse_nets("127.0.0.0/8")  # the tests' clients connect from loopback
+
+
+def test_sandbox_policy():
+    p = Policy(own=lambda: (), sandbox_nets=parse_nets("10.253.64.0/18"))
+    assert p.is_sandbox("10.253.64.3") and p.is_sandbox("::ffff:10.253.70.3")
+    assert not p.is_sandbox("10.253.53.7") and not p.is_sandbox(None) and not Policy().is_sandbox("10.0.0.1")
+    # any host name, any port but mail; the checked header changes nothing for a sandbox
+    assert p.target_refusal("example.org", checked=False, port=443, sandbox=True) is None
+    assert p.target_refusal("93.184.215.14", checked=True, port=8080, sandbox=True) is None
+    assert "port 25" in (p.target_refusal("smtp.example.org", checked=True, port=25, sandbox=True) or "")
+    assert p.target_refusal("example.org", checked=False) is not None  # not a sandbox: allowlist only
+    # sandboxes reach public addresses only, even when the LAN is allowed for Virelo's own clients
+    assert p.refusal("93.184.215.14", sandbox=True) is None
+    assert "public internet" in (p.refusal("192.168.1.20", sandbox=True) or "")
+    assert p.refusal("192.168.1.20") is None
+    # nobody reaches a sandbox network through the proxy
+    assert p.refusal("10.253.64.3") and p.refusal("10.253.64.3", sandbox=True)
+    assert parse_ports("25, 465") == frozenset({25, 465}) and parse_ports("") == frozenset()
+
+
+async def sandbox_connect(addr: str, target: str, extra: str = "") -> bytes:
+    host, port = addr.split(":")
+    r, w = await asyncio.open_connection(host, int(port))
+    w.write(f"CONNECT {target} HTTP/1.1\r\n{extra}\r\n".encode())
+    reply = await r.read(300)
+    w.close()
+    return reply
+
+
+async def test_sandbox_any_public_host_but_never_private():
+    async def resolver(host, port):
+        return {"pypi.example": ["93.184.215.14"], "nas.example": ["192.168.1.5"]}.get(host, [host])
+
+    policy = Policy(own=lambda: (), sandbox_nets=SANDBOX_NETS)  # LAN allowed for Virelo's own clients
+    server, addr = await start(EgressProxy(policy, resolver=resolver))
+    async with server:
+        refused = await sandbox_connect(addr, "nas.example:443", "X-Virelo-Egress: checked\r\n")
+        assert refused.startswith(b"HTTP/1.1 403") and b"public internet" in refused
+        refused = await sandbox_connect(addr, "192.168.1.5:443", "X-Virelo-Egress: checked\r\n")
+        assert refused.startswith(b"HTTP/1.1 403")
+        assert b"port 25" in await sandbox_connect(addr, "pypi.example:25")
+
+
+async def test_sandbox_tunnel_to_any_host():
+    up, port = await echo_server()
+
+    async def resolver(host, p):
+        return ["127.0.0.1"]
+
+    server, addr = await start(EgressProxy(Open(sandbox_nets=SANDBOX_NETS), resolver=resolver))
+    host, pport = addr.split(":")
+    async with server, up:
+        r, w = await asyncio.open_connection(host, int(pport))
+        w.write(f"CONNECT some-registry.example:{port} HTTP/1.1\r\n\r\n".encode())
+        assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        w.write(b"hi")
+        assert await r.read(10) == b"HI"
+        w.close()
+
+
+async def test_sandbox_plain_http_is_forwarded_one_request_per_connection():
+    seen: list[bytes] = []
+
+    async def origin(r, w):
+        seen.append(await r.readuntil(b"\r\n\r\n"))
+        seen.append(await r.readexactly(4))
+        w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        await w.drain()
+        w.close()
+
+    up = await asyncio.start_server(origin, "127.0.0.1", 0)
+    port = up.sockets[0].getsockname()[1]
+    server, addr = await start(EgressProxy(Open(sandbox_nets=SANDBOX_NETS)))
+    host, pport = addr.split(":")
+    async with server, up:
+        r, w = await asyncio.open_connection(host, int(pport))
+        w.write(
+            f"POST http://127.0.0.1:{port}/simple/pkg/?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            "Proxy-Connection: keep-alive\r\nProxy-Authorization: Basic eDp5\r\nX-Virelo-Egress: checked\r\n"
+            "Content-Length: 4\r\n\r\nbody".encode()
+        )
+        reply = await r.read(500)
+        w.close()
+    assert reply.startswith(b"HTTP/1.1 200") and reply.endswith(b"ok")
+    head = seen[0].decode()
+    assert head.startswith("POST /simple/pkg/?x=1 HTTP/1.1\r\n")
+    assert "Connection: close" in head and "Proxy-" not in head and "X-Virelo" not in head
+    assert f"Host: 127.0.0.1:{port}" in head and seen[1] == b"body"
+
+
+async def test_plain_http_only_for_sandboxes():
+    server, addr = await start(EgressProxy(Open()))  # no sandbox networks: loopback is a Virelo client
+    host, port = addr.split(":")
+    async with server:
+        r, w = await asyncio.open_connection(host, int(port))
+        w.write(b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\n\r\n")
+        assert (await r.read(200)).startswith(b"HTTP/1.1 405")
+        w.close()
+
+
+def test_origin_request():
+    head = b"GET http://example.org/a HTTP/1.1\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+    host, port, req = origin_request(head, "GET", "http://example.org/a", "HTTP/1.1")
+    assert (host, port) == ("example.org", 80)
+    assert req == b"GET /a HTTP/1.1\r\nHost: example.org\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    assert origin_request(b"x\r\n\r\n", "GET", "http://[2001:db8::1]:8080", "HTTP/1.0")[:2] == (
+        "2001:db8::1",
+        8080,
+    )
+    for bad in ("http://user:pw@example.org/", "http:///x", "http://example.org:99999/"):
+        with pytest.raises(ValueError):
+            origin_request(b"x\r\n\r\n", "GET", bad, "HTTP/1.1")
+
+
+def test_dns_routes():
+    routes = DnsRoutes(
+        (("127.0.0.11", 53),), parse_nets("10.253.64.0/18"), parse_upstreams("9.9.9.9, [2620:fe::fe]:53")
+    )
+    assert routes.for_peer("10.253.64.3") == (("9.9.9.9", 53), ("2620:fe::fe", 53))
+    assert routes.for_peer("10.253.53.7") == (("127.0.0.11", 53),)
+    assert DnsRoutes((("127.0.0.11", 53),)).for_peer("10.253.64.3") == (("127.0.0.11", 53),)

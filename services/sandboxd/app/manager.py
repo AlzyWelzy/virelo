@@ -30,7 +30,18 @@ from urllib.parse import urlsplit
 
 from app.config import Config
 from app.docker import Docker, DockerError, ExecStream
-from app.spec import LABEL, SPEC_VERSION, PolicyError, check_uuid, git_spec, sandbox_spec, validate_spec
+from app.spec import (
+    LABEL,
+    SPEC_VERSION,
+    PolicyError,
+    SandboxNet,
+    check_uuid,
+    git_spec,
+    in_pool,
+    net_name,
+    sandbox_spec,
+    validate_spec,
+)
 
 log = logging.getLogger("sandboxd")
 
@@ -195,6 +206,10 @@ class Manager:
         self.cfg = cfg
         self.docker = docker
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Per project: held from making sure the project's network exists until a container on it has started,
+        # and by the sweep that removes unused networks, so the sweep never removes a network about to be used.
+        self._net_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._create_lock = asyncio.Lock()  # one network creation at a time: picking a free subnet races
         self.last_used: dict[str, float] = {}
         self.active: dict[str, int] = defaultdict(int)
         self.ttys: dict[str, int] = defaultdict(int)  # the part of `active` that is open terminals
@@ -245,6 +260,108 @@ class Manager:
     def quota_bytes(self) -> int:
         return self.cfg.disk_mb * 1024 * 1024
 
+    # ------------------------------------------------------------------ networks
+
+    def _net_owned(self, info: dict[str, Any], project_id: str) -> bool:
+        labels = info.get("Labels") or {}
+        return labels.get(f"{LABEL}.owner") == self.cfg.owner and labels.get("virelo.project") == project_id
+
+    async def _ensure_net(self, pid: str) -> SandboxNet:
+        """The project's own internal network, with the egress proxy on it. Call with `_net_locks[pid]` held."""
+        name = net_name(self.cfg, pid)
+        info = await self.docker.network_inspect(name)
+        if info and not self._net_owned(info, pid):
+            raise PolicyError("a network with this name is not managed by this sandboxd")
+        if not info:
+            info = await self._create_net(pid, name)
+        try:
+            subnet = ipaddress.ip_network(info["IPAM"]["Config"][0]["Subnet"])
+        except (KeyError, IndexError, TypeError, ValueError) as e:
+            raise PolicyError(f"network {name} has no subnet") from e
+        first, last = str(subnet.network_address), str(subnet.broadcast_address)
+        if not (in_pool(self.cfg, first) and in_pool(self.cfg, last)):
+            raise PolicyError(f"network {name} is outside the sandbox network pool")
+        proxy_ip = str(subnet.network_address + 2)
+        attached = {str(c.get("Name") or "") for c in (info.get("Containers") or {}).values()}
+        if self.cfg.egress_container not in attached:
+            try:
+                await self.docker.network_connect(name, self.cfg.egress_container, proxy_ip)
+            except DockerError as e:
+                if "already exists" not in e.message:
+                    log.warning("could not connect the egress proxy to %s: %s", name, e)
+                    raise
+            log.info("egress proxy connected to %s at %s", name, proxy_ip)
+        return SandboxNet(name, proxy_ip)
+
+    async def _create_net(self, pid: str, name: str) -> dict[str, Any]:
+        pool = ipaddress.ip_network(self.cfg.net_pool)
+        candidates = list(pool.subnets(new_prefix=self.cfg.net_prefix))
+        start = int(pid.replace("-", ""), 16) % len(candidates)
+        order = candidates[start:] + candidates[:start]
+        async with self._create_lock:
+            for _attempt in range(3):
+                used = []
+                for n in await self.docker.network_list():
+                    for c in (n.get("IPAM") or {}).get("Config") or []:
+                        with contextlib.suppress(KeyError, ValueError, TypeError):
+                            used.append(ipaddress.ip_network(c["Subnet"]))
+                subnet = next((s for s in order if not any(s.overlaps(u) for u in used)), None)  # type: ignore
+                if subnet is None:
+                    raise Busy("no free sandbox network: SANDBOX_NET_POOL is exhausted")
+                body = {
+                    "Name": name,
+                    "Driver": "bridge",
+                    "Internal": True,
+                    "CheckDuplicate": True,
+                    "EnableIPv6": False,
+                    "IPAM": {
+                        "Driver": "default",
+                        "Config": [{"Subnet": str(subnet), "Gateway": str(subnet.network_address + 1)}],
+                    },
+                    # No address on the host side of the bridge: the sandbox cannot reach the host at all.
+                    "Options": {"com.docker.network.bridge.inhibit_ipv4": "true"},
+                    "Labels": {LABEL: "1", f"{LABEL}.owner": self.cfg.owner, "virelo.project": pid},
+                }
+                try:
+                    await self.docker.network_create(body)
+                except DockerError as e:
+                    # another installation on this host took the subnet (or the name) in the meantime
+                    log.warning("creating %s on %s failed: %s", name, subnet, e)
+                    if existing := await self.docker.network_inspect(name):
+                        return existing
+                    continue
+                log.info("created network %s (%s) for project %s", name, subnet, pid)
+                if info := await self.docker.network_inspect(name):
+                    return info
+        raise PolicyError(f"could not create the network for project {pid}")
+
+    async def _drop_net(self, name: str) -> None:
+        await self.docker.network_disconnect(name, self.cfg.egress_container)
+        try:
+            await self.docker.network_remove(name)
+            log.info("removed network %s", name)
+        except DockerError as e:
+            log.warning("could not remove network %s: %s", name, e)
+
+    async def sweep_networks(self) -> list[str]:
+        """Remove project networks that no sandbox or git container uses any more."""
+        removed = []
+        for n in await self.docker.network_list():
+            labels = n.get("Labels") or {}
+            pid = labels.get("virelo.project") or ""
+            if labels.get(LABEL) != "1" or labels.get(f"{LABEL}.owner") != self.cfg.owner or not pid:
+                continue
+            async with self._net_locks[pid]:
+                info = await self.docker.network_inspect(n.get("Name") or "")
+                if not info or not self._net_owned(info, pid):
+                    continue
+                containers = (info.get("Containers") or {}).values()
+                if any(c.get("Name") != self.cfg.egress_container for c in containers):
+                    continue
+                await self._drop_net(info["Name"])
+                removed.append(info["Name"])
+        return removed
+
     # ------------------------------------------------------------------ lifecycle
 
     async def status(self, project_id: str) -> dict[str, Any] | None:
@@ -280,19 +397,25 @@ class Manager:
                     and labels.get(f"{LABEL}.spec") == SPEC_VERSION
                 )
                 if info["State"].get("Running") and same:
+                    if network:
+                        # The proxy may have been recreated since (an update): put it back on the network.
+                        async with self._net_locks[pid]:
+                            await self._ensure_net(pid)
                     self.touch(name)
                     return self._status(info)  # type: ignore[return-value]
                 await self._remove_and_wait(name)
             await self._make_room(exclude=name)
             await asyncio.to_thread(self._prepare_dir, pid)
-            spec = sandbox_spec(self.cfg, pid, wid, network=network, image_key=key)
-            validate_spec(self.cfg, spec, pid)
-            await self.docker.create(name, spec)
-            try:
-                await self.docker.start(name)
-            except DockerError:
-                await self.docker.remove(name)
-                raise
+            async with self._net_locks[pid]:
+                net = await self._ensure_net(pid) if network else None
+                spec = sandbox_spec(self.cfg, pid, wid, net=net, image_key=key)
+                validate_spec(self.cfg, spec, pid)
+                await self.docker.create(name, spec)
+                try:
+                    await self.docker.start(name)
+                except DockerError:
+                    await self.docker.remove(name)
+                    raise
             self.touch(name)
             if network:
                 await self._wait_dns(name)
@@ -378,6 +501,10 @@ class Manager:
         for c in await self.docker.list({f"{LABEL}.owner": self.cfg.owner, "virelo.project": pid}):
             for n in c.get("Names") or []:
                 await self.docker.remove(n.lstrip("/"))
+        async with self._net_locks[pid]:
+            info = await self.docker.network_inspect(net_name(self.cfg, pid))
+            if info and self._net_owned(info, pid):
+                await self._drop_net(info["Name"])
         d = self.cfg.project_dir(pid)
         if d.exists():
             await asyncio.to_thread(shutil.rmtree, d, True)
@@ -625,11 +752,17 @@ class Manager:
         if op == "clone" and any(self.cfg.project_dir(pid).iterdir()):
             raise PolicyError("the project directory is not empty")
         name = f"{self.cfg.name_prefix}git-{pid[:8]}-{secrets.token_hex(4)}"
-        spec = git_spec(self.cfg, pid, wid, read_only_project=(op == "push"))
-        validate_spec(self.cfg, spec, pid)
-        await self.docker.create(name, spec)
+        async with self._net_locks[pid]:
+            net = await self._ensure_net(pid)
+            spec = git_spec(self.cfg, pid, wid, net=net, read_only_project=(op == "push"))
+            validate_spec(self.cfg, spec, pid)
+            await self.docker.create(name, spec)
+            try:
+                await self.docker.start(name)
+            except DockerError:
+                await self.docker.remove(name)
+                raise
         try:
-            await self.docker.start(name)
             await self._wait_dns(name)
             pin = await self._resolve_pinned(name, host, port)
             base = ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper="]
@@ -803,6 +936,7 @@ class Manager:
         while True:
             try:
                 await self.reap_once()
+                await self.sweep_networks()
             except Exception:
                 log.exception("reaper pass failed")
             await asyncio.sleep(self.cfg.reap_interval_s)

@@ -5,7 +5,8 @@ Docker points containers on user-defined networks at its embedded resolver, 127.
 reached through NAT rules in the container's network namespace, which gVisor's own network stack does not
 use, so name resolution fails inside runsc sandboxes. sandboxd therefore runs this forwarder as the sandbox's
 main process when the project has internet access: it listens on 127.0.0.11:53 (UDP and TCP) inside the
-sandbox and relays queries to the upstream resolvers the administrator configured.
+sandbox and relays queries to the egress proxy's DNS relay on the project's network, which asks the public
+resolvers the administrator configured (VIRELO_SANDBOX_DNS).
 
 Some networks drop DNS over UDP to some resolvers while TCP gets through. A query that no upstream answers
 over UDP is therefore asked again over TCP, and after that the forwarder goes straight to TCP for a while.

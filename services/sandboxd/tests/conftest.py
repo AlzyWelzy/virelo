@@ -56,6 +56,57 @@ class FakeDocker:
         self.exec_conflicts = 0  # exec_create answers 409 "not running" this many times
         self.exec_gone = False  # exec_inspect answers 404 (its sandbox was torn down)
         self.start_conflicts = 0  # exec start (the stream) answers 409 this many times
+        # networks: name -> {"body": create body, "members": {container name: ip}}
+        self.networks: dict[str, dict[str, Any]] = {}
+        self.foreign_subnets: list[str] = []  # subnets other networks on the host already use
+        self.net_log: list[tuple[str, str]] = []
+
+    # ------------------------------------------------------------------ networks
+
+    def _net_info(self, name: str) -> dict[str, Any]:
+        n = self.networks[name]
+        members = dict(n["members"])
+        for cname, c in self.containers.items():
+            if c["running"] and c["spec"]["HostConfig"].get("NetworkMode") == name:
+                members[cname] = ""
+        return {
+            "Name": name,
+            "Labels": n["body"]["Labels"],
+            "Internal": n["body"]["Internal"],
+            "Options": n["body"]["Options"],
+            "IPAM": n["body"]["IPAM"],
+            "Containers": {f"id-{k}": {"Name": k, "IPv4Address": v} for k, v in members.items()},
+        }
+
+    async def network_inspect(self, name: str) -> dict[str, Any] | None:
+        return self._net_info(name) if name in self.networks else None
+
+    async def network_list(self) -> list[dict[str, Any]]:
+        out = [{**self._net_info(n), "Containers": {}} for n in self.networks]
+        out += [{"Name": f"other{i}", "Labels": {}, "IPAM": {"Config": [{"Subnet": s}]}}
+                for i, s in enumerate(self.foreign_subnets)]  # fmt: skip
+        return out
+
+    async def network_create(self, body: dict[str, Any]) -> str:
+        if body["Name"] in self.networks:
+            raise DockerError(409, "network with name already exists")
+        self.networks[body["Name"]] = {"body": body, "members": {}}
+        self.net_log.append(("create", body["Name"]))
+        return "net-" + body["Name"]
+
+    async def network_connect(self, name: str, container: str, ip: str) -> None:
+        if name not in self.networks:
+            raise DockerError(404, "network not found")
+        self.networks[name]["members"][container] = ip
+        self.net_log.append(("connect", f"{container}@{ip}"))
+
+    async def network_disconnect(self, name: str, container: str) -> None:
+        if name in self.networks:
+            self.networks[name]["members"].pop(container, None)
+
+    async def network_remove(self, name: str) -> None:
+        self.networks.pop(name, None)
+        self.net_log.append(("remove", name))
 
     async def aclose(self) -> None:
         pass

@@ -37,9 +37,13 @@ class Config:
     # Project directories: where sandboxd sees them, and the same directory on the host (for bind mounts).
     projects_dir: Path = Path("/projects")
     projects_host_dir: str = "/srv/virelo/projects"
-    egress_network: str = "virelo_egress"
-    # Upstream DNS resolvers for network-enabled sandboxes (see sandbox-image/dnsfwd.py).
-    dns_servers: tuple[str, ...] = ("9.9.9.9", "149.112.112.112")
+    # Internet access goes through the egress proxy only. Each project with access gets its own internal
+    # network (a subnet of `net_pool`) shared with nothing but the proxy container, which sandboxd connects to
+    # it; the sandbox has no route anywhere else. The proxy reaches public addresses only.
+    egress_container: str = "virelo-egress-1"
+    proxy_port: int = 3128
+    net_pool: str = "10.253.64.0/18"
+    net_prefix: int = 28
     uid: int = 10001
     gid: int = 10001
     # Per-sandbox limits
@@ -79,11 +83,13 @@ class Config:
         return f"{self.projects_host_dir.rstrip('/')}/{project_id}"
 
 
-def _dns(value: str) -> tuple[str, ...]:
-    servers = tuple(str(ipaddress.ip_address(v.strip())) for v in value.split(",") if v.strip())
-    if not servers:
-        raise RuntimeError("SANDBOX_DNS must list at least one resolver IP address")
-    return servers
+def _pool(value: str, prefix: int) -> str:
+    pool = ipaddress.ip_network(value.strip(), strict=True)
+    if not isinstance(pool, ipaddress.IPv4Network) or not pool.is_private:
+        raise RuntimeError("SANDBOX_NET_POOL must be a private IPv4 network")
+    if not pool.prefixlen <= prefix <= 29:
+        raise RuntimeError("SANDBOX_NET_PREFIX must be between the pool's prefix length and 29")
+    return str(pool)
 
 
 def _read_token() -> str:
@@ -118,8 +124,10 @@ def get_config() -> Config:
         default_image=os.environ.get("SANDBOX_DEFAULT_IMAGE", "dev"),
         projects_dir=Path(os.environ.get("SANDBOX_PROJECTS_DIR", "/projects")),
         projects_host_dir=os.environ.get("SANDBOX_PROJECTS_HOST_DIR", "/srv/virelo/projects"),
-        egress_network=os.environ.get("SANDBOX_EGRESS_NETWORK", "virelo_egress"),
-        dns_servers=_dns(os.environ.get("SANDBOX_DNS", "9.9.9.9,149.112.112.112")),
+        egress_container=os.environ.get("SANDBOX_EGRESS_CONTAINER", "virelo-egress-1"),
+        proxy_port=_int("SANDBOX_PROXY_PORT", 3128),
+        net_pool=_pool(os.environ.get("SANDBOX_NET_POOL", "10.253.64.0/18"), _int("SANDBOX_NET_PREFIX", 28)),
+        net_prefix=_int("SANDBOX_NET_PREFIX", 28),
         uid=_int("SANDBOX_UID", 10001),
         gid=_int("SANDBOX_GID", 10001),
         cpus=float(os.environ.get("SANDBOX_CPUS", "2")),

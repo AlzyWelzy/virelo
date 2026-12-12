@@ -237,6 +237,17 @@ less than the guarded clients get:
   `VIRELO_EGRESS_IP` (default `10.253.53.53` on `VIRELO_OUTBOUND_SUBNET`,
   default `10.253.53.0/24`; change both if that range is used on your
   network; it is outside Docker's automatic `172.17–31.x` pool on purpose, so other networks never take it). The relay answers names but carries no other traffic.
+- Code sandboxes whose project allows the internet are a third kind of
+  client, known by their address in `VIRELO_SANDBOX_NET_POOL` (default
+  `10.253.64.0/18`). Each such project has its own internal network shared
+  only with the proxy. Sandboxes may name any host, with `CONNECT` or a plain
+  `http://` request, but reach **public addresses only**: never the LAN
+  (whatever `VIRELO_EGRESS_ALLOW_LAN` says), never an internal or blocked
+  address, and never the ports in `VIRELO_SANDBOX_BLOCKED_PORTS` (default
+  `25`). The `checked` header means nothing coming from a sandbox. Their DNS
+  queries go to the public resolvers in `VIRELO_SANDBOX_DNS`, not Docker's,
+  so they cannot look up the stack's container names. Nobody reaches a
+  sandbox network through the proxy. Details: [CODING.md](CODING.md#internet-access).
 
 `./doctor.sh` checks all of this from inside the api container: a direct
 connection must fail, an infrastructure host must work through the proxy and
@@ -312,16 +323,11 @@ feed features are switched off; see [FOSS_POLICY.md](../FOSS_POLICY.md).
 
 These are open and tracked:
 
-1. **Direct outbound traffic.** The api and the worker are still on the
-   `backend` network, which has internet access, for traffic that does not
-   take user-chosen addresses (model downloads, see above). User-chosen
-   addresses go through the [egress proxy](#egress-proxy). Code sandboxes
-   whose project allows the internet use the `egress` network directly.
-2. **Client IP behind other proxies.** Traefik passes a client-supplied
+1. **Client IP behind other proxies.** Traefik passes a client-supplied
    `CF-Connecting-IP` header through. Behind Cloudflare this is safe,
    because Cloudflare overwrites it. Behind any other reverse proxy, a
    client can set it to dodge per-IP rate limits (per-email and per-user
    limits still apply). Configure your proxy to remove `CF-Connecting-IP`
    and set `X-Real-IP` to the real client address; see
    [cloudflare-tunnel.md](cloudflare-tunnel.md#other-reverse-proxies).
-3. **Backups are local.** See [operations.md](operations.md#backups).
+2. **Backups are local.** See [operations.md](operations.md#backups).

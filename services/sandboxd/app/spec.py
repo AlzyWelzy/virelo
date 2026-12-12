@@ -9,9 +9,11 @@ produced a privileged container, a host mount, a missing runtime or a missing li
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from app.config import Config
@@ -20,8 +22,9 @@ DNSFWD = "/usr/local/lib/virelo/dnsfwd.py"
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LABEL = "virelo.sandbox"
 # Raised when sandbox_spec changes in a way a running sandbox must pick up: sandboxd recreates sandboxes whose
-# label differs on their next use. 2: loopback under gVisor (no NetworkDisabled).
-SPEC_VERSION = "2"
+# label differs on their next use. 2: loopback under gVisor (no NetworkDisabled). 3: internet through the
+# egress proxy on the project's own network.
+SPEC_VERSION = "3"
 WORKSPACE_MOUNT = "/workspace"
 
 
@@ -36,11 +39,48 @@ def check_uuid(value: str, what: str = "id") -> str:
     return str(uuid.UUID(v))
 
 
-def main_command(cfg: Config, network: bool) -> list[str]:
-    """The sandbox's main process: idle, or (with internet access) the in-sandbox DNS forwarder."""
-    if network:
-        return ["python3", "-I", DNSFWD, "--upstream", ",".join(cfg.dns_servers)]
+@dataclass(frozen=True)
+class SandboxNet:
+    """A project's own internal network, and the egress proxy's address on it."""
+
+    name: str
+    proxy_ip: str
+
+
+def net_name(cfg: Config, project_id: str) -> str:
+    return f"{cfg.name_prefix}net-{project_id}"
+
+
+def in_pool(cfg: Config, ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(cfg.net_pool)
+    except ValueError:
+        return False
+
+
+def main_command(cfg: Config, net: SandboxNet | None) -> list[str]:
+    """The sandbox's main process: idle, or (with internet access) the in-sandbox DNS forwarder, which asks the
+    egress proxy's DNS relay."""
+    if net:
+        return ["python3", "-I", DNSFWD, "--upstream", net.proxy_ip]
     return ["sleep", "infinity"]
+
+
+def proxy_env(cfg: Config, net: SandboxNet) -> list[str]:
+    """Proxy settings most tools honour (curl, git, pip, npm, yarn, pnpm, bun, cargo, go, Node's fetch)."""
+    url = f"http://{net.proxy_ip}:{cfg.proxy_port}"
+    no = "localhost,127.0.0.1,::1"
+    return [
+        f"HTTP_PROXY={url}",
+        f"HTTPS_PROXY={url}",
+        f"http_proxy={url}",
+        f"https_proxy={url}",
+        f"NO_PROXY={no}",
+        f"no_proxy={no}",
+        f"YARN_HTTP_PROXY={url}",
+        f"YARN_HTTPS_PROXY={url}",
+        "NODE_USE_ENV_PROXY=1",
+    ]
 
 
 def _tmpfs(cfg: Config, tmp_mb: int) -> dict[str, str]:
@@ -57,7 +97,7 @@ def _base(
     project_id: str,
     workspace_id: str,
     kind: str,
-    network: bool,
+    net: SandboxNet | None,
     read_only_project: bool,
     memory_mb: int,
     tmp_mb: int,
@@ -67,11 +107,16 @@ def _base(
     file_limit = cfg.file_mb * 1024 * 1024
     return {
         "Image": image,
-        "Cmd": main_command(cfg, network),
+        "Cmd": main_command(cfg, net),
         "User": f"{cfg.uid}:{cfg.gid}",
         "WorkingDir": WORKSPACE_MOUNT,
         "Hostname": "sandbox",
-        "Env": ["HOME=/home/dev", "LANG=C.UTF-8", "TERM=xterm-256color"],
+        "Env": [
+            "HOME=/home/dev",
+            "LANG=C.UTF-8",
+            "TERM=xterm-256color",
+            *(proxy_env(cfg, net) if net else []),
+        ],
         "AttachStdin": False,
         "AttachStdout": False,
         "AttachStderr": False,
@@ -83,7 +128,7 @@ def _base(
             LABEL: "1",
             f"{LABEL}.owner": cfg.owner,
             f"{LABEL}.kind": kind,
-            f"{LABEL}.network": "egress" if network else "none",
+            f"{LABEL}.network": "egress" if net else "none",
             f"{LABEL}.image": image_key,
             f"{LABEL}.spec": SPEC_VERSION,
             f"{LABEL}.created": str(int(time.time())),
@@ -92,7 +137,7 @@ def _base(
         },
         "HostConfig": {
             "Runtime": cfg.runtime,
-            "NetworkMode": cfg.egress_network if network else "none",
+            "NetworkMode": net.name if net else "none",
             "Binds": [
                 f"{cfg.project_host_dir(project_id)}:{WORKSPACE_MOUNT}:{'ro' if read_only_project else 'rw'}"
             ],
@@ -122,7 +167,7 @@ def _base(
 
 
 def sandbox_spec(
-    cfg: Config, project_id: str, workspace_id: str, *, network: bool, image_key: str | None = None
+    cfg: Config, project_id: str, workspace_id: str, *, net: SandboxNet | None, image_key: str | None = None
 ) -> dict[str, Any]:
     """The long-lived per-project development sandbox."""
     key = image_key or cfg.default_image
@@ -134,7 +179,7 @@ def sandbox_spec(
         project_id=check_uuid(project_id, "project id"),
         workspace_id=check_uuid(workspace_id, "workspace id"),
         kind="project",
-        network=network,
+        net=net,
         read_only_project=False,
         memory_mb=cfg.memory_mb,
         tmp_mb=cfg.tmp_mb,
@@ -142,8 +187,10 @@ def sandbox_spec(
     )
 
 
-def git_spec(cfg: Config, project_id: str, workspace_id: str, *, read_only_project: bool) -> dict[str, Any]:
-    """A short-lived container for clone/push: has internet access, runs no project code."""
+def git_spec(
+    cfg: Config, project_id: str, workspace_id: str, *, net: SandboxNet, read_only_project: bool
+) -> dict[str, Any]:
+    """A short-lived container for clone/push: has internet access (through the proxy), runs no project code."""
     key = cfg.default_image
     return _base(
         cfg,
@@ -151,7 +198,7 @@ def git_spec(cfg: Config, project_id: str, workspace_id: str, *, read_only_proje
         project_id=check_uuid(project_id, "project id"),
         workspace_id=check_uuid(workspace_id, "workspace id"),
         kind="git",
-        network=True,
+        net=net,
         read_only_project=read_only_project,
         memory_mb=cfg.git_memory_mb,
         tmp_mb=cfg.git_tmp_mb,
@@ -208,8 +255,13 @@ def validate_spec(cfg: Config, spec: dict[str, Any], project_id: str) -> None:
         v = str(hc.get(key) or "")
         if v == "host" or v.startswith("container:"):
             raise PolicyError(f"{key} cannot share a host or container namespace")
-    if hc.get("NetworkMode") not in ("none", cfg.egress_network):
-        raise PolicyError("network must be 'none' or the egress network")
+    mode = hc.get("NetworkMode")
+    net: SandboxNet | None = None
+    if mode != "none":
+        cmd = spec.get("Cmd") or [""]
+        if mode != net_name(cfg, pid) or not in_pool(cfg, str(cmd[-1])):
+            raise PolicyError("network must be 'none' or the project's own network")
+        net = SandboxNet(str(mode), str(cmd[-1]))
     for key in _FORBIDDEN_HOST_KEYS:
         if hc.get(key):
             raise PolicyError(f"{key} is not allowed")
@@ -235,7 +287,7 @@ def validate_spec(cfg: Config, spec: dict[str, Any], project_id: str) -> None:
         raise PolicyError("a CPU limit within the configured maximum is required")
     if not 0 < int(hc.get("PidsLimit") or 0) <= cfg.pids:
         raise PolicyError("a process limit within the configured maximum is required")
-    if spec.get("Cmd") != main_command(cfg, hc.get("NetworkMode") != "none") or spec.get("Entrypoint"):
+    if spec.get("Cmd") != main_command(cfg, net) or spec.get("Entrypoint"):
         raise PolicyError("unexpected main process")
     labels = spec.get("Labels") or {}
     if labels.get("virelo.project") != pid or labels.get(f"{LABEL}.owner") != cfg.owner:
