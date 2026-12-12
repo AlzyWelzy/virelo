@@ -9,6 +9,29 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
+### Changed
+
+- **Code sandboxes reach the internet only through the egress proxy** (`docs/CODING.md#internet-access`). A
+  project with internet access gets its own internal Docker network (`virelo-sbx-net-<project id>`, a /28 from
+  `VIRELO_SANDBOX_NET_POOL`, default `10.253.64.0/18`, with no address on the host side) shared only with the
+  egress proxy. Sandboxes get `HTTPS_PROXY`/`HTTP_PROXY` and DNS through the proxy, which lets them reach any
+  public address with `CONNECT` or plain `http://`, but never the LAN, the host, cloud metadata, Docker
+  networks or another project, and never port 25 (`VIRELO_SANDBOX_BLOCKED_PORTS`). Sandbox DNS goes only to
+  `VIRELO_SANDBOX_DNS`. Programs that ignore the proxy variables (raw sockets, `ssh`, `git@` remotes) no
+  longer have a connection: use `https://` remotes. No host firewall rule is needed any more. Running
+  sandboxes are recreated on their next use.
+- The sandbox Docker socket proxy also allows network endpoints for `virelo-sbx-net-*` networks only.
+
+### Added
+
+- `VIRELO_CLIENT_IP_SOURCE` (`cloudflare`, `x-forwarded-for` or `direct`) and `VIRELO_TRUSTED_PROXIES`: where
+  visitors' addresses for rate limits and the audit log come from (`docs/cloudflare-tunnel.md#client-ip`).
+  `install.sh` picks `cloudflare` when `cloudflared` runs on the host and `x-forwarded-for` otherwise;
+  `doctor.sh` warns when the value does not fit. Without the setting, `cloudflare` applies as before. Header
+  values are used only when they are addresses.
+
 ## [0.5.1] - 2026-12-12
 
 ### Fixed
