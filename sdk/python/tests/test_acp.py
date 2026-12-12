@@ -152,6 +152,9 @@ async def test_edit_with_permission_and_diff(model: FakeModel, tmp_path: Path):
     assert len(editor.permissions) == 1
     tc, opts = editor.permissions[0]
     assert tc.kind == "edit" and opts == ["allow_once", "allow_always", "reject_once", "reject_always"]
+    # the request shows the change it asks about (Zed shows the tool call's content while it waits)
+    shown = tc.content[0]
+    assert shown.type == "diff" and shown.old_text.endswith("a - b\n") and shown.new_text.endswith("a + b\n")
     kinds = editor.kinds()
     assert "agent_thought_chunk" in kinds and editor.text() == "Fixed the sign."
     done = [u for u in editor.updates if u.session_update == "tool_call_update" and u.status == "completed"]
