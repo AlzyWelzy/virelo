@@ -54,7 +54,8 @@ function requestOptions(o: JsonRequest): PublicKeyCredentialRequestOptions {
 type CredentialJson = Record<string, unknown>;
 
 function credentialToJson(c: PublicKeyCredential): CredentialJson {
-  const withJson = c as PublicKeyCredential & { toJSON?: () => CredentialJson };
+  // Through unknown: newer DOM types declare toJSON() with their own result type.
+  const withJson = c as unknown as { toJSON?: () => CredentialJson };
   if (typeof withJson.toJSON === "function") {
     try {
       return withJson.toJSON();

@@ -2,7 +2,15 @@
 version: 2
 updates:
   - { package-ecosystem: uv, directory: /backend, schedule: { interval: weekly } }
-  - { package-ecosystem: npm, directory: /apps/web, schedule: { interval: weekly } }
-  - { package-ecosystem: npm, directory: /apps/admin, schedule: { interval: weekly } }
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule: { interval: weekly }
+    # @types/node follows the Node major of the image (node:22-alpine), not the newest Node.
+    ignore: [{ dependency-name: "@types/node", update-types: ["version-update:semver-major"] }]
+  - package-ecosystem: npm
+    directory: /apps/admin
+    schedule: { interval: weekly }
+    # @types/node follows the Node major of the image (node:22-alpine), not the newest Node.
+    ignore: [{ dependency-name: "@types/node", update-types: ["version-update:semver-major"] }]
   - { package-ecosystem: docker-compose, directory: /, schedule: { interval: weekly } }
   - { package-ecosystem: github-actions, directory: /, schedule: { interval: weekly } }
