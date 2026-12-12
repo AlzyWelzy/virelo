@@ -104,6 +104,17 @@ if [[ $public == https://* ]]; then
 fi
 
 section "Security and backups"
+# Client addresses: CF-Connecting-IP is only trustworthy when every request comes through a Cloudflare tunnel.
+ipsrc=$(env_get VIRELO_CLIENT_IP_SOURCE); ipsrc=${ipsrc:-cloudflare}
+if cloudflared_running; then
+  [[ $ipsrc == direct ]] \
+    && warn_ client-ip "VIRELO_CLIENT_IP_SOURCE=direct behind a Cloudflare tunnel: every visitor gets the tunnel's address; use cloudflare (docs/cloudflare-tunnel.md#client-ip)" \
+    || pass_ client-ip "source: $ipsrc (Cloudflare tunnel running)"
+elif [[ $ipsrc == cloudflare ]]; then
+  warn_ client-ip "VIRELO_CLIENT_IP_SOURCE=cloudflare but no cloudflared runs here: clients can forge CF-Connecting-IP to dodge per-IP limits; set x-forwarded-for (docs/cloudflare-tunnel.md#client-ip)"
+else
+  pass_ client-ip "source: $ipsrc"
+fi
 # Egress: the api has no route out except the egress proxy. A direct connection must fail; through the proxy,
 # an infrastructure host must work and an arbitrary one must be refused.
 if docker info >/dev/null 2>&1 && [[ -r $VIRELO_ENV_FILE ]]; then

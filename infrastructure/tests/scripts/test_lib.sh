@@ -193,4 +193,16 @@ t_eq "" "$(old_release_images 0.1.0 0.4.0 0.5.0 0.5.0-rc.2)" "nothing to remove 
 unset -f docker env_get
 source "$(dirname "$0")/../../install/lib.sh"; set +e
 
+# client_ip_source_for_host: Cloudflare's header only when a cloudflared tunnel runs here (process, service
+# or container); otherwise X-Forwarded-For.
+pgrep() { return 1; }; systemctl() { return 0; }; docker() { return 0; }
+t_eq x-forwarded-for "$(client_ip_source_for_host)" "no tunnel: x-forwarded-for"
+pgrep() { [[ $* == "-x cloudflared" ]]; }
+t_eq cloudflare "$(client_ip_source_for_host)" "a cloudflared process: cloudflare"
+pgrep() { return 1; }; systemctl() { echo "cloudflared.service loaded active running cloudflared"; }
+t_eq cloudflare "$(client_ip_source_for_host)" "a cloudflared service: cloudflare"
+systemctl() { return 0; }; docker() { echo "cloudflare/cloudflared:2026.11.0"; }
+t_eq cloudflare "$(client_ip_source_for_host)" "a cloudflared container: cloudflare"
+unset -f pgrep systemctl docker
+
 t_done

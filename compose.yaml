@@ -14,6 +14,10 @@ x-backend: &backend
   environment: &backend-env
     VIRELO_PUBLIC_URL: ${VIRELO_PUBLIC_URL:-http://localhost:8080}
     VIRELO_SIGNUP_MODE: ${VIRELO_SIGNUP_MODE:-approval}
+    # Where the visitor's address (rate limits, audit log) comes from: cloudflare, x-forwarded-for or direct
+    # (docs/cloudflare-tunnel.md#client-ip). install.sh picks it; doctor.sh warns when it does not fit the host.
+    VIRELO_CLIENT_IP_SOURCE: ${VIRELO_CLIENT_IP_SOURCE:-cloudflare}
+    VIRELO_TRUSTED_PROXIES: ${VIRELO_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,172.16.0.0/12}
     VIRELO_SESSION_SECRET: ${VIRELO_SESSION_SECRET:?run install.sh}
     VIRELO_INITIAL_ADMIN_EMAIL: ${VIRELO_INITIAL_ADMIN_EMAIL:-}
     VIRELO_GPU_COUNT: ${VIRELO_GPU_COUNT:-0}
@@ -705,6 +709,8 @@ services:
       VIRELO_LLM_BASE_URL: ${VIRELO_LLM_BASE_URL:-http://llm:8000/v1}
       VIRELO_CODER_BASE_URL: ${VIRELO_CODER_BASE_URL:-http://coder:8000/v1}
       VIRELO_GATEWAY_LOG_DAYS: ${VIRELO_GATEWAY_LOG_DAYS:-30}
+      VIRELO_CLIENT_IP_SOURCE: ${VIRELO_CLIENT_IP_SOURCE:-cloudflare}
+      VIRELO_TRUSTED_PROXIES: ${VIRELO_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,172.16.0.0/12}
       VIRELO_LOG_LEVEL: ${VIRELO_LOG_LEVEL:-INFO}
     volumes: []
     user: "10001:10001"

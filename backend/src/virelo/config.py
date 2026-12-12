@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     hub_max_index_bytes: int = 5 * 1024**2
     hub_refresh_hours: int = 6  # how often enabled Hub indexes are re-fetched; 0 = only on request
 
+    # Where the visitor's address (rate limits, audit log) comes from (docs/cloudflare-tunnel.md#client-ip):
+    # "cloudflare": CF-Connecting-IP (only safe when every request arrives through a Cloudflare tunnel);
+    # "x-forwarded-for": the right-most X-Forwarded-For address that is not a trusted proxy;
+    # "direct": the address Traefik itself saw.
+    client_ip_source: Literal["cloudflare", "x-forwarded-for", "direct"] = "cloudflare"
+    # Proxies whose X-Forwarded-For entries are skipped ("x-forwarded-for" mode): the host's own reverse proxy
+    # (loopback) and Docker's networks, where Traefik sees connections to the published port coming from.
+    trusted_proxies: str = "127.0.0.0/8,::1/128,172.16.0.0/12"
     signup_mode: Literal["approval", "open", "invite"] = "approval"
     session_days: int = 14
     session_secret: str = ""

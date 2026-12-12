@@ -283,6 +283,8 @@ prepare_data_dirs() {
   # Group of the Docker socket: the recovery controller's restart-only proxy runs as an unprivileged user in it.
   if [[ -S /var/run/docker.sock ]]; then env_set VIRELO_DOCKER_GID "$(stat -c %g /var/run/docker.sock)"; fi
   env_default VIRELO_SIGNUP_MODE approval
+  # Where visitors' addresses come from (rate limits, audit log); kept if changed by hand.
+  auto_set "$VIRELO_ENV_FILE" VIRELO_CLIENT_IP_SOURCE "$(client_ip_source_for_host)"
   env_set VIRELO_CPU_ONLY "$FORCED_CPU"
   if (( CPU_ONLY )); then env_set VIRELO_PROFILES cpu; env_set VIRELO_GPU_COUNT 0
   else env_set VIRELO_PROFILES gpu; env_set VIRELO_GPU_COUNT "$(gpu_count)"; fi

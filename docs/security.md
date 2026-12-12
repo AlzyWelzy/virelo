@@ -286,9 +286,13 @@ ceiling of 50 stops slow guessing spread over many networks (and is the most
 an attacker can block for 10 minutes). A successful sign-in doesn't add to
 either count.
 
-The client IP is taken from `CF-Connecting-IP`, then `X-Real-IP`, then the
-connection; the same address is used for every limit and in the audit log. See
-the limitation below if you do not use Cloudflare.
+The client IP comes from the source in `VIRELO_CLIENT_IP_SOURCE`:
+`CF-Connecting-IP` behind a Cloudflare tunnel, the right-most untrusted
+`X-Forwarded-For` address behind another reverse proxy, or the address
+Traefik saw. The installer picks it, `doctor.sh` warns when it does not fit
+the host, and only valid addresses are used
+([cloudflare-tunnel.md](cloudflare-tunnel.md#client-ip)). The same address is
+used for every limit and in the audit log.
 
 ## HTTP headers
 
@@ -323,11 +327,4 @@ feed features are switched off; see [FOSS_POLICY.md](../FOSS_POLICY.md).
 
 These are open and tracked:
 
-1. **Client IP behind other proxies.** Traefik passes a client-supplied
-   `CF-Connecting-IP` header through. Behind Cloudflare this is safe,
-   because Cloudflare overwrites it. Behind any other reverse proxy, a
-   client can set it to dodge per-IP rate limits (per-email and per-user
-   limits still apply). Configure your proxy to remove `CF-Connecting-IP`
-   and set `X-Real-IP` to the real client address; see
-   [cloudflare-tunnel.md](cloudflare-tunnel.md#other-reverse-proxies).
-2. **Backups are local.** See [operations.md](operations.md#backups).
+1. **Backups are local.** See [operations.md](operations.md#backups).
