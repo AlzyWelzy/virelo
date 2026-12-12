@@ -12,12 +12,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@xyflow/react": "13.0.3",
     "@monaco-editor/react": "4.7.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
+    "@xyflow/react": "13.0.3",
     "monaco-editor": "0.58.0",
-    "next": "16.5.0",
+    "next": "16.5.1",
     "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
