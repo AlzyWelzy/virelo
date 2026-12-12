@@ -70,7 +70,7 @@ services:
   # It reaches Docker through its own filtering proxy that permits listing containers and restarting one,
   # nothing else (services/recovery/haproxy.cfg). Only the worker can call it (internal `ops` network).
   recovery-proxy:
-    image: haproxy:3.2.28-alpine
+    image: haproxy:3.4.8-alpine
     restart: unless-stopped
     # Unprivileged haproxy user; the docker socket's group (VIRELO_DOCKER_GID, set by install.sh/update.sh)
     # is its only extra right. Read-only, no capabilities, no privilege escalation.
