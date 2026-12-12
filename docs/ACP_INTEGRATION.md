@@ -156,5 +156,7 @@ the server's message in the editor.
   `--project`; a turn streamed as thoughts, text, tool calls and plan entries; the turn's changes reported as
   one edit; the session renamed after the first prompt; list, load with replay, resume without replay, close;
   cancellation, a failed turn, MCP servers declined, an unknown project, and a missing or refused key.
-- Not yet tested inside each editor's own user interface. [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md)
-  records which clients have been tried.
+- Inside Zed's own user interface (Zed 1.32 on Linux, 2026-12-12): both agents, edits with the diff shown
+  before approval, a rejected edit, a command in Zed's terminal, and a remote turn committed on the server.
+  JetBrains IDEs, Neovim and Emacs have not been tried in their own interfaces.
+  [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md) records which clients have been tried.

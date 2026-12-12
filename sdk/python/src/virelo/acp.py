@@ -467,7 +467,9 @@ class Agent:
             raise ValueError(f"{raw} is outside the project folder")
         return p
 
-    async def _permission(self, s: Session, call_id: str, name: str, title: str) -> bool:
+    async def _permission(
+        self, s: Session, call_id: str, name: str, title: str, content: list[dict[str, Any]] | None = None
+    ) -> bool:
         if s.mode == "read-only":
             return False
         if s.mode == "accept-edits" and name in WRITES:
@@ -476,7 +478,8 @@ class Agent:
             return s.always[name]
         res = await self.conn.request("session/request_permission", {
             "sessionId": s.id,
-            "toolCall": {"toolCallId": call_id, "title": title, "kind": KIND.get(name, "other"), "status": "pending"},
+            "toolCall": {"toolCallId": call_id, "title": title, "kind": KIND.get(name, "other"), "status": "pending",
+                         **({"content": content} if content else {})},
             "options": [
                 {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
                 {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
@@ -517,12 +520,14 @@ class Agent:
         if isinstance(args.get("path"), str):
             with contextlib.suppress(ValueError):
                 locations = [{"path": str(self._path(s, args["path"]))}]
+        # The change an edit would make, so the editor can show it before asking (Zed shows nothing otherwise).
+        proposed = await self._proposed(s, name, args) if name in WRITES else []
         await self._update(s, {"sessionUpdate": "tool_call", "toolCallId": cid, "title": title,
                                "kind": KIND.get(name, "other"), "status": "pending", "rawInput": args,
-                               "locations": locations})  # fmt: skip
+                               "locations": locations, **({"content": proposed} if proposed else {})})  # fmt: skip
         try:
             needs = name in WRITES or name == "run_command" or name.startswith("mcp__")
-            if needs and not await self._permission(s, cid, name, title):
+            if needs and not await self._permission(s, cid, name, title, proposed):
                 await self._update(s, {"sessionUpdate": "tool_call_update", "toolCallId": cid, "status": "failed",
                                        "content": [_text("Not allowed.")]})  # fmt: skip
                 return "The user did not allow this action."
@@ -538,6 +543,21 @@ class Agent:
             await self._update(s, {"sessionUpdate": "tool_call_update", "toolCallId": cid, "status": "failed",
                                    "content": [_text(f"Error: {e}")]})  # fmt: skip
             return f"Error: {e}"
+
+    async def _proposed(self, s: Session, name: str, a: dict[str, Any]) -> list[dict[str, Any]]:
+        """The diff a write or edit would make, without making it; empty if it cannot be worked out (the tool
+        itself then reports the problem)."""
+        try:
+            p = self._path(s, a.get("path"))
+            if name == "write_file":
+                old = await self._read(s, p) if p.is_file() else None
+                return [_diff(p, old, str(a.get("content", "")))]
+            if name == "edit_file":
+                old = await self._read(s, p)
+                return [_diff(p, old, _edited(old, a)[0])]
+        except Exception:
+            pass
+        return []
 
     async def _read(self, s: Session, p: Path) -> str:
         if (self.client_caps.get("fs") or {}).get("readTextFile"):
@@ -579,13 +599,7 @@ class Agent:
         if name == "edit_file":
             p = self._path(s, a.get("path"))
             old = await self._read(s, p)
-            find, repl = str(a.get("old_text", "")), str(a.get("new_text", ""))
-            n = old.count(find) if find else 0
-            if n == 0:
-                raise ValueError("old_text was not found in the file")
-            if n > 1 and not a.get("replace_all"):
-                raise ValueError(f"old_text occurs {n} times; add more context or set replace_all")
-            new = old.replace(find, repl) if a.get("replace_all") else old.replace(find, repl, 1)
+            new, n = _edited(old, a)
             await self._write(s, p, new)
             return f"Edited {p} ({n if a.get('replace_all') else 1} replacement(s)).", [_diff(p, old, new)]
         if name == "run_command":
@@ -689,6 +703,17 @@ class Agent:
 
 def _text(t: str) -> dict[str, Any]:
     return {"type": "content", "content": {"type": "text", "text": t}}
+
+
+def _edited(old: str, a: dict[str, Any]) -> tuple[str, int]:
+    """edit_file's result: (new text, occurrences replaced)."""
+    find, repl = str(a.get("old_text", "")), str(a.get("new_text", ""))
+    n = old.count(find) if find else 0
+    if n == 0:
+        raise ValueError("old_text was not found in the file")
+    if n > 1 and not a.get("replace_all"):
+        raise ValueError(f"old_text occurs {n} times; add more context or set replace_all")
+    return (old.replace(find, repl), n) if a.get("replace_all") else (old.replace(find, repl, 1), n)
 
 
 def _diff(p: Path, old: str | None, new: str) -> dict[str, Any]:
