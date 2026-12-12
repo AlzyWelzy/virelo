@@ -73,9 +73,12 @@ that does not exist.
 
 ### Trust settings (per project, owners and admins only)
 
-- **Internet access** (`settings.network`, off by default). The sandbox joins the
-  `egress` network. It gets a public DNS resolver, and nothing else of
-  Virelo's is reachable from there. This also needs the administrator switch
+- **Internet access** (`settings.network`, off by default). The sandbox gets
+  its own internal network, shared only with the
+  [egress proxy](security.md#egress-proxy), and reaches the internet only
+  through that proxy (see [Internet access](#internet-access) below). It can
+  reach any public address, but not your LAN, the host or anything of
+  Virelo's. This also needs the administrator switch
   `VIRELO_CODING_ALLOW_NETWORK=true`. Without that switch the setting cannot be
   turned on, and a project that has it set still runs offline.
 - **Command policy** (`settings.command_policy`):
@@ -92,6 +95,39 @@ that does not exist.
   program such as `python` or `npm` can run anything. The sandbox limits apply
   whatever the policy.
 
+### Internet access
+
+A project with internet access gets its own Docker network,
+`virelo-sbx-net-<project id>`. sandboxd creates it the first time the
+project's sandbox or a clone/push needs it, from the pool
+`VIRELO_SANDBOX_NET_POOL` (default `10.253.64.0/18`, one `/28` per project).
+The network is internal, and the host side of its bridge has no address. The
+only other member is the egress proxy, which sandboxd connects to it at the
+subnet's second address. The reaper removes the network when no sandbox uses
+it any more, and deleting the project removes it at once.
+
+Inside the sandbox:
+
+- `HTTPS_PROXY`, `HTTP_PROXY` (and the lower-case forms, `YARN_*_PROXY` and
+  `NODE_USE_ENV_PROXY=1`) point at the proxy. `NO_PROXY` covers
+  `localhost`, so local dev servers are reached directly.
+- Names resolve through the proxy's DNS relay, which asks only the public
+  resolvers in `VIRELO_SANDBOX_DNS`.
+
+The proxy knows sandbox clients by their address in the pool. For them it:
+
+- accepts `CONNECT host:port` (https and other TLS) and plain `http://`
+  requests (one request per connection);
+- resolves the name itself and connects only to public addresses: never
+  private (LAN) ranges, loopback, link-local or cloud metadata, the Docker
+  networks or another project's network, whatever header the client sends;
+- refuses the ports in `VIRELO_SANDBOX_BLOCKED_PORTS` (default `25`, so a
+  sandbox cannot send mail directly);
+- logs each connection's destination, size and duration, never its contents.
+
+If the egress proxy is recreated (an update), sandboxd connects it to the
+project network again on the next use.
+
 ## Architecture
 
 ```
@@ -100,7 +136,8 @@ browser ──HTTP/WS──> api ──HTTP/WS (bearer token)──> sandboxd �
                      (coding.* jobs, coder tools)       └─ /projects/<project id>  (bind-mounted into the sandbox)
 
 per project:  virelo-sbx-<project id>   gVisor (runsc), uid 10001, read-only rootfs, no network
-                                        (or the egress network, if allowed), /workspace = the project
+                                        (or, if allowed, virelo-sbx-net-<project id>: an internal
+                                        network shared only with the egress proxy), /workspace = the project
 ```
 
 - **`services/sandboxd`** is a small FastAPI service. Only the `api` and
@@ -121,20 +158,23 @@ per project:  virelo-sbx-<project id>   gVisor (runsc), uid 10001, read-only roo
   - container create, start, stop, kill, exec, inspect and delete, for
     `virelo-sbx-*` names only;
   - exec start, resize and inspect;
+  - listing networks, and inspect, connect, disconnect and delete for
+    `virelo-sbx-net-*` networks only, plus network create;
   - bind mounts from `$VIRELO_DATA_DIR/projects` only.
 
-  Images, volumes, networks, `/containers/<other>` and everything else are
-  refused.
+  Images, volumes, other networks, `/containers/<other>` and everything else
+  are refused.
 - **`services/sandbox-image`** is the image the sandboxes run (Debian, with
   Python, Node, git, build tools and ripgrep). It contains:
   - `vfs.py`: the in-sandbox file helper. It confines every path to
     `/workspace`, refuses `.git/` and symlink escapes, and writes atomically
     with optimistic SHA-256 checks.
-  - `dnsfwd.py`: a DNS forwarder for networked sandboxes. It forwards only to
-    the configured upstream resolvers (`VIRELO_SANDBOX_DNS`), so Docker's
-    embedded DNS cannot be used to look up Virelo's service names. When no
-    upstream answers over UDP it asks over TCP, so it also works on networks
-    that drop DNS over UDP.
+  - `dnsfwd.py`: a DNS forwarder for networked sandboxes. It forwards to the
+    egress proxy's DNS relay, which sends sandbox queries only to the
+    configured public resolvers (`VIRELO_SANDBOX_DNS`), so Docker's embedded
+    DNS cannot be used to look up Virelo's service names. When no upstream
+    answers over UDP it asks over TCP, so it also works on networks that drop
+    DNS over UDP.
   - `askpass.sh`: lets git read the push token from the environment of a single
     command.
   - the project templates.
@@ -189,7 +229,7 @@ Every sandbox also gets the following:
 - a read-only root filesystem;
 - `CapDrop: ALL` and `no-new-privileges`;
 - no devices and no extra hosts;
-- network `none`, or the egress network if the project allows it;
+- network `none`, or the project's own network if the project allows it;
 - one bind mount: its own project directory at `/workspace`.
 
 The Docker socket is never mounted into a sandbox, and neither is any other
@@ -217,13 +257,9 @@ sandbox. The files on `/workspace` are kept.
 - **Project cap.** A workspace can hold at most 50 projects. A user's quota
   `max_code_projects` changes the cap for workspaces that user creates
   projects in.
-- **Firewall.** Networked sandboxes share the `virelo_egress` bridge with the
-  research services. That bridge has inter-container traffic disabled, and its
-  DNS goes only to the public resolvers. The Docker host's own ports are still
-  only as closed as the host firewall makes them, so block traffic from the
-  egress bridge to the host and to your LAN. One way is a `DOCKER-USER`
-  iptables rule that drops `virelo_egress` → RFC 1918, link-local and the host.
-  Do this if you enable `VIRELO_CODING_ALLOW_NETWORK`.
+- **Firewall.** No host firewall rules are needed for networked sandboxes:
+  they have no route out except the egress proxy (see
+  [Internet access](#internet-access)).
 - **Backups.** Include `$VIRELO_DATA_DIR/projects` in your backups. Deleting a
   project deletes its directory and its sandbox.
 - **Troubleshooting.**
@@ -238,9 +274,9 @@ sandbox. The files on `/workspace` are kept.
 | Threat | Mitigation |
 |---|---|
 | Code escaping its sandbox | gVisor user-space kernel; non-root; read-only rootfs; `CapDrop ALL`; `no-new-privileges`; no devices; CPU, memory, pids, disk, file size and time limits; sandboxd re-validates every spec. |
-| sandboxd compromised | It holds no Docker socket. The proxy lets it touch only `virelo-sbx-*` containers and bind-mount only project directories. It cannot pull images, create networks or volumes, or inspect other containers. |
-| One project reaching another | Separate containers, mounts and directories. No network by default. The egress bridge has inter-container traffic disabled (`enable_icc=false`). sandboxd refuses a project whose container is labelled with another workspace. |
-| Sandbox reaching Virelo's services | Sandboxes never join `backend`, `sandbox` or other internal networks. The DNS forwarder resolves only through public resolvers. |
+| sandboxd compromised | It holds no Docker socket. The proxy lets it touch only `virelo-sbx-*` containers and `virelo-sbx-net-*` networks, and bind-mount only project directories. It cannot pull images, create volumes, or inspect other containers. (The proxy filters paths, not request bodies, so the container and network settings themselves are checked by sandboxd: a compromised sandboxd is a serious incident.) |
+| One project reaching another | Separate containers, mounts and directories. No network by default. Each networked project has its own internal network; the proxy refuses every private and internal address, including the other project networks. sandboxd refuses a project whose container is labelled with another workspace. |
+| Sandbox reaching Virelo's services, the host or the LAN | Sandboxes never join `backend`, `sandbox` or other internal networks. A networked sandbox's network is internal and has no address on the host side, so the only thing it can reach is the egress proxy, which connects to public addresses only. Its DNS goes only to public resolvers. |
 | Path traversal | `check_path` in the API, and `vfs.py` in the sandbox: paths are resolved under `/workspace` symlinks that lead outside it are refused, `..` and `.git/` are refused, and a leading `/` means the project root. Arguments are passed as `--opt=value`, so a path cannot be read as an option. |
 | Git hooks and config tricks | Git runs with `core.hooksPath=/dev/null`, no credential helper, `protocol.allow=never` except `https`, and no redirects. Push runs in a separate container that mounts the project read-only and fetches from it. |
 | SSRF through clone URLs | Only `https://` URLs without credentials are accepted. IP literals, single-label names and `.local`/`.internal`/`.lan`/`.home.arpa` names are refused. The host is resolved inside the git container, every address must be public, and git is pinned to those addresses (`http.curloptResolve`), so DNS rebinding cannot redirect it. |
@@ -270,9 +306,10 @@ The audit row is written when the action is accepted, before it runs.
 
 ### Known limits
 
-- A networked sandbox can reach anything that the host firewall lets through
-  from the egress bridge, including the host's own ports and your LAN (see
-  *Firewall* above). Virelo does not add firewall rules itself.
+- A networked sandbox reaches the internet only through the proxy: programs
+  that ignore `HTTPS_PROXY`/`HTTP_PROXY` (raw sockets, `ssh`, `git@` remotes,
+  UDP other than DNS, Java without `-Dhttps.proxyHost`) have no connection.
+  Use `https://` remotes.
 - The `allowlist` command policy is not a sandbox boundary (see above).
 - Memory accounting is per sandbox (gVisor runs in one cgroup). A command that
   exhausts memory stops the whole sandbox, including an open terminal.
@@ -372,7 +409,9 @@ The live tests check:
 
 - gVisor, non-root and the read-only rootfs;
 - no network by default;
-- isolation between sandboxes and on the egress bridge;
+- isolation between sandboxes, and internet only through the egress proxy
+  (public addresses, plain `http://` and `https://`, no LAN, host, metadata
+  or loopback, no port 25, no internal DNS names);
 - memory, process, CPU, wall-clock, output, disk-quota, file-size and `/tmp`
   limits;
 - that sandboxd refuses escape attempts (privileged, host network, extra
