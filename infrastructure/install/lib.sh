@@ -168,6 +168,21 @@ auto_set() {
   env_set "${key}_AUTO" "$value"
 }
 
+# ------------------------------------------------------------------ client address
+# Is a Cloudflare tunnel (cloudflared) running on this host, as a service, a process or a container?
+cloudflared_running() {
+  pgrep -x cloudflared >/dev/null 2>&1 && return 0
+  { command -v systemctl >/dev/null && systemctl list-units --type=service --state=active --no-legend 2>/dev/null \
+      | grep -q cloudflared; } && return 0
+  command -v docker >/dev/null && docker ps --format '{{.Image}}' 2>/dev/null | grep -q 'cloudflare/cloudflared'
+}
+
+# The client-address source that fits this host: Cloudflare's header when every request comes through a
+# tunnel; otherwise X-Forwarded-For from the local reverse proxy (docs/cloudflare-tunnel.md#client-ip).
+client_ip_source_for_host() {
+  if cloudflared_running; then echo cloudflare; else echo x-forwarded-for; fi
+}
+
 # ------------------------------------------------------------------ compose
 # Released images (install.sh/update.sh --use-release) come from compose.release.yaml on top of compose.yaml.
 release_mode() { [[ -n "$(env_get VIRELO_IMAGE_TAG)" ]]; }
