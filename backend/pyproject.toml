@@ -18,7 +18,7 @@ dependencies = [
   "anthropic==2.18.0",
   "google-genai==2.34.0",
   "mistralai==3.11.0",
-  "temporalio>=1.37,<1.38",
+  "temporalio>=1.37,<1.39",
   "redis>=8.2,<9",
   "argon2-cffi>=25.1",
   "pyotp>=2.12",
