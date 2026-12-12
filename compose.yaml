@@ -121,7 +121,7 @@ services:
     pids_limit: 64
 
   traefik:
-    image: traefik:v3.8.0
+    image: traefik:v3.8.1
     restart: unless-stopped
     depends_on: [socket-proxy]
     command:
