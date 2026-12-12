@@ -5,7 +5,7 @@ description = "Virelo: free, open-source, self-hosted autonomous AI operating sy
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "fastapi>=0.165,<0.166",
+  "fastapi>=0.165,<0.167",
   "uvicorn[standard]>=0.55,<0.56",
   "sqlalchemy[asyncio]>=2.1,<2.2",
   "alembic>=1.20,<1.21",
@@ -13,12 +13,12 @@ dependencies = [
   "pydantic>=2.14,<2.15",
   "pydantic-settings>=2.16,<2.17",
   "email-validator>=2.4",
-  "pydantic-ai-slim[openai,temporal,anthropic,google,mistral]>=2.78,<2.80",
+  "pydantic-ai-slim[openai,temporal,anthropic,google,mistral]>=2.78,<2.81",
   # Bring-your-own-key external providers (docs/EXTERNAL_PROVIDERS.md): only used when an administrator enables them.
   "anthropic==2.18.0",
   "google-genai==2.34.0",
   "mistralai==3.11.0",
-  "temporalio>=1.37,<1.38",
+  "temporalio>=1.37,<1.39",
   "redis>=8.2,<9",
   "argon2-cffi>=25.1",
   "pyotp>=2.12",
