@@ -213,7 +213,9 @@ def test_m2_flow(owner_db):  # noqa: F811  (fixture imported above)
 
     # --- admin: model registry and capacity
     models = {m["id"]: m for m in admin.get("/api/admin/models").json()}
-    assert models["bge-m3"]["status"] == "installed" and models["gpt-oss-20b"]["status"] == "installed"
+    assert models["bge-m3"]["status"] == "installed"
+    # Whichever chat model this install serves (gpt-oss-20b on a GPU, a small one on the CPU profile).
+    assert any(m["task"] == "chat" and m["status"] == "installed" for m in models.values()), models
     cap = admin.get("/api/admin/capacity").json()
     assert set(cap["queues"]) >= {"gpu1-media", "cpu-default", "downloads"}
     assert cap["disk"]["models_free_gb"] > 0
