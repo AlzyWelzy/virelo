@@ -28,13 +28,13 @@ key ([docs/EXTERNAL_PROVIDERS.md](docs/EXTERNAL_PROVIDERS.md)).
 | Service | Image (tag pinned in compose.yaml) | Upstream project | Licence |
 | --- | --- | --- | --- |
 | socket-proxy | `tecnativa/docker-socket-proxy:v0.5.0` | Tecnativa/docker-socket-proxy | Apache-2.0 (the image runs HAProxy, which is GPL-2.0-or-later with exceptions for its headers) |
-| traefik | `traefik:v3.8.0` | traefik/traefik | MIT |
+| traefik | `traefik:v3.8.1` | traefik/traefik | MIT |
 | postgres | `pgvector/pgvector:1.0.0-pg19-bookworm` | pgvector/pgvector, PostgreSQL | PostgreSQL License (both pgvector and PostgreSQL) |
 | valkey | `valkey/valkey:9.2-alpine` | valkey-io/valkey | BSD-3-Clause |
 | seaweedfs | `chrislusf/seaweedfs` (`SEAWEEDFS_VERSION`, default `4.56`) | seaweedfs/seaweedfs | Apache-2.0 |
 | temporal-schema, temporal-namespace | `temporalio/admin-tools:1.32.2` | temporalio/temporal, temporalio/cli | MIT |
 | temporal | `temporalio/server:1.32.2` | temporalio/temporal | MIT |
-| temporal-ui | `temporalio/ui:2.59.0` | temporalio/ui | MIT |
+| temporal-ui | `temporalio/ui:2.60.0` | temporalio/ui | MIT |
 | llm (GPU profile) | `vllm/vllm-openai` (`VLLM_VERSION`, default `v0.34.0`) | vllm-project/vllm | Apache-2.0 (see note on CUDA below) |
 | llm-cpu (CPU profile) | `ghcr.io/ggml-org/llama.cpp` (`LLAMACPP_VERSION`, default `server-b12973`) | ggml-org/llama.cpp | MIT |
 | embed, rerank (GPU profile); embed-cpu, rerank-cpu (CPU profile) | `ghcr.io/huggingface/text-embeddings-inference` (`TEI_GPU_VERSION`, chosen by the installer for the GPU's architecture, default `89-1.10.0`; `TEI_CPU_VERSION`, default `cpu-1.10.0`) | huggingface/text-embeddings-inference | Apache-2.0 (GPU image: see note on CUDA below) |

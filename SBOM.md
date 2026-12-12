@@ -30,7 +30,7 @@ done
 The same works for the third-party images in `compose.yaml`, for example:
 
 ```sh
-syft traefik:v3.8.0 -o cyclonedx-json=sbom/traefik.cdx.json
+syft traefik:v3.8.1 -o cyclonedx-json=sbom/traefik.cdx.json
 syft grafana/grafana:13.4.0 -o cyclonedx-json=sbom/grafana.cdx.json
 ```
 

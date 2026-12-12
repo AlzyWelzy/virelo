@@ -9,6 +9,28 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.6.1] - release candidate
+
+### Changed
+
+- PostgreSQL image `pgvector/pgvector:1.0.0-pg19-bookworm` (was 0.8.7). The `-bookworm` tag keeps the
+  C library existing databases were created with (glibc 2.36), so no index needs rebuilding; pgvector's
+  plain 1.0 tags moved to Debian trixie and would have caused a collation version mismatch. The extension's
+  catalog version is not updated, so a rollback to 0.6.0 keeps working. HNSW iterative index scans are now on
+  by default, which improves recall for Virelo's filtered vector searches.
+- Images: traefik v3.8.1, haproxy 3.4.8 (recovery proxy), tecnativa/docker-socket-proxy v0.5.0,
+  temporalio/ui 2.60.0, grafana 13.4.0, loki 3.7.11.
+- Libraries: fastapi 0.166, temporalio 1.38, pydantic-ai-slim 2.80, anthropic 2.18.0, huggingface-hub 2.7,
+  regex 2026.12.8, pypdf 7.3.1, boto3 1.44.23;
+  Next.js 16.5.1 and TypeScript 7.0.2 in the web and admin apps (`@types/node` stays on 22, matching the
+  `node:22-alpine` images).
+- CI uses the same commit-pinned GitHub Actions as releases (checkout, setup-node and upload-artifact v7,
+  setup-uv v10.4.2).
+
+### Fixed
+
+- The egress DNS relay closes its UDP socket when it cannot also listen on TCP (seen as a flaky unit test).
+
 ## [0.6.0] - 2026-12-12
 
 ### Changed
