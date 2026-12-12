@@ -200,6 +200,11 @@ again if they were removed).
   downloads and the restart, because two Docker networks changed
   (docs/security.md#egress-proxy). Data and volumes are kept. Expect a few
   minutes more downtime than a usual update.
+- **Disk space.** A release update downloads several GB of images (about
+  30 GB with the GPU images). `update.sh` warns first when the data disk is
+  85% full, and afterwards removes the images of releases older than the one
+  a rollback would use. At 90% Virelo pauses new jobs until the disk is under
+  85% again.
 - **Changing settings is not an update.** After editing `virelo.env` or
   `llm.env`, run `./infrastructure/install/stack.sh up` (or restart the one
   service, such as `stack.sh restart llm`).
