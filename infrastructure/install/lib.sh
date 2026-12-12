@@ -205,7 +205,7 @@ prune_old_release_images() { # prune_old_release_images KEEP_TAG...
   local imgs n
   mapfile -t imgs < <(old_release_images "$@")
   (( ${#imgs[@]} )) || return 0
-  n=$(docker rmi "${imgs[@]}" 2>/dev/null | grep -c '^Untagged:' || true)
+  n=$(docker rmi "${imgs[@]}" 2>/dev/null | grep '^Untagged:' | grep -vc '@' || true)  # one line per tag, one per digest
   ok "removed $n image(s) of older releases (kept: $*)"
 }
 
