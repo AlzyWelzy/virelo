@@ -5,7 +5,8 @@ Run with:  infrastructure/tests/e2e.sh tests/e2e/test_coding.py
 
 Covers: project from a template (job), file tree/read/write, path traversal and symlink escapes, commands in
 the sandbox (non-root, read-only root, no network, no Docker socket), git status/diff/commit/branch/log, trust
-settings (command policy, network needs the administrator), the terminal WebSocket (and its Origin check),
+settings (command policy, network needs the administrator), internet only through the egress proxy (when the
+administrator allows it), the terminal WebSocket (and its Origin check),
 viewers being read-only, cross-workspace isolation (404 everywhere), conversation attachment, audit records,
 GitHub being off by default, and deletion. `test_coder_agent` asks the chat agent to use the coder specialist
 (needs the language model).
@@ -237,6 +238,42 @@ def test_trust_settings(setup):
         alice.patch(f"/api/code/projects/{pid}", json={"settings": {"network": False}})
     else:
         assert r.status_code == 400 and "administrator" in r.json()["detail"]
+
+
+INTERNET_PROBE = r"""python3 - <<'EOF'
+import os, socket, urllib.request
+print("PROXY", os.environ.get("HTTPS_PROXY", "-"))
+try:
+    socket.create_connection(("1.1.1.1", 443), 3)
+    print("DIRECT-CONNECTED")
+except OSError:
+    print("direct blocked")
+print("HTTPS", urllib.request.urlopen("https://example.com/", timeout=30).status)
+print("HTTP", urllib.request.urlopen("http://example.com/", timeout=30).status)
+for url in ("https://192.168.1.1/", "http://169.254.169.254/", "http://postgres:5432/"):
+    try:
+        urllib.request.urlopen(url, timeout=15)
+        print("REACHED", url)
+    except Exception as e:
+        print("refused", url, str(e)[:50])
+EOF"""
+
+
+def test_internet_only_through_the_egress_proxy(setup):
+    """A project with internet access reaches public sites through the egress proxy, and nothing else."""
+    alice, pid = setup["alice"], setup["pid"]
+    if not alice.get("/api/code/config").json()["network_allowed"]:
+        pytest.skip("VIRELO_CODING_ALLOW_NETWORK is off")
+    assert alice.patch(f"/api/code/projects/{pid}", json={"settings": {"network": True}}).status_code == 200
+    try:
+        res = run(alice, pid, INTERNET_PROBE, timeout_s=180)
+        out = res["stdout"] + res["stderr"]
+        assert "PROXY http://10.253." in out, out  # the proxy on the project's own network
+        assert "direct blocked" in out and "DIRECT-CONNECTED" not in out, out
+        assert "HTTPS 200" in out and "HTTP 200" in out, out
+        assert "REACHED" not in out and out.count("\nrefused ") + out.startswith("refused ") == 3, out
+    finally:
+        alice.patch(f"/api/code/projects/{pid}", json={"settings": {"network": False}})
 
 
 def test_terminal(setup):
