@@ -9,7 +9,7 @@ version they lead to.
 
 ## [Unreleased]
 
-## [0.6.1] - release candidate
+## [0.6.1] - 2026-12-13
 
 ### Changed
 
@@ -30,6 +30,8 @@ version they lead to.
 ### Fixed
 
 - The egress DNS relay closes its UDP socket when it cannot also listen on TCP (seen as a flaky unit test).
+- `test_m2_flow.py` checks for the install's own chat model instead of `gpt-oss-20b`, so it passes on the CPU
+  profile too.
 
 ## [0.6.0] - 2026-12-12
 
