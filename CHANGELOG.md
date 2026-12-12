@@ -9,6 +9,12 @@ version they lead to.
 
 ## [Unreleased]
 
+### Changed
+
+- `update.sh` removes the images of releases older than the one a rollback would use, and warns before
+  downloading when the data disk is already 85% full. On the reference server, updating to 0.5.0 left the 0.1.0
+  images behind and pushed the disk past 90%, which pauses new jobs.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

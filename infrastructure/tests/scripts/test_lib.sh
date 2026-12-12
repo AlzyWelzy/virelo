@@ -179,4 +179,18 @@ JSON
 unset -f compose compose_profiles env_get docker changed_networks
 source "$(dirname "$0")/../../install/lib.sh"; set +e
 
+# old_release_images: release images other than the kept tags; local builds, other repositories and look-alike
+# registries are left alone.
+docker() {
+  [[ $1 == images ]] && printf '%s\n' ghcr.io/alzywelzy/virelo-backend:0.1.0 ghcr.io/alzywelzy/virelo-backend:0.4.0 \
+    ghcr.io/alzywelzy/virelo-backend:0.5.0 ghcr.io/alzywelzy/virelo-comfyui:0.4.0 ghcr.io/alzywelzy/virelo-web:0.5.0-rc.2 \
+    virelo/backend:local ghcrXio/alzywelzy/virelo-backend:0.1.0 postgres:19 ghcr.io/alzywelzy/other:0.1.0
+}
+env_get() { echo ""; }
+t_eq "ghcr.io/alzywelzy/virelo-backend:0.1.0 ghcr.io/alzywelzy/virelo-web:0.5.0-rc.2" \
+  "$(old_release_images 0.5.0 0.4.0 | tr '\n' ' ' | sed 's/ $//')" "old_release_images keeps the running and rollback releases"
+t_eq "" "$(old_release_images 0.1.0 0.4.0 0.5.0 0.5.0-rc.2)" "nothing to remove when every tag is kept"
+unset -f docker env_get
+source "$(dirname "$0")/../../install/lib.sh"; set +e
+
 t_done

@@ -164,6 +164,7 @@ if [[ -f /etc/systemd/system/virelo-backup.timer && ! -f /etc/systemd/system/vir
 fi
 CPU_ONLY=0; [[ $(env_get VIRELO_PROFILES) == *cpu* ]] && CPU_ONLY=1
 
+disk_preflight
 prepare_images --pull-base
 # Before anything starts (model downloads start the egress proxy): networks whose settings changed.
 migrate_networks
@@ -179,4 +180,6 @@ if ! as_user "$VIRELO_ROOT/doctor.sh"; then
   warn "doctor reported problems. If only llm is still starting, wait a few minutes and run ./doctor.sh again."
   print_rollback
 fi
+# Keep this release's images and the ones a rollback would use; older releases only take disk space.
+if release_mode && [[ -n $BEFORE_TAG ]]; then prune_old_release_images "$(env_get VIRELO_IMAGE_TAG)" "$BEFORE_TAG"; fi
 CHANGED=0

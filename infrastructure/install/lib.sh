@@ -188,6 +188,37 @@ compose_profiles() { # compose_profiles "gpu,cpu" ARGS...: docker compose with e
 
 compose() { compose_profiles "$(env_get VIRELO_PROFILES)" "$@"; }
 
+# Release images of versions other than the ones to keep (the running one and the one a rollback would use).
+# Each update otherwise leaves the previous-but-one release behind (about 30 GB with the GPU images) until the
+# disk passes the level at which new jobs pause. Images in use are left alone (docker rmi refuses them).
+old_release_images() { # old_release_images KEEP_TAG...
+  local reg tag keep img
+  reg=$(env_get VIRELO_IMAGE_REGISTRY); reg=$(tr "[:upper:]" "[:lower:]" <<<"${reg:-ghcr.io/alzywelzy}")
+  while read -r img; do
+    tag=${img##*:}
+    for keep in "$@"; do [[ -n $keep && $tag == "$keep" ]] && continue 2; done
+    echo "$img"
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^${reg//./\\.}/virelo-[a-z0-9-]+:[^:]+$")
+}
+
+prune_old_release_images() { # prune_old_release_images KEEP_TAG...
+  local imgs n
+  mapfile -t imgs < <(old_release_images "$@")
+  (( ${#imgs[@]} )) || return 0
+  n=$(docker rmi "${imgs[@]}" 2>/dev/null | grep -c '^Untagged:' || true)
+  ok "removed $n image(s) of older releases (kept: $*)"
+}
+
+# Warn before downloading new images when the disk is already near the level at which new jobs pause.
+disk_preflight() {
+  local pct resume
+  pct=$(df --output=pcent "$VIRELO_DATA_DIR" 2>/dev/null | tail -1 | tr -dc 0-9)
+  resume=$(env_get VIRELO_OPS_DISK_RESUME_PCT); resume=${resume:-85}
+  [[ -n $pct ]] && (( pct >= resume )) || return 0
+  warn "The data disk is ${pct}% full. New images need several GB, and at 90% Virelo pauses new jobs."
+  warn "Free space first if you can: sudo docker builder prune -af (build cache), sudo docker image prune -a (unused images)."
+}
+
 # Docker Compose does not recreate a network whose settings changed while containers use it ("config has
 # changed but it is still used ... not recreated"), and then cannot attach new containers to it. 0.5.0 made
 # `backend` internal and gave `outbound` a fixed subnet, so an update would stop half-way. Before starting
