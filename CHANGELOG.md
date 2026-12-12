@@ -20,7 +20,8 @@ version they lead to.
   by default, which improves recall for Virelo's filtered vector searches.
 - Images: traefik v3.8.1, haproxy 3.4.8 (recovery proxy), tecnativa/docker-socket-proxy v0.5.0,
   temporalio/ui 2.60.0, grafana 13.4.0, loki 3.7.11.
-- Libraries: anthropic 2.18.0, pydantic-ai-slim 2.79, regex 2026.12.8, pypdf 7.3.1, boto3 1.44.23;
+- Libraries: fastapi 0.166, temporalio 1.38, pydantic-ai-slim 2.80, anthropic 2.18.0, huggingface-hub 2.7,
+  regex 2026.12.8, pypdf 7.3.1, boto3 1.44.23;
   Next.js 16.5.1 and TypeScript 7.0.2 in the web and admin apps (`@types/node` stays on 22, matching the
   `node:22-alpine` images).
 - CI uses the same commit-pinned GitHub Actions as releases (checkout, setup-node and upload-artifact v7,
