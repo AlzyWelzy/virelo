@@ -36,9 +36,11 @@ x-backend: &backend
     # through the egress proxy below, which cannot reach internal services (docs/security.md#egress-proxy).
     VIRELO_EGRESS_PROXY: egress:3128
     # Libraries that make their own https connections (the model downloader, mail APIs) go through the egress
-    # proxy too; it only lets them reach the infrastructure hosts (VIRELO_EGRESS_INFRA_HOSTS).
+    # proxy too; it only lets them reach the infrastructure hosts (VIRELO_EGRESS_INFRA_HOSTS). NO_PROXY must name
+    # every service (tests/unit/test_compose_no_proxy.py checks): a client that honours the proxy variables (the
+    # websockets library does, even for ws://) would otherwise send internal traffic to the proxy, which refuses it.
     HTTPS_PROXY: http://egress:3128
-    NO_PROXY: localhost,127.0.0.1,api,gateway,worker,web,admin,postgres,valkey,seaweedfs,temporal,llm,llm-cpu,coder,comfyui,speech,rerank-cpu,searxng,browser,sandboxd,recovery,loki,tempo,prometheus,grafana,egress
+    NO_PROXY: localhost,127.0.0.1,admin,alloy,api,browser,coder,comfyui,dcgm-exporter,egress,embed,embed-cpu,gateway,grafana,llm,llm-cpu,loki,migrate,node-exporter,postgres,prometheus,recovery,recovery-proxy,rerank,rerank-cpu,sandbox-socket-proxy,sandboxd,searxng,seaweedfs,socket-proxy,speech,tempo,temporal,temporal-ui,traefik,valkey,web,worker
     VIRELO_MODELS_DIR: /models
     HF_HOME: /models/hf
     # Tracing to the local Grafana Tempo only (docs/OPERATIONS_AUTOMATION.md). false = off.
