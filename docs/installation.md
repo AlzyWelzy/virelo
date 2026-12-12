@@ -175,6 +175,8 @@ database owner credentials. Keys you may want to edit (then run
 | `VIRELO_PUBLIC_URL` | `http://localhost:8080` | Set by `--public-url` |
 | `VIRELO_HTTP_PORT` | `8080` | Port Traefik listens on, on 127.0.0.1 only |
 | `VIRELO_SIGNUP_MODE` | `approval` | Default sign-up mode; the admin console setting overrides it |
+| `VIRELO_CLIENT_IP_SOURCE` | chosen by the installer | `cloudflare`, `x-forwarded-for` or `direct`: where visitors' addresses come from ([cloudflare-tunnel.md](cloudflare-tunnel.md#client-ip)) |
+| `VIRELO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,172.16.0.0/12` | Proxies skipped in `X-Forwarded-For` |
 | `VIRELO_PROFILES` | `gpu` or `cpu` | Which inference profile runs |
 | `VIRELO_LLM_GPU` | `0` (unset) | GPU index for vLLM |
 

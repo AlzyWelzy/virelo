@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 import uuid
 from dataclasses import dataclass
@@ -54,12 +55,48 @@ async def lock_second_factors(s, user_id) -> None:
     await xact_lock(s, f"second-factors:{user_id}")
 
 
+def _ip(value: str | None) -> str | None:
+    """The address in a header value, or None if it is not one (never a client-chosen string)."""
+    if not value:
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+@lru_cache(maxsize=8)
+def _trusted(spec: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    return tuple(ipaddress.ip_network(x.strip(), strict=False) for x in spec.split(",") if x.strip())
+
+
+def forwarded_client(
+    chain: list[str], trusted: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+) -> str | None:
+    """The right-most X-Forwarded-For address that is not a trusted proxy. Everything left of it may be forged
+    by the client; each trusted proxy appends the address it saw. An entry that is not an address stops the walk
+    at the last proxy."""
+    last = None
+    for entry in reversed(chain):
+        ip = _ip(entry)
+        if ip is None:
+            return last
+        last = ip
+        if not any(ipaddress.ip_address(ip) in n for n in trusted):
+            return ip
+    return last
+
+
 def client_ip(request: Request) -> str:
-    return (
-        request.headers.get("cf-connecting-ip")
-        or request.headers.get("x-real-ip")
-        or (request.client.host if request.client else "")
-    )
+    """The visitor's address, from the source the operator configured (VIRELO_CLIENT_IP_SOURCE)."""
+    s = get_settings()
+    peer = request.client.host if request.client else ""
+    if s.client_ip_source == "cloudflare":
+        return _ip(request.headers.get("cf-connecting-ip")) or _ip(request.headers.get("x-real-ip")) or peer
+    chain = [x for v in request.headers.getlist("x-forwarded-for") for x in v.split(",") if x.strip()]
+    if s.client_ip_source == "direct":
+        return (_ip(chain[-1]) if chain else None) or peer
+    return forwarded_client(chain, _trusted(s.trusted_proxies)) or peer
 
 
 @lru_cache
