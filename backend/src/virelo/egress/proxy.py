@@ -475,7 +475,11 @@ async def serve_dns(
     routes = upstream if isinstance(upstream, DnsRoutes) else DnsRoutes((parse_target(upstream),))
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(lambda: DnsRelay(routes), local_addr=(host, port))
-    server = await asyncio.start_server(lambda r, w: _dns_tcp(routes, r, w), host, port)
+    try:
+        server = await asyncio.start_server(lambda r, w: _dns_tcp(routes, r, w), host, port)
+    except OSError:
+        transport.close()
+        raise
     return transport, server  # type: ignore[return-value]
 
 

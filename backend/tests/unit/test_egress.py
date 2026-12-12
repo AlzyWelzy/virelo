@@ -280,21 +280,31 @@ async def test_dns_relay_forwards_udp_and_tcp():
         def datagram_received(self, data, addr):
             self.t.sendto(b"answer:" + data, addr)
 
-    ut, _ = await loop.create_datagram_endpoint(Upstream, local_addr=("127.0.0.1", 0))
-    uport = ut.get_extra_info("sockname")[1]
-
     async def tcp_up(r, w):
         w.write(b"tcp:" + await r.read(100))
         await w.drain()
         w.close()
 
-    tserver = await asyncio.start_server(tcp_up, "127.0.0.1", uport)
-    # The relay listens on one port for both; pick a free one.
-    probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-    lport = probe.sockets[0].getsockname()[1]
-    probe.close()
-    await probe.wait_closed()
-    transport, server = await serve_dns(f"127.0.0.1:{lport}", f"127.0.0.1:{uport}")
+    # The upstream and the relay each need one port for both UDP and TCP; a port free for one protocol can be
+    # taken for the other (or taken again between probing and binding), so try a few.
+    for _ in range(20):
+        ut, _ = await loop.create_datagram_endpoint(Upstream, local_addr=("127.0.0.1", 0))
+        uport = ut.get_extra_info("sockname")[1]
+        try:
+            tserver = await asyncio.start_server(tcp_up, "127.0.0.1", uport)
+            break
+        except OSError:
+            ut.close()
+    for _ in range(20):
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        lport = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        try:
+            transport, server = await serve_dns(f"127.0.0.1:{lport}", f"127.0.0.1:{uport}")
+            break
+        except OSError:
+            continue
     try:
         got: asyncio.Future = loop.create_future()
 
