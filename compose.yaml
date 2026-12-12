@@ -58,7 +58,7 @@ x-backend: &backend
 services:
   # ---------------------------------------------------------------- edge
   socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.4.2
+    image: tecnativa/docker-socket-proxy:v0.5.0
     restart: unless-stopped
     environment: { CONTAINERS: 1, NETWORKS: 1, SERVICES: 0, TASKS: 0, POST: 0 }
     volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
