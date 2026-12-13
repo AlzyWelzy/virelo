@@ -37,11 +37,38 @@ systemctl disable --now virelo-backup.timer virelo-backup-verify.timer 2>/dev/nu
 rm -f /etc/systemd/system/virelo.service /etc/systemd/system/virelo-backup{,-verify}.{service,timer}
 systemctl daemon-reload
 if [[ -r $VIRELO_ENV_FILE ]]; then
-  down_args=(--remove-orphans); (( IMAGES )) && down_args+=(--rmi all)
   # Both hardware profiles, so containers left from a CPU <-> GPU switch go too.
-  compose_profiles "$(env_get VIRELO_PROFILES),gpu,cpu" down "${down_args[@]}" || warn "compose down reported errors"
+  compose_profiles "$(env_get VIRELO_PROFILES),gpu,cpu" down --remove-orphans || warn "compose down reported errors"
 fi
 ok "Containers and boot service removed"
+
+# The images of every profile, read from the configuration or, when an earlier --purge-data deleted it, from the
+# compose file's defaults; plus every Virelo release image, since the configuration names only the current
+# release and an update keeps the previous one for a rollback.
+virelo_images() {
+  local reg=""
+  if [[ -r $VIRELO_ENV_FILE ]]; then
+    compose_profiles gpu,cpu,autocomplete config --images 2>/dev/null
+    reg=$(env_get VIRELO_IMAGE_REGISTRY)
+  else
+    VIRELO_SESSION_SECRET=unused docker compose --project-directory "$VIRELO_ROOT" -f "$VIRELO_ROOT/compose.yaml" \
+      --profile gpu --profile cpu --profile autocomplete --env-file /dev/null config --images 2>/dev/null
+  fi
+  reg=$(tr "[:upper:]" "[:lower:]" <<<"${reg:-ghcr.io/alzywelzy}")
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^${reg//./\\.}/virelo-[a-z0-9-]+:[^:]+$"
+}
+if (( IMAGES )); then
+  step "Removing images"
+  removed=0; kept=()
+  # name:tag@digest (pinned by digest) is removed as name@digest.
+  mapfile -t imgs < <(virelo_images | sed -E 's/^([^@]+):[^:@/]+@/\1@/' | sort -u)
+  for img in "${imgs[@]}"; do
+    docker image inspect "$img" >/dev/null 2>&1 || continue
+    if docker rmi "$img" >/dev/null 2>&1; then removed=$((removed + 1)); else kept+=("$img"); fi
+  done
+  ok "Removed $removed image(s)"
+  (( ${#kept[@]} == 0 )) || warn "Kept, in use by other containers: ${kept[*]}"
+fi
 
 if (( PURGE )); then
   step "Deleting data"
@@ -62,6 +89,6 @@ if (( PURGE )); then
     fi
   fi
   ok "Data deleted"
-else
+elif [[ -d $VIRELO_DATA_DIR ]]; then
   info "Data kept in $VIRELO_DATA_DIR. Reinstall with: sudo ./install.sh"
 fi
