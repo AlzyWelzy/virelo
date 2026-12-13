@@ -44,7 +44,8 @@ export function CodeEditor({ path, value, language, readOnly, line, onChange, on
   /** Reveal this line when it changes (search results). */
   line?: number;
   onChange: (v: string) => void;
-  onSave: () => void;
+  /** Ctrl+S / ⌘S, with the editor's current text (React state may not have caught up with the last keystrokes). */
+  onSave: (content: string) => void;
 }) {
   const dark = useDarkMode();
   const save = useRef(onSave);
@@ -53,7 +54,7 @@ export function CodeEditor({ path, value, language, readOnly, line, onChange, on
 
   const onMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current(editor.getValue()));
   };
 
   useEffect(() => {
