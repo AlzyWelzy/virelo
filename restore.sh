@@ -187,6 +187,9 @@ if [[ $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) != "$OLD_PROFILES" && -
   [[ -z $LLM_AUTO ]] || env_set VIRELO_LLM_GPU_MEMORY_AUTO "$LLM_AUTO"   # it goes with this llm.env
   warn "The backup is from a $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) installation; kept this machine's llm.env (the backup's is llm.env.from-backup)"
 fi
+# rsync keeps the snapshot's file times, older than the running containers: mark the restored configuration as
+# changed, or `stack.sh up` would not restart the services that mount it and are not stopped here (llm, ...).
+find "$VIRELO_DATA_DIR/config" -type f -exec touch {} +
 chown root:docker "$VIRELO_ENV_FILE"; chmod 640 "$VIRELO_ENV_FILE"
 chown root:10001 "$VIRELO_SECRETS_DIR"; chmod 750 "$VIRELO_SECRETS_DIR"
 ok "config, secrets, objects"

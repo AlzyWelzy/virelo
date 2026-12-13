@@ -36,6 +36,19 @@ awk -v f="$f" 'BEGIN{exit !(f*26 >= 19.5 && (1-f)*26 >= 3.5)}'; t_ok "26 GB: LLM
 t_eq "0.64 1 ok" "$(vram_plan 23034 1 0)" "unknown model need: plain budget"
 # With the autocomplete model (two GPUs): it runs on the media GPU; the chat model keeps GPU 0.
 t_eq "0.90 11 ok" "$(vram_plan 23034 2 19.5 3.0)" "two GPUs + autocomplete: on the media GPU, ComfyUI keeps 3 GB more free"
+
+# llm_env_gpu_default GPUS TOTAL_MIB: the llm.env a new GPU install writes
+d=$(llm_env_gpu_default 2 23034)
+t_contains "VIRELO_LLM_MAX_LEN=65536" "$d" "two 24 GB GPUs: 64k context"
+t_eq "" "$(grep -- --enforce-eager <<<"$d")" "two GPUs: CUDA graphs on"
+d=$(llm_env_gpu_default 1 23034)
+t_contains "VIRELO_LLM_MAX_LEN=16384" "$d" "one L4 (22.5 GiB): 16k context"
+t_contains "VIRELO_LLM_VRAM_GB=16" "$d" "one L4: needs 16 GB"
+t_contains "--max-num-seqs 16 --enforce-eager\"" "$d" "one L4: no CUDA graphs, 16 requests at once"
+t_eq "0.74 1 tight" "$(vram_plan 23034 1 16)" "one L4 with the compact settings: 0.74 (measured to work)"
+t_contains "VIRELO_LLM_MAX_LEN=16384" "$(llm_env_gpu_default 1 24564)" "one RTX 4090 (24 GiB): 16k context"
+t_contains "VIRELO_LLM_MAX_LEN=65536" "$(llm_env_gpu_default 1 32607)" "one 32 GB GPU: 64k context"
+t_contains "VIRELO_LLM_MAX_LEN=65536" "$(llm_env_gpu_default 1 46068)" "one 48 GB GPU: 64k context"
 t_eq "0.90 12 ok" "$(vram_plan 81559 2 19.5 3.5)" "autocomplete needing 3.5 GB: 4 GB more"
 
 # apply_gpu_settings with a fake nvidia-smi

@@ -120,15 +120,19 @@ if docker compose version >/dev/null 2>&1; then
   for k in POSTGRES_PASSWORD VIRELO_DB_APP_PASSWORD SEAWEEDFS_SECRET_KEY GRAFANA_ADMIN_PASSWORD VIRELO_SESSION_SECRET; do env_set "$k" x; done
   env_set VIRELO_PROFILES cpu
   inactive=$(inactive_profile_services | tr '\n' ' ')
-  for svc in llm embed rerank comfyui speech dcgm-exporter; do t_contains " $svc " " $inactive" "cpu mode: $svc is inactive"; done
+  for svc in llm embed rerank comfyui speech dcgm-exporter coder; do t_contains " $svc " " $inactive" "cpu mode: $svc is inactive"; done
   t_eq yes "$([[ " $inactive" != *" llm-cpu "* && " $inactive" != *" api "* ]] && echo yes)" "cpu mode: llm-cpu and api stay"
+  env_set VIRELO_PROFILES gpu,autocomplete
+  inactive=$(inactive_profile_services | tr '\n' ' ')
+  t_eq "embed-cpu llm-cpu rerank-cpu " "$inactive" "gpu mode with autocomplete: the cpu services are inactive"
+  # Autocomplete turned off (or one GPU left): coder goes too. `autocomplete` alone is not a valid project.
   env_set VIRELO_PROFILES gpu
   inactive=$(inactive_profile_services | tr '\n' ' ')
-  t_eq "embed-cpu llm-cpu rerank-cpu " "$inactive" "gpu mode: the cpu services are inactive"
+  t_eq "coder embed-cpu llm-cpu rerank-cpu " "$inactive" "gpu mode without autocomplete: coder and the cpu services are inactive"
   # comm needs byte order; en_US sorts sandboxd before sandbox-image. Same answer, and no sort-order warnings.
   if locale -a 2>/dev/null | grep -qiE '^en_US\.utf-?8$'; then
-    t_eq "embed-cpu llm-cpu rerank-cpu " "$(LC_ALL=en_US.UTF-8 inactive_profile_services 2>/dev/null | tr '\n' ' ')" \
-      "gpu mode, en_US locale: the cpu services are inactive"
+    t_eq "coder embed-cpu llm-cpu rerank-cpu " "$(LC_ALL=en_US.UTF-8 inactive_profile_services 2>/dev/null | tr '\n' ' ')" \
+      "gpu mode, en_US locale: the inactive services"
     t_eq "" "$(LC_ALL=en_US.UTF-8 inactive_profile_services 2>&1 >/dev/null)" "en_US locale: comm sees sorted input"
   else
     t_skip "no en_US.UTF-8 locale: locale sort-order test"
