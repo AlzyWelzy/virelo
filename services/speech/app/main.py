@@ -88,7 +88,7 @@ async def lifespan(_: FastAPI):
     qwen.shutdown()
 
 
-app = FastAPI(title="Virelo speech", version="0.6.2", lifespan=lifespan, docs_url="/docs", redoc_url=None)
+app = FastAPI(title="Virelo speech", version="0.6.3", lifespan=lifespan, docs_url="/docs", redoc_url=None)
 
 
 class BodyTooLarge(Exception):

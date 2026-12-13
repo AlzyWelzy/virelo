@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.6.3] - release candidate
+
 ### Changed
 
 - One GPU of about 24 GB (L4, RTX 4090): a new install writes compact language-model settings (16k context,
