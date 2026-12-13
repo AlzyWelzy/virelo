@@ -9,6 +9,20 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- Coding IDE: Ctrl+S / ⌘S saves the text the editor shows. Pressed right after typing, it could save the file
+  without the last keystrokes and leave the tab marked unsaved.
+- Video editor: a file added to the timeline while another was still loading could stay unloaded (its clip
+  showed "missing file" and its length was guessed) until the timeline changed again. A clip whose file is still
+  loading now says "loading".
+
+### Added
+
+- `infrastructure/tests/browser/run.sh`: browser checks of the coding IDE (open, edit, save, run, changes,
+  commit, history, terminal) and the video editor (clips, trim, crossfade, reorder, music, text, save, reload,
+  draft render), at 1440 and 390 px, against the running stack.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed
