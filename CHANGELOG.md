@@ -22,6 +22,9 @@ version they lead to.
   image list from was gone), and never removed the previous release's images kept for a rollback. It now reads
   the list from the configuration, or from the compose file's defaults when that is gone, adds every Virelo
   release image, and removes them before any data is deleted.
+- `update.sh`: when git fails while fetching or checking out, the message says git runs as the checkout's owner
+  and how to fix files that `sudo git ...` left owned by root (`sudo chown -R USER: CHECKOUT`). Before, the
+  update stopped with only "error: cannot open '.git/FETCH_HEAD': Permission denied".
 
 ### Added
 
