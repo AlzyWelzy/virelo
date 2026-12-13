@@ -9,6 +9,17 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- CPU mode: llama.cpp ran one thread per CPU. Its threads wait for each other at every step, so any other busy
+  process stalled them all: on the reference server, chat fell to 0.2 tokens/s next to a 4-CPU load and an agent
+  run timed out after 45 minutes. It now uses half the CPUs (28 tokens/s under the same load; the agent test
+  passed in 90 seconds); `VIRELO_LLM_THREADS` in `llm.env` changes it.
+- Switching back to a mode used before (`install.sh --gpu` after `--cpu-only`, or the reverse) wrote a default
+  `llm.env` for it instead of using the one kept aside when leaving it (`llm.env.gpu.bak`, `llm.env.cpu.bak`), so
+  a changed model, context or thread count was silently dropped. The kept file is used again, and the installer
+  names the file it keeps instead of printing `llm.env.*.bak`.
+
 ## [0.6.3] - 2026-12-13
 
 ### Changed

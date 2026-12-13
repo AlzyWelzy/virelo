@@ -308,8 +308,14 @@ prepare_data_dirs() {
   # Switching between CPU and GPU mode: the other mode's llm.env is kept aside, not reused.
   local mode=gpu key=VIRELO_LLM_PATH; (( CPU_ONLY )) && { mode=cpu; key=VIRELO_LLM_GGUF; }
   if [[ -f $llm ]] && ! grep -qE "^$key=" "$llm"; then
-    mv "$llm" "$llm.$([[ $mode == cpu ]] && echo gpu || echo cpu).bak"
-    info "llm.env was for the other mode; kept it as $llm.*.bak and wrote a $mode default"
+    local aside; aside="$llm.$([[ $mode == cpu ]] && echo gpu || echo cpu).bak"
+    mv "$llm" "$aside"
+    info "llm.env was for the other mode; kept it as $aside"
+  fi
+  # Back to a mode used before: its llm.env (model, context, threads) comes back instead of a fresh default.
+  if [[ ! -f $llm && -f $llm.$mode.bak ]] && grep -qE "^$key=" "$llm.$mode.bak"; then
+    mv "$llm.$mode.bak" "$llm"
+    info "Using the $mode-mode llm.env kept from before ($llm.$mode.bak)"
   fi
   if [[ ! -f $llm ]]; then
     if (( CPU_ONLY )); then

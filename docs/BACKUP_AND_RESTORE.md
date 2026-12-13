@@ -291,8 +291,9 @@ Use this after a mistake or a bad update.
 uploaded files and settings. There is no way to restore only one user,
 workspace or conversation with the scripts.
 
-Status: the database part of the restore is exercised by `--verify`; a full
-`restore.sh` on a live installation is **not verified** yet
+Status: verified on the reference server (2026-12-13): a full `restore.sh latest`
+on the live installation (87 s; a change made after the backup was undone and
+everything else matched), and the live backup restored onto a new machine
 ([IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md)). Try it on a test
 machine before you need it.
 
