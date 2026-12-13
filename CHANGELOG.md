@@ -9,11 +9,42 @@ version they lead to.
 
 ## [Unreleased]
 
+### Changed
+
+- One GPU of about 24 GB (L4, RTX 4090): a new install writes compact language-model settings (16k context,
+  no CUDA graphs, at most 16 requests at once), so `gpt-oss-20b` fits next to embeddings, reranking, speech
+  and ComfyUI. With the previous default (64k context) the embedding models could not start and the stack
+  never became healthy. Existing `llm.env` files are not changed; the installer's warning now points to the
+  settings ([GPU_SETUP.md](docs/GPU_SETUP.md#one-gpu)).
+
 ### Fixed
 
+- `stack.sh up` and `install.sh` restarted services whose configuration files changed (such as `llm` after an
+  edit to `llm.env`) only when every service became healthy. On one GPU, lowering the language model's memory
+  share is what lets the embedding models start, so the change never took effect. The restart now also
+  happens when start-up fails, and start-up is tried once more.
+- Turning autocomplete off (or a machine left with one GPU) did not remove the `coder` container: it kept
+  running and holding GPU memory. `stack.sh up` now removes it, like the other inactive profile's containers.
+- The speech service tried each model once at start-up: a model that hit "CUDA out of memory" (on a GPU
+  shared with the language model, while that restarts) stayed unloaded and the service unhealthy until it was
+  restarted. It now tries again after 15 s, 30 s, 1, 2 and then every 5 minutes, each model on its own.
+- `restore.sh` on another machine copied the old machine's group IDs onto `/srv/virelo/config`: where the
+  `docker` group has another number, docker-group users could no longer read the configuration (`doctor.sh`
+  and `stack.sh` without sudo failed). The directory keeps this machine's owner and mode now.
+- `restore.sh` restored configuration files with their old file times, so services it does not stop (such as
+  `llm`) kept running with the previous `llm.env` after the restore. The restored files now count as changed.
+- `infrastructure/tests/durability.sh` restarted the worker with `compose up`, which could recreate the
+  database and Temporal as well. It now starts the same container again, and takes the test to run as an
+  argument.
 - `infrastructure/tests/browser/run.sh` exited with an error after every check had passed when run without
   root: removing the seed files that containers had written as root failed, and the installer library's `-e`
   turned that into the exit status. The run now counts only failed checks, and cleans up through a container.
+
+### Added
+
+- End-to-end tests: `test_media_retry.py` (a 4-image job whose worker is killed after the first image ends
+  with exactly four images and four images of usage; run through `durability.sh`) and `test_social_recover.py`
+  (the `virelo-social-recover` schedule settles posts whose scheduler was lost and leaves a waiting one alone).
 
 ## [0.6.2] - 2026-12-13
 

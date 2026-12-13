@@ -9,8 +9,7 @@
 source "$(dirname "$0")/lib.sh"
 case "${1:-}" in
   up)   shift; remove_inactive_profile_containers; migrate_networks
-        compose up -d --remove-orphans --wait --wait-timeout "${VIRELO_WAIT_TIMEOUT:-1200}" "$@"; rc=$?
-        restart_stale_mounts; exit $rc ;;
+        stack_up "${VIRELO_WAIT_TIMEOUT:-1200}" "$@" ;;
   down) shift; compose down "$@" ;;
   *)    compose "$@" ;;
 esac

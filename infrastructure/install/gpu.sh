@@ -82,6 +82,31 @@ vram_plan() {
     }'
 }
 
+# llm_env_gpu_default GPU_COUNT TOTAL_MIB: the llm.env a new GPU-mode install starts with. On one GPU where the
+# default (64k context, ~19.5 GB) does not fit next to embeddings, reranking, speech and ComfyUI (24 GB cards:
+# L4, RTX 4090), a compact one: 16k context, no CUDA graphs, at most 16 requests at once. Measured on one L4:
+# 16,384 tokens of context with 23.5k tokens of KV cache next to every other service, where the default left
+# the embedding models unable to start (docs/GPU_SETUP.md#one-gpu).
+llm_env_gpu_default() {
+  local gpus=$1 total=$2 len=65536 vram=19.5 extra="" note="fits one 24 GB GPU with long context" status
+  if (( gpus == 1 )); then
+    read -r _ _ status <<<"$(vram_plan "$total" 1 19.5 0)"
+    if [[ $status != ok ]]; then
+      len=16384 vram=16 extra=" --max-num-seqs 16 --enforce-eager"
+      note="compact settings for one GPU shared with the media services (docs/GPU_SETUP.md#one-gpu)"
+    fi
+  fi
+  cat <<LLM
+# GPU mode: vLLM. Default model: gpt-oss-20b (Apache-2.0), $note.
+VIRELO_LLM_PATH=/models/openai/gpt-oss-20b
+VIRELO_LLM_MAX_LEN=$len
+# VRAM the model needs at this context length (GB): the installer sizes VIRELO_LLM_GPU_MEMORY from it.
+VIRELO_LLM_VRAM_GB=$vram
+VIRELO_LLM_GPU_MEMORY=0.90
+VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss$extra"
+LLM
+}
+
 # The VRAM the configured language model needs (GB), from llm.env, or 0 when unknown.
 llm_need_gb() { # llm_need_gb LLM_ENV
   local v; v=$(kv_get "$1" VIRELO_LLM_VRAM_GB)
@@ -133,7 +158,7 @@ apply_gpu_settings() { # apply_gpu_settings LLM_ENV
     tight)
       warn "One ${gb} GB GPU: the language model needs ~${need} GB, so it gets $frac of the GPU and image/video generation and speech share the rest. They will be slow or fail with out-of-memory errors. A second GPU (VIRELO_MEDIA_GPU) or a smaller model in llm.env avoids this." ;;
     too-small)
-      warn "One ${gb} GB GPU is too small for the language model (~${need} GB) next to the embedding models. Choose a smaller model or a lower VIRELO_LLM_MAX_LEN in $llm_env, or add a GPU." ;;
+      warn "One ${gb} GB GPU is too small for the language model (~${need} GB) next to the embedding models. Use the one-GPU settings in docs/GPU_SETUP.md#one-gpu (16k context) in $llm_env, a smaller model, or add a GPU." ;;
   esac
 }
 

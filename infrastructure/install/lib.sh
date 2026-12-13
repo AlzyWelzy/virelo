@@ -293,12 +293,26 @@ stale_mount_services() {
     | (.value.volumes // [])[] | select(.type == "bind") | [$s, .source] | @tsv')
 }
 
-restart_stale_mounts() {
+restart_stale_mounts() { # returns 1 when nothing needed a restart
   local stale
   mapfile -t stale < <(stale_mount_services)
-  (( ${#stale[@]} )) || return 0
+  (( ${#stale[@]} )) || return 1
   info "Restarting to load changed configuration files: ${stale[*]}"
   compose restart "${stale[@]}" >/dev/null || warn "restarting ${stale[*]} failed: ./infrastructure/install/stack.sh restart ${stale[*]}"
+}
+
+# stack_up TIMEOUT [compose up args]: start everything and wait until healthy, then restart services whose
+# mounted configuration changed. When start-up fails, those restarts still happen, and start-up is tried once
+# more: a service still running with old settings can be the reason another one failed. On one GPU, a lower
+# VIRELO_LLM_GPU_MEMORY in llm.env frees the memory the embedding models need, but only once llm restarts.
+stack_up() {
+  local timeout=$1 rc=0; shift
+  compose up -d --remove-orphans --wait --wait-timeout "$timeout" "$@" || rc=$?
+  if restart_stale_mounts && (( rc )); then
+    info "Starting again with the reloaded configuration"
+    rc=0; compose up -d --remove-orphans --wait --wait-timeout "$timeout" "$@" || rc=$?
+  fi
+  return "$rc"
 }
 
 # Compose profiles. Of the hardware profiles (gpu, cpu) exactly one is active (VIRELO_PROFILES); autocomplete
@@ -311,16 +325,15 @@ coder_env_file() { echo "$VIRELO_DATA_DIR/config/coder.env"; }
 autocomplete_on() { [[ ",$(env_get VIRELO_PROFILES)," == *",autocomplete,"* ]]; }
 
 inactive_profile_services() { # services of hardware profiles that are not active now
-  local active p inactive=()
+  local active all
   # comm compares bytes: sort in the C locale too, or a locale's order (sandboxd before sandbox-image) makes comm
   # report active services as inactive, and remove_inactive_profile_containers would remove them.
   active=$(compose config --services 2>/dev/null | LC_ALL=C sort -u)
-  for p in "${ALL_PROFILES[@]}"; do
-    [[ ",$(env_get VIRELO_PROFILES)," == *",$p,"* ]] || inactive+=("$p")
-  done
-  (( ${#inactive[@]} )) || return 0
-  for p in "${inactive[@]}"; do compose_profiles "$p" config --services 2>/dev/null; done \
-    | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$active")
+  [[ -n $active ]] || return 0   # never call everything inactive because the active config did not load
+  # Every profile at once, minus the active ones. Not one inactive profile at a time: `autocomplete` alone is not
+  # a valid project (coder depends on llm from `gpu`), so turning autocomplete off never removed coder.
+  all=$(IFS=,; echo "${ALL_PROFILES[*]}")
+  compose_profiles "$all" config --services 2>/dev/null | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$active")
 }
 
 remove_inactive_profile_containers() {

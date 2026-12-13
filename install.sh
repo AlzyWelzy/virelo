@@ -322,15 +322,8 @@ VIRELO_LLM_MAX_LEN=8192
 VIRELO_LLM_ARGS="--reasoning off"
 LLM
     else
-      cat >"$llm" <<'LLM'
-# GPU mode: vLLM. Default model: gpt-oss-20b (Apache-2.0), fits one 24 GB GPU with long context.
-VIRELO_LLM_PATH=/models/openai/gpt-oss-20b
-VIRELO_LLM_MAX_LEN=65536
-# VRAM the model needs at this context length (GB): the installer sizes VIRELO_LLM_GPU_MEMORY from it.
-VIRELO_LLM_VRAM_GB=19.5
-VIRELO_LLM_GPU_MEMORY=0.90
-VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss"
-LLM
+      llm_env_gpu_default "$(gpu_count)" "$(gpu_total_mib 0)" >"$llm"
+      grep -q -- --enforce-eager "$llm" && info "One GPU of this size: the language model gets 16k context so the media services fit next to it (docs/GPU_SETUP.md#one-gpu)"
     fi
     chmod 644 "$llm"
   fi
@@ -345,8 +338,7 @@ start_stack() {
   step "Starting Virelo"
   [[ -f $VIRELO_ROOT/compose.yaml ]] || fail "compose.yaml missing in $VIRELO_ROOT"
   remove_inactive_profile_containers
-  compose up -d --remove-orphans --wait --wait-timeout 900 || { compose ps; fail "Some services did not become healthy. Run ./doctor.sh"; }
-  restart_stale_mounts
+  stack_up 900 || { compose ps; fail "Some services did not become healthy. Run ./doctor.sh"; }
   write_file 644 /etc/systemd/system/virelo.service <<EOF
 [Unit]
 Description=Virelo AI stack

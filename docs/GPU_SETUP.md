@@ -129,31 +129,52 @@ are not used.
 
 ### One GPU
 
-**Not verified.** With one GPU, everything shares GPU 0 (`VIRELO_MEDIA_GPU=0`).
-The installer sizes the language model's share from a budget for the other
-services: embeddings and reranking 3.5 GB, speech 3 GB (loaded at start), and
-1.5 GB so ComfyUI can run models that it mostly offloads to system memory.
-The share is capped at 0.90.
+Verified on the reference server with one L4 (24 GB) in use, on 2026-12-13. With one GPU, everything shares
+GPU 0 (`VIRELO_MEDIA_GPU=0`) and autocomplete is turned off (it needs a second GPU). The installer sizes the
+language model's share from a budget for the other services: embeddings and reranking 3.5 GB, speech 3 GB
+(loaded at start), and 1.5 GB so ComfyUI can run models that it mostly offloads to system memory. The share is
+capped at 0.90.
 
-`llm.env` states what the language model needs
-(`VIRELO_LLM_VRAM_GB=19.5` for `gpt-oss-20b` with its 64k context). If the
-share is too small for that, the installer gives the language model what it
-needs as long as embeddings and reranking still fit, and warns that image,
-video and speech jobs will be slow or fail with out-of-memory errors. If even
-that does not fit, it warns that the language model will not start.
+`llm.env` states what the language model needs (`VIRELO_LLM_VRAM_GB`). If the share is too small for that,
+the installer gives the language model what it needs as long as embeddings and reranking still fit, and warns
+that image, video and speech jobs will be slow or fail with out-of-memory errors. If even that does not fit,
+it warns that the language model will not start.
+
+**24 GB cards (L4, RTX 4090).** The default (`gpt-oss-20b` with 64k context, 19.5 GB) does not fit next to
+the other services: on the L4 the embedding models could not start and the stack never became healthy. A new
+install on such a card therefore writes compact settings into `llm.env`:
+
+```sh
+VIRELO_LLM_MAX_LEN=16384
+VIRELO_LLM_VRAM_GB=16
+VIRELO_LLM_ARGS="--tool-call-parser openai --enable-auto-tool-choice --reasoning-parser openai_gptoss --max-num-seqs 16 --enforce-eager"
+```
+
+The installer then sets `VIRELO_LLM_GPU_MEMORY=0.74`. Measured on the L4 with everything running:
+
+| | |
+| --- | --- |
+| GPU memory | language model 15.4 GB; embeddings 1.4, reranking 1.4, speech (Whisper and Kokoro) about 2.5, ComfyUI 0.2 at rest; about 1.4 GB free |
+| Context | 16,384 tokens per request; KV cache 23,536 tokens. 32k does not fit (it needs 0.85 GB of KV cache, 0.09 GB was left with CUDA graphs on) |
+| Speed | 54.9 tokens/s for one stream; 8 streams 32.4 tokens/s each, 259 tokens/s in total (no slower than two GPUs: `--enforce-eager` costs little here) |
+| Tests | `test_m1_flow` (chat with tools), `test_m2_flow` (knowledge), `test_gateway`, `test_media` (image generation, upscaling, speech round trip) passed |
+| Does not fit | Qwen3 voice design and cloning (needs about 7 GB free; the job fails after waiting) and Qwen3-ASR (Whisper is used instead, automatically). Video generation was not tried. |
+
+An install that already has `llm.env` keeps it: on a machine going down to one 24 GB GPU, put the three lines
+above into `/srv/virelo/config/llm.env` (`sudoedit`), then run `sudo ./install.sh --skip-stack -y` (it recomputes
+`VIRELO_LLM_GPU_MEMORY` and the other GPU settings) and `sudo ./infrastructure/install/stack.sh up`. After
+adding a second GPU, run the installer again (the media services move to GPU 1 and autocomplete comes back if
+it was on) and put `VIRELO_LLM_MAX_LEN=65536`, `VIRELO_LLM_VRAM_GB=19.5` and the arguments without the last two
+options back for long context.
 
 | One GPU of | `VIRELO_LLM_GPU_MEMORY` | Result |
 | --- | --- | --- |
-| 24 GB (L4, RTX 4090) | 0.84 | Warning: `gpt-oss-20b` (19.5 GB) does not fit next to the embedding models |
-| 26 GB | 0.77 | Warning: fits, media squeezed |
-| 32 GB (RTX 5090) | 0.74 | Fits, media in the remaining ~8 GB |
-| 48 GB (L40S, A6000) | 0.82 | Fits, with room for media |
-| 80 GB (A100, H100) | 0.89 | Fits |
+| 24 GB (L4, RTX 4090) | 0.74 | Compact settings above (verified on the L4). Media squeezed |
+| 32 GB (RTX 5090) | 0.74 | Default 64k context fits, media in the remaining ~8 GB (computed) |
+| 48 GB (L40S, A6000) | 0.82 | Fits, with room for media (computed) |
+| 80 GB (A100, H100) | 0.89 | Fits (computed) |
 
-On a 24 GB card, choose a smaller chat model, or lower
-`VIRELO_LLM_MAX_LEN` in `llm.env` (for example to `32768`) and
-`VIRELO_LLM_VRAM_GB` with it, then re-run the installer (or set
-`VIRELO_LLM_GPU_MEMORY` yourself). A second GPU avoids all of this.
+A second GPU avoids all of this.
 
 ### Smaller GPUs
 

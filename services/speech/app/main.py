@@ -40,6 +40,7 @@ from .asr import (
     to_vtt,
 )
 from .config import config
+from .loading import load_with_retry
 from .qwen import (
     ASR_VARIANT,
     REPOS,
@@ -69,26 +70,19 @@ state: dict[str, dict] = {
 }
 
 
-def _load(name: str, fn) -> None:
-    start = time.monotonic()
-    try:
-        fn()
-        state[name].update(ready=True, load_seconds=round(time.monotonic() - start, 1))
-        log.info("%s model loaded in %.1fs", name, time.monotonic() - start)
-    except Exception as e:
-        state[name]["error"] = f"{type(e).__name__}: {e}"
-        log.exception("%s model failed to load", name)
-
-
-def _load_all() -> None:
-    _load("asr", asr.load)
-    _load("tts", lambda: tts.load(config.preload_langs))
+def _start_loading() -> None:
+    # One thread per model, each trying again after a failure (a GPU shared with the language model can be
+    # briefly full): one model that cannot load yet does not hold the other back.
+    for name, fn in (("asr", asr.load), ("tts", lambda: tts.load(config.preload_langs))):
+        threading.Thread(
+            target=load_with_retry, args=(name, fn, state[name]), name=f"load-{name}", daemon=True
+        ).start()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Load in the background so /health can report "loading" instead of refusing connections.
-    threading.Thread(target=_load_all, name="model-loader", daemon=True).start()
+    _start_loading()
     qwen.start_reaper()
     yield
     qwen.shutdown()

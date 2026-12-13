@@ -172,7 +172,11 @@ step "Stopping application services"
 compose stop web admin api worker temporal-ui temporal grafana seaweedfs >/dev/null
 
 step "Restoring files"
-rsync -a --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
+# Group IDs differ between machines (the backup's "docker" group can be another group, or none, here): keep this
+# machine's owner and mode for the directory, and do not copy the snapshot's groups.
+cfg_owner=$(stat -c %u:%g "$VIRELO_DATA_DIR/config"); cfg_mode=$(stat -c %a "$VIRELO_DATA_DIR/config")
+rsync -a --no-group --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
+chown "$cfg_owner" "$VIRELO_DATA_DIR/config"; chmod "$cfg_mode" "$VIRELO_DATA_DIR/config"
 # The backup passwords and off-site settings are not in snapshots: keep this machine's.
 rsync -a --delete --exclude restic.password --exclude backup-offsite.env --exclude restic-offsite.password \
   "$SRC/secrets/" "$VIRELO_SECRETS_DIR/"
@@ -187,6 +191,9 @@ if [[ $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) != "$OLD_PROFILES" && -
   [[ -z $LLM_AUTO ]] || env_set VIRELO_LLM_GPU_MEMORY_AUTO "$LLM_AUTO"   # it goes with this llm.env
   warn "The backup is from a $(kv_get "$SRC/config/virelo.env" VIRELO_PROFILES) installation; kept this machine's llm.env (the backup's is llm.env.from-backup)"
 fi
+# rsync keeps the snapshot's file times, older than the running containers: mark the restored configuration as
+# changed, or `stack.sh up` would not restart the services that mount it and are not stopped here (llm, ...).
+find "$VIRELO_DATA_DIR/config" -type f -exec touch {} +
 chown root:docker "$VIRELO_ENV_FILE"; chmod 640 "$VIRELO_ENV_FILE"
 chown root:10001 "$VIRELO_SECRETS_DIR"; chmod 750 "$VIRELO_SECRETS_DIR"
 ok "config, secrets, objects"
