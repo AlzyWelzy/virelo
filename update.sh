@@ -131,14 +131,16 @@ if (( IS_GIT )) && { (( PULL )) || [[ -n $RELEASE ]]; }; then
     || fail "local changes in $VIRELO_ROOT; commit or stash them first"
   if [[ -n $RELEASE ]]; then
     step "Fetching release v$RELEASE"
-    as_user git -C "$VIRELO_ROOT" fetch --tags --quiet
+    # git runs as the checkout's owner: "Permission denied" usually means `sudo git ...` left root-owned files.
+    git_hint="git runs as $USER_NAME here; if it said \"Permission denied\", files in .git belong to another user (after \`sudo git ...\`?): sudo chown -R $USER_NAME: $VIRELO_ROOT"
+    as_user git -C "$VIRELO_ROOT" fetch --tags --quiet || fail "git fetch failed; nothing was changed. $git_hint"
     git -C "$VIRELO_ROOT" rev-parse -q --verify "refs/tags/v$RELEASE" >/dev/null || fail "no tag v$RELEASE"
-    as_user git -C "$VIRELO_ROOT" checkout --quiet --detach "v$RELEASE"
+    as_user git -C "$VIRELO_ROOT" checkout --quiet --detach "v$RELEASE" || fail "git checkout v$RELEASE failed. $git_hint"
     CHANGED=1
   else
     step "Fetching the latest code"
     [[ -n $BRANCH ]] || fail "detached HEAD (after a rollback or a release checkout): git checkout <branch>, or use --use-release / --no-pull"
-    as_user git -C "$VIRELO_ROOT" pull --ff-only || fail "git pull failed; nothing was changed"
+    as_user git -C "$VIRELO_ROOT" pull --ff-only || fail "git pull failed; nothing was changed. If it said \"Permission denied\", files in .git belong to another user than $USER_NAME (after \`sudo git ...\`?): sudo chown -R $USER_NAME: $VIRELO_ROOT"
     CHANGED=1
   fi
 elif (( PULL )); then
