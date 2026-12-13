@@ -13,6 +13,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/../../install/lib.sh"
+set +e  # lib.sh turns on -e; a failed check is counted, not the end of the run
 cd "$VIRELO_ROOT" || exit 1
 checks=("$@"); (( ${#checks[@]} )) || checks=(pw_ide pw_ide_save pw_video)
 work=$(mktemp -d); tests=$(mktemp -d)
@@ -29,6 +30,8 @@ for c in "${checks[@]}"; do
     --entrypoint python3 "$image" "/pw/$c.py" | tee "$work/$c.log"
   grep -q "^FAIL" "$work/$c.log" && fails=$((fails + 1))
 done
-rm -rf "$tests"; rm -f "$work/seed.json"
+# The seed and Python caches in $tests were written by containers as root: remove them the same way.
+docker run --rm --user 0 -v "$tests:/t" --entrypoint sh "$image" -c 'rm -rf /t/* /t/.[!.]*' >/dev/null 2>&1
+rm -rf "$tests" "$work/seed.json"
 echo "screenshots and logs: $work"
 exit $(( fails > 0 ))
