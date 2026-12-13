@@ -142,9 +142,31 @@ VIRELO_LLM_MAX_LEN=65536
 VIRELO_LLM_VRAM_GB=21
 # 0.92 leaves too little KV cache for 64k on a 24 GB GPU
 VIRELO_LLM_GPU_MEMORY=0.95
-# Text only, as benchmarked; drop --limit-mm-per-prompt to accept images (needs memory, not measured).
+# Text only. For image input see below.
 VIRELO_LLM_ARGS='--tool-call-parser gemma4 --enable-auto-tool-choice --reasoning-parser gemma4 --limit-mm-per-prompt {"image":0,"video":0}'
 ```
+
+Then restart it: `sudo ./infrastructure/install/stack.sh restart llm`.
+Tested live on 2026-12-13 as the chat model: installed from the admin console,
+then the end-to-end suites for chat, knowledge, agents, research agents, the
+gateway, the coder agent and coding teams passed (25 tests).
+
+**Image input.** Gemma 4 reads images, but on a 24 GB GPU the vision encoder
+leaves room for only about 16k tokens of context:
+
+```sh
+VIRELO_LLM_MAX_LEN=16384
+VIRELO_LLM_ARGS='--tool-call-parser gemma4 --enable-auto-tool-choice --reasoning-parser gemma4 --limit-mm-per-prompt {"image":1,"video":0}'
+```
+
+At 32k or 64k vLLM refuses to start ("KV cache is needed, which is larger than
+the available KV cache memory"). With this setting the KV cache holds 16,845
+tokens, one image per request. Images reach the model only through the
+gateway (`image_url` parts in `/v1/chat/completions`, `image` blocks in
+`/anthropic/v1/messages`). Tested live: solid colours, a rendered invoice
+number and shapes were read correctly, and a second image in one request was
+refused with a 400. Virelo's own chat, agents and knowledge do not send images
+to the model.
 
 While the model server restarts, Virelo's automatic recovery may restart it
 again if it is stopped rather than restarted. For a longer swap, add a
