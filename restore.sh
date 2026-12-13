@@ -172,7 +172,11 @@ step "Stopping application services"
 compose stop web admin api worker temporal-ui temporal grafana seaweedfs >/dev/null
 
 step "Restoring files"
-rsync -a --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
+# Group IDs differ between machines (the backup's "docker" group can be another group, or none, here): keep this
+# machine's owner and mode for the directory, and do not copy the snapshot's groups.
+cfg_owner=$(stat -c %u:%g "$VIRELO_DATA_DIR/config"); cfg_mode=$(stat -c %a "$VIRELO_DATA_DIR/config")
+rsync -a --no-group --delete "$SRC/config/" "$VIRELO_DATA_DIR/config/"
+chown "$cfg_owner" "$VIRELO_DATA_DIR/config"; chmod "$cfg_mode" "$VIRELO_DATA_DIR/config"
 # The backup passwords and off-site settings are not in snapshots: keep this machine's.
 rsync -a --delete --exclude restic.password --exclude backup-offsite.env --exclude restic-offsite.password \
   "$SRC/secrets/" "$VIRELO_SECRETS_DIR/"

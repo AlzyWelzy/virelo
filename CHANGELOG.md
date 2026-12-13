@@ -28,6 +28,9 @@ version they lead to.
 - The speech service tried each model once at start-up: a model that hit "CUDA out of memory" (on a GPU
   shared with the language model, while that restarts) stayed unloaded and the service unhealthy until it was
   restarted. It now tries again after 15 s, 30 s, 1, 2 and then every 5 minutes, each model on its own.
+- `restore.sh` on another machine copied the old machine's group IDs onto `/srv/virelo/config`: where the
+  `docker` group has another number, docker-group users could no longer read the configuration (`doctor.sh`
+  and `stack.sh` without sudo failed). The directory keeps this machine's owner and mode now.
 - `restore.sh` restored configuration files with their old file times, so services it does not stop (such as
   `llm`) kept running with the previous `llm.env` after the restore. The restored files now count as changed.
 - `infrastructure/tests/durability.sh` restarted the worker with `compose up`, which could recreate the
