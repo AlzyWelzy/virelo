@@ -9,7 +9,7 @@ version they lead to.
 
 ## [Unreleased]
 
-## [0.6.2] - release candidate
+## [0.6.2] - 2026-12-13
 
 ### Fixed
 
@@ -31,6 +31,8 @@ version they lead to.
 - `infrastructure/tests/browser/run.sh`: browser checks of the coding IDE (open, edit, save, run, changes,
   commit, history, terminal) and the video editor (clips, trim, crossfade, reorder, music, text, save, reload,
   draft render), at 1440 and 390 px, against the running stack.
+- docs/models.md: Gemma 4 26B-A4B with image input (16k context on a 24 GB GPU; images through the gateway's
+  OpenAI and Anthropic endpoints), tested live, as were agents and coding teams on Gemma 4 at 64k text only.
 
 ## [0.6.1] - 2026-12-13
 
