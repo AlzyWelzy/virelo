@@ -126,18 +126,22 @@ export function useAssetMap(ids: string[]): Record<string, Asset | null> {
   const [map, setMap] = useState<Record<string, Asset | null>>({});
   const asked = useRef(new Set<string>());
   const key = Array.from(new Set(ids.filter(Boolean))).sort().join(",");
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     const missing = key ? key.split(",").filter((id) => !asked.current.has(id)) : [];
     if (missing.length === 0) return;
     missing.forEach((id) => asked.current.add(id));
-    let cancelled = false;
+    // Keep every answer even if the list changed meanwhile: a later run skips ids already asked for, so dropping
+    // an answer here would leave that file unloaded ("missing file") until the list changed again.
     Promise.all(missing.map((id) => api<Asset>(`/assets/${id}`).then((a) => [id, a] as const, () => [id, null] as const))).then((rows) => {
-      if (!cancelled) setMap((m) => ({ ...m, ...Object.fromEntries(rows) }));
-      else rows.forEach(([id]) => asked.current.delete(id));
+      if (mounted.current) setMap((m) => ({ ...m, ...Object.fromEntries(rows) }));
     });
-    return () => {
-      cancelled = true;
-    };
   }, [key]);
   return map;
 }
@@ -146,10 +150,25 @@ export function useAssetMap(ids: string[]): Record<string, Asset | null> {
 export function useMediaDurations(assets: (Asset | null | undefined)[]): Record<string, number | null> {
   const [d, setD] = useState<Record<string, number | null>>({});
   const started = useRef(new Set<string>());
+  // Elements still reading metadata. They are released only on unmount: releasing them when the list changes
+  // would lose the length of a file that had not loaded yet (it is never asked for again).
+  const pending = useRef(new Map<string, HTMLMediaElement>());
   const list = assets.filter((a): a is Asset => !!a && (a.kind === "video" || a.kind === "audio"));
   const key = list.map((a) => a.id).sort().join(",");
+  useEffect(
+    () => () => {
+      for (const [id, el] of pending.current) {
+        started.current.delete(id); // asked again if this component mounts again (React's development mode)
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        el.removeAttribute("src");
+        el.load();
+      }
+      pending.current.clear();
+    },
+    [],
+  );
   useEffect(() => {
-    const els: HTMLMediaElement[] = [];
     for (const a of list) {
       if (started.current.has(a.id)) continue;
       started.current.add(a.id);
@@ -161,19 +180,15 @@ export function useMediaDurations(assets: (Asset | null | undefined)[]): Record<
       const el = document.createElement(a.kind === "audio" ? "audio" : "video");
       el.preload = "metadata";
       el.muted = true;
-      el.onloadedmetadata = () => setD((m) => ({ ...m, [a.id]: Number.isFinite(el.duration) ? el.duration : null }));
-      el.onerror = () => setD((m) => ({ ...m, [a.id]: null }));
+      const done = (v: number | null) => {
+        pending.current.delete(a.id);
+        setD((m) => ({ ...m, [a.id]: v }));
+      };
+      el.onloadedmetadata = () => done(Number.isFinite(el.duration) ? el.duration : null);
+      el.onerror = () => done(null);
       el.src = a.url;
-      els.push(el);
+      pending.current.set(a.id, el);
     }
-    return () => {
-      for (const el of els) {
-        el.onloadedmetadata = null;
-        el.onerror = null;
-        el.removeAttribute("src");
-        el.load();
-      }
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return d;

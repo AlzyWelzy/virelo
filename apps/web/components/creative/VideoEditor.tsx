@@ -306,7 +306,7 @@ function ClipInspector({ clip, index, asset, sourceS, writable, onChange, onRemo
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate font-semibold" title={asset?.name}>
-            Clip {index + 1}: {clip.label || asset?.name || clip.placeholder || "missing file"}
+            Clip {index + 1}: {clip.label || asset?.name || clip.placeholder || (clip.asset_id && asset === undefined ? "loading…" : "missing file")}
           </h3>
           <p className="text-xs text-muted">
             {isImage ? "Image" : "Video"} · plays {len.toFixed(1)} s{!isImage && sourceS ? ` of ${sourceS.toFixed(1)} s` : ""}
@@ -424,7 +424,7 @@ function AudioInspector({ track, index, asset, sourceS, writable, onChange, onRe
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate font-semibold">
-            Audio {index + 1}: {track.label || asset?.name || track.placeholder || "missing file"}
+            Audio {index + 1}: {track.label || asset?.name || track.placeholder || (track.asset_id && asset === undefined ? "loading…" : "missing file")}
           </h3>
           <p className="text-xs text-muted">Starts at {fmtTime(track.start_s)} on the timeline</p>
         </div>
@@ -1065,7 +1065,7 @@ function Editor({ ws, initial, presets, kits }: { ws: Workspace; initial: VideoP
                           onClick={() => setSel({ type: "clip", id: c.id })}
                           onKeyDown={(e) => onClipKey(e, c, i)}
                           aria-pressed={selected}
-                          aria-label={`Clip ${i + 1} of ${tl.clips.length}: ${c.label || a?.name || c.placeholder || "missing file"}, ${len.toFixed(1)} seconds${i > 0 && c.transition.type === "crossfade" ? ", crossfade in" : ""}`}
+                          aria-label={`Clip ${i + 1} of ${tl.clips.length}: ${c.label || a?.name || c.placeholder || (c.asset_id && a === undefined ? "loading" : "missing file")}, ${len.toFixed(1)} seconds${i > 0 && c.transition.type === "crossfade" ? ", crossfade in" : ""}`}
                           aria-describedby="track-help"
                           className={`flex h-full w-full items-center gap-1.5 overflow-hidden rounded-md border px-2 text-left text-xs ${
                             selected ? "border-accent bg-accent-soft text-accent-soft-fg ring-2 ring-accent" : "border-border bg-surface-2 hover:bg-surface-3"
@@ -1117,7 +1117,7 @@ function Editor({ ws, initial, presets, kits }: { ws: Workspace; initial: VideoP
                         } ${!tr.asset_id ? "border-dashed border-warning" : ""} ${writable ? "cursor-grab" : ""}`}
                         style={{ left: tr.start_s * pxPerS, width: Math.max(28, len * pxPerS) }}
                         aria-pressed={selected}
-                        aria-label={`Audio ${i + 1}: ${tr.label || a?.name || tr.placeholder || "missing file"}, starts at ${tr.start_s.toFixed(1)} seconds. Alt plus arrow keys move it.`}
+                        aria-label={`Audio ${i + 1}: ${tr.label || a?.name || tr.placeholder || (tr.asset_id && a === undefined ? "loading" : "missing file")}, starts at ${tr.start_s.toFixed(1)} seconds. Alt plus arrow keys move it.`}
                         onClick={() => setSel({ type: "audio", id: tr.id })}
                         onPointerDown={(e) => {
                           if (!writable) return;

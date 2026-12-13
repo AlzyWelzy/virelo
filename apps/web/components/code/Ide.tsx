@@ -623,16 +623,17 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
   };
 
   const save = useCallback(
-    async (overwrite = false) => {
+    // `content`: the editor's text at Ctrl+S, which can be newer than the tab state of the last render.
+    async (overwrite = false, content?: string) => {
       const t = active;
       if (!t || t.kind !== "file" || !writable || t.binary || t.truncated) return;
       setSaving(true);
       try {
         const res = await api<{ sha256: string }>(S(`/code/projects/${projectId}/file`), {
           method: "PUT",
-          body: { path: t.path, content: t.content, expect_sha256: overwrite ? "" : (t.sha256 ?? "") },
+          body: { path: t.path, content: content ?? t.content, expect_sha256: overwrite ? "" : (t.sha256 ?? "") },
         });
-        setTabs((ts) => ts.map((x) => (tabKey(x) === tabKey(t) && x.kind === "file" ? { ...x, saved: t.content, sha256: res.sha256 } : x)));
+        setTabs((ts) => ts.map((x) => (tabKey(x) === tabKey(t) && x.kind === "file" ? { ...x, saved: content ?? t.content, sha256: res.sha256 } : x)));
         setNotice(null);
         loadGit();
       } catch (e) {
@@ -974,7 +975,7 @@ function IdeView({ ws, projectId, sessionId }: { ws: Workspace; projectId: strin
                     readOnly={!writable || active.truncated}
                     line={active.line}
                     onChange={(v) => setTabs((ts) => ts.map((t) => (tabKey(t) === tabKey(active) && t.kind === "file" ? { ...t, content: v } : t)))}
-                    onSave={() => save()}
+                    onSave={(v) => save(false, v)}
                   />
                 </div>
               </div>
