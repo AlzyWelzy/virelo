@@ -18,6 +18,10 @@ version they lead to.
 - Video editor: a file added to the timeline while another was still loading could stay unloaded (its clip
   showed "missing file" and its length was guessed) until the timeline changed again. A clip whose file is still
   loading now says "loading".
+- `uninstall.sh --remove-images` removed nothing when run after `--purge-data` (the configuration it read the
+  image list from was gone), and never removed the previous release's images kept for a rollback. It now reads
+  the list from the configuration, or from the compose file's defaults when that is gone, adds every Virelo
+  release image, and removes them before any data is deleted.
 
 ### Added
 
