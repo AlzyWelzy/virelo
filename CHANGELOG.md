@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.6.2] - release candidate
+
 ### Fixed
 
 - Coding IDE: Ctrl+S / ⌘S saves the text the editor shows. Pressed right after typing, it could save the file
