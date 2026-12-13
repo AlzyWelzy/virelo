@@ -82,7 +82,12 @@ sudoedit /srv/virelo/config/llm.env          # VIRELO_LLM_GGUF=/models/<org>/<na
 ```
 
 `VIRELO_LLM_MAX_LEN` sets the context length and `VIRELO_LLM_ARGS` passes
-extra arguments to `llama-server`. Check the model's licence first
+extra arguments to `llama-server`. `VIRELO_LLM_THREADS` sets its threads (default:
+half the CPUs). More is not faster: llama.cpp's threads wait for each other at every
+step, so with one per CPU any other busy process stalls them all. On the reference
+server (16 CPUs, the test VM busy on 4 of them), 16 threads gave 0.2 tokens/s and an
+agent test timed out after 45 minutes; 8 threads gave 28 tokens/s and the test passed
+in 90 seconds. Check the model's licence first
 ([MODEL_LICENSES.md](../MODEL_LICENSES.md)). More: [models.md](models.md).
 
 ## Answer quality
@@ -144,8 +149,9 @@ sudo ./install.sh --cpu-only --public-url https://virelo.example.org
 
 In both directions the installer:
 
-- keeps the other mode's `llm.env` as `llm.env.cpu.bak` or `llm.env.gpu.bak`
-  and writes a default `llm.env` for the new mode;
+- keeps the other mode's `llm.env` as `llm.env.cpu.bak` or `llm.env.gpu.bak`,
+  and uses the new mode's kept file if there is one (switching back), otherwise
+  writes a default `llm.env` for the new mode;
 - downloads the new mode's language model if it is missing (`gpt-oss-20b`,
   about 14 GB, or the Qwen3.5-4B GGUF);
 - removes the containers of the profile you left. `stack.sh up` does this on
@@ -153,4 +159,5 @@ In both directions the installer:
   `embed` and `rerank` or holding GPU memory. `doctor.sh` warns
   (check `profile`) if any are still running.
 
-Neither switch is verified.
+Both switches are verified on the reference server (2026-12-13, 0.6.3): GPU to CPU in 143 s, back in
+270 s, with `doctor.sh` clean and the end-to-end tests passing in each mode.
