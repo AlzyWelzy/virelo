@@ -9,6 +9,8 @@ version they lead to.
 
 ## [Unreleased]
 
+## [0.6.4] - release candidate
+
 ### Fixed
 
 - CPU mode: llama.cpp ran one thread per CPU. Its threads wait for each other at every step, so any other busy
