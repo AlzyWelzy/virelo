@@ -159,5 +159,6 @@ In both directions the installer:
   `embed` and `rerank` or holding GPU memory. `doctor.sh` warns
   (check `profile`) if any are still running.
 
-Both switches are verified on the reference server (2026-12-13, 0.6.3): GPU to CPU in 143 s, back in
-270 s, with `doctor.sh` clean and the end-to-end tests passing in each mode.
+Both switches are verified on the reference server (2026-12-13): GPU to CPU in 143 s, back in 270 s
+(0.6.3), and again on 0.6.4, where each switch reused the kept `llm.env` of the mode it went back to;
+`doctor.sh` clean and the end-to-end tests passing in each mode.
