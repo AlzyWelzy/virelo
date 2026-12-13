@@ -50,7 +50,9 @@ been tested against the gateway.
 ## Not supported, or not verified
 
 - **Fields the model server does not accept** fail with the model server's error. The gateway does not drop them.
-- **Images and audio in messages**: the default chat model (gpt-oss-20b) is text only.
+- **Images and audio in messages**: the default chat model (gpt-oss-20b) is text only. Images work with
+  Gemma 4 configured for image input ([models.md](models.md#alternative-gemma-4-26b-a4b)): `image_url` parts
+  with a data URL were tested, one image per request, 16k context. Audio is not supported.
 - **`n` greater than 1, `logprobs`, `response_format` with a JSON schema** and similar fields: passed through,
   but not tested here. Whether they work depends on vLLM or llama.cpp.
 - **OpenAI's hosted features** (web search, file search and the like) are not part of Chat Completions, and

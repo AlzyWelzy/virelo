@@ -42,8 +42,10 @@ not set them; `reasoning_effort` is not applied to Messages requests.
   Unlike the Responses API, the gateway does not remove them: what happens depends on the model server.
 - **Thinking**: passed to the model server. How it is shown depends on the model and server; it is not covered
   by the tests.
-- **Images, PDFs, prompt caching, batches, the Files API**: not tested. The default chat model is text only,
-  and there is no `/v1/messages/batches` or Files endpoint.
+- **Images**: the default chat model is text only. With Gemma 4 configured for image input
+  ([models.md](models.md#alternative-gemma-4-26b-a4b)), base64 `image` blocks were tested and work.
+- **PDFs, prompt caching, batches, the Files API**: not tested, and there is no `/v1/messages/batches` or
+  Files endpoint.
 - Anthropic-specific headers such as `anthropic-beta` are not acted on by the gateway.
 
 ## Errors

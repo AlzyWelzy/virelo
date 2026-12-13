@@ -40,7 +40,9 @@ tools with it.
 - **Gemma 4 26B-A4B** (AWQ INT4) is in the model catalog as an alternative for GPU installations. It passed the
   same quality checks as gpt-oss-20b at about the same speed, but at 64K context only one long request fits at a
   time. Its `llm.env`, with the `gemma4` tool-call and reasoning parsers, is in
-  [models.md](models.md#alternative-gemma-4-26b-a4b). The coding tools in
+  [models.md](models.md#alternative-gemma-4-26b-a4b). It has run live as the chat model (agents, coder, coding
+  teams and gateway end-to-end tests pass). Configured for image input it reads images sent through the gateway,
+  at 16k context on a 24 GB GPU. The coding tools in
   [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md) were tested with gpt-oss-20b only.
 - **Any other model** can be served by changing `llm.env` ([models.md](models.md#switching-the-chat-model)). You
   must set a context length that fits in memory and the tool-call parser for the model family. Nothing else is
