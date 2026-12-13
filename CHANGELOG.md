@@ -9,6 +9,12 @@ version they lead to.
 
 ## [Unreleased]
 
+### Fixed
+
+- `infrastructure/tests/browser/run.sh` exited with an error after every check had passed when run without
+  root: removing the seed files that containers had written as root failed, and the installer library's `-e`
+  turned that into the exit status. The run now counts only failed checks, and cleans up through a container.
+
 ## [0.6.2] - 2026-12-13
 
 ### Fixed
