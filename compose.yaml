@@ -280,7 +280,7 @@ services:
     logging: *logging
 
   temporal-ui:
-    image: temporalio/ui:2.60.0
+    image: temporalio/ui:2.60.1
     restart: unless-stopped
     depends_on: { temporal: { condition: service_healthy } }
     environment:
