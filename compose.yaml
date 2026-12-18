@@ -882,7 +882,7 @@ services:
     pids_limit: 512
 
   alloy:
-    image: grafana/alloy:v1.22.0
+    image: grafana/alloy:v1.23.0
     restart: unless-stopped
     # --disable-reporting: Alloy otherwise sends anonymous usage stats to Grafana Labs (FOSS_POLICY: no telemetry).
     command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
