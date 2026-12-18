@@ -227,7 +227,7 @@ services:
 
   # ---------------------------------------------------------------- durable execution
   temporal-schema:
-    image: temporalio/admin-tools:1.32.2
+    image: temporalio/admin-tools:1.32.3
     restart: "no"
     depends_on: { postgres: { condition: service_healthy } }
     environment:
@@ -272,7 +272,7 @@ services:
     mem_limit: 2g
 
   temporal-namespace:
-    image: temporalio/admin-tools:1.32.2
+    image: temporalio/admin-tools:1.32.3
     restart: "no"
     depends_on: { temporal: { condition: service_healthy } }
     entrypoint: ["/bin/sh", "-c", "temporal operator namespace describe -n virelo --address temporal:7233 >/dev/null 2>&1 || temporal operator namespace create -n virelo --retention 720h --address temporal:7233"]
