@@ -242,7 +242,7 @@ services:
     logging: *logging
 
   temporal:
-    image: temporalio/server:1.32.2
+    image: temporalio/server:1.32.3
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
