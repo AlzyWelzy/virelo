@@ -865,7 +865,7 @@ services:
 
   # Traces from the API and the worker (OTLP/HTTP on the backend network only; never exported elsewhere).
   tempo:
-    image: grafana/tempo:3.1.1
+    image: grafana/tempo:3.1.2
     restart: unless-stopped
     user: "10001:10001"
     command: ["-config.file=/etc/tempo/tempo.yaml"]
