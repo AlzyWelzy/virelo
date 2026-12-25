@@ -228,7 +228,7 @@ jobs:
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           name: Virelo ${{ env.VERSION }}
           body_path: notes.md
